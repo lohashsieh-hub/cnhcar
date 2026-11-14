@@ -1,0 +1,27 @@
+{
+  "name": "cnhcar-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "cross-env AUTO_START=true node src/server.js",
+    "dev": "cross-env AUTO_START=true node --watch src/server.js",
+    "test": "cross-env AUTO_START=false node --test --test-concurrency=1",
+    "create-admin": "node scripts/create-admin.js",
+    "reset-password": "node scripts/create-admin.js reset-password"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "connect-pg-simple": "^10.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "express-rate-limit": "^8.7.4",
+    "express-session": "^1.19.0",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "cross-env": "^10.0.0",
+    "supertest": "^7.0.0"
+  }
+}
