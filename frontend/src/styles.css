@@ -107,6 +107,17 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .master-form > .primary-action, .master-form > .form-error, .master-form > .success-bar, .master-form > .form-notice { grid-column: 1 / -1; }
 .master-form > .form-error, .master-form > .success-bar { margin: 0; }
 .master-table-wrap { margin-top: 19px; padding-top: 15px; border-top: 1px solid #edf0ec; }
+.master-actions { min-width: 84px; white-space: nowrap; }
+.master-actions .icon-button { width: 30px; height: 30px; margin-right: 5px; }
+.edit-dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 18px; background: rgba(25,39,32,.42); }
+.edit-dialog { width: min(620px, 100%); max-height: min(90vh, 760px); overflow: auto; padding: 24px; border: 1px solid #e1e8e1; border-radius: 8px; background: #fff; box-shadow: 0 24px 70px rgba(20,35,27,.22); }
+.edit-dialog .panel-heading { align-items: flex-start; margin-bottom: 20px; }
+.edit-dialog .panel-heading h2 { font-size: 17px; }
+.edit-form { display: grid; gap: 20px; }
+.edit-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.edit-options { padding-top: 4px; }
+.edit-dialog-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 15px; border-top: 1px solid #edf0ec; }
+.edit-dialog-footer > span { color: #89958e; font-size: 10px; }
 .account-panel { grid-column: 1 / -1; }
 .account-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .user-management-grid { display: grid; grid-template-columns: minmax(220px, 0.8fr) minmax(0, 1.2fr); gap: 16px; margin-top: 18px; }
@@ -115,7 +126,7 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .tag-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .role-tag { display: inline-flex; align-items: center; padding: 6px 10px; border-radius: 999px; background: #e8f0ea; color: #3a705e; font-size: 9px; font-weight: 700; }
 .account-list { display: grid; gap: 9px; }
-.account-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #edf0ec; border-radius: 7px; background: #fff; }
+.account-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #edf0ec; border-radius: 7px; background: #fff; }
 .account-row strong { display: block; color: #32453d; font-size: 10px; }
 .account-row span { color: #7f8d87; font-size: 9px; }
 .account-meta { display: grid; gap: 4px; justify-items: end; }
@@ -280,6 +291,13 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .metric-icon { width: 30px; height: 30px; margin-bottom: 13px; }
   .metric-value { font-size: 24px; }
   .content-panel { padding: 16px 14px; }
+  .edit-dialog { padding: 20px 16px; }
+  .edit-form-grid { grid-template-columns: 1fr; }
+  .edit-dialog-footer { align-items: stretch; flex-direction: column; }
+  .edit-dialog-footer .inline-form-actions { justify-content: flex-end; }
+  .account-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .account-meta { justify-items: start; }
+  .account-row > .status-badge, .account-row > .master-actions { justify-self: start; }
   .form-grid { gap: 12px; }
   .form-footer { align-items: flex-start; flex-direction: column; }
   .form-footer .primary-action { width: 100%; }

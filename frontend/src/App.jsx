@@ -13,7 +13,9 @@ import {
   History,
   LayoutDashboard,
   LogOut,
+  Pencil,
   Plus,
+  Power,
   Printer,
   RefreshCw,
   Route,
@@ -40,6 +42,7 @@ const statusLabels = {
   available: '啟用',
   in_use: '使用中',
   maintenance: '維修中',
+  disabled: '已停用',
   needs_correction: '待補正',
   returned: '待補正',
   approved: '已派車',
@@ -109,7 +112,7 @@ function formatAuditDetails(audit) {
 function statusClass(status) {
   if (['completed', 'available'].includes(status)) return 'status-good';
   if (['in_progress', 'assigned', 'approved'].includes(status)) return 'status-active';
-  if (['cancelled', 'rejected'].includes(status)) return 'status-muted';
+  if (['cancelled', 'rejected', 'disabled'].includes(status)) return 'status-muted';
   return 'status-pending';
 }
 
@@ -190,6 +193,10 @@ function App() {
   const [accountForm, setAccountForm] = useState({ username: '', email: '', password: '', roleId: '', personId: '', status: 'active' });
   const [accountMessage, setAccountMessage] = useState({ error: '', success: '' });
   const [savingAccount, setSavingAccount] = useState(false);
+  const [editingRecord, setEditingRecord] = useState(null);
+  const [entityForm, setEntityForm] = useState({});
+  const [entityMessage, setEntityMessage] = useState({ error: '', success: '' });
+  const [savingEntity, setSavingEntity] = useState(false);
   const [reportFilters, setReportFilters] = useState({
     startDate: '',
     endDate: '',
@@ -312,6 +319,9 @@ function App() {
     setRoles([]);
     setAuditLogs([]);
     setError('');
+    setEditingRecord(null);
+    setEntityForm({});
+    setEntityMessage({ error: '', success: '' });
     setActivePage('overview');
     setLoading(false);
   }
@@ -553,6 +563,82 @@ function App() {
     }
   }
 
+  function openEntityEditor(type, record) {
+    setEditingRecord({ type, id: record.id });
+    setEntityMessage({ error: '', success: '' });
+    if (type === 'unit') {
+      setEntityForm({ code: record.code || '', name: record.name || '', unitType: record.unit_type || 'department', parentUnitId: record.parent_unit_id ? String(record.parent_unit_id) : '' });
+    } else if (type === 'person') {
+      setEntityForm({ name: record.name || '', unitId: String(record.unit_id || ''), phone: record.phone || '', email: record.email || '', isDriver: Boolean(record.is_driver), selfDrivingEligible: Boolean(record.self_driving_eligible) });
+    } else if (type === 'vehicle') {
+      setEntityForm({ plateNo: record.plate_no || '', vehicleNo: record.vehicle_no || '', vehicleType: record.vehicle_type || 'car', seats: String(record.seats || ''), ownerUnitId: String(record.owner_unit_id || '') });
+    } else {
+      setEntityForm({ username: record.username || '', email: record.email || '', roleId: String(record.role_id || ''), personId: record.person_id ? String(record.person_id) : '' });
+    }
+  }
+
+  async function saveEntityEdit(event) {
+    event.preventDefault();
+    if (!editingRecord) return;
+    setSavingEntity(true);
+    setEntityMessage({ error: '', success: '' });
+    const { type, id } = editingRecord;
+    const payload = { ...entityForm };
+    if (type === 'unit') payload.parentUnitId = entityForm.parentUnitId ? Number(entityForm.parentUnitId) : null;
+    if (type === 'person') payload.unitId = Number(entityForm.unitId);
+    if (type === 'vehicle') {
+      payload.seats = Number(entityForm.seats);
+      payload.ownerUnitId = Number(entityForm.ownerUnitId);
+    }
+    if (type === 'account') {
+      payload.roleId = Number(entityForm.roleId);
+      payload.personId = entityForm.personId ? Number(entityForm.personId) : null;
+    }
+
+    try {
+      const response = await fetch(`/api/${type}s/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `更新失敗（${response.status}）`);
+
+      setEditingRecord(null);
+      setEntityMessage({ error: '', success: '資料已更新。' });
+      await loadData({ quiet: true });
+    } catch (editError) {
+      setEntityMessage({ error: editError.message || '更新失敗，請稍後再試。', success: '' });
+    } finally {
+      setSavingEntity(false);
+    }
+  }
+
+  async function toggleEntityStatus(type, record) {
+    const isDisabled = record.status === 'disabled';
+    const nextStatus = isDisabled ? (type === 'vehicle' ? 'available' : 'active') : 'disabled';
+    const labels = { unit: '單位', person: '人員', vehicle: '車輛', account: '帳號' };
+    const label = type === 'vehicle' ? record.plate_no : type === 'account' ? record.username : record.name;
+    const action = isDisabled ? '重新啟用' : '停用';
+    if (!window.confirm(`確定要${action}${labels[type]}「${label}」嗎？${isDisabled ? '' : '歷史紀錄會保留。'}`)) return;
+
+    setEntityMessage({ error: '', success: '' });
+    try {
+      const response = await fetch(`/api/${type}s/${record.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `${action}失敗（${response.status}）`);
+
+      setEntityMessage({ error: '', success: `已${action}${labels[type]}：${label}` });
+      await loadData({ quiet: true });
+    } catch (statusError) {
+      setEntityMessage({ error: statusError.message || `${action}失敗，請稍後再試。`, success: '' });
+    }
+  }
+
   async function cancelDispatch(dispatch) {
     setCancelingDispatchId(dispatch.id);
     setTripMessage({ error: '', success: '' });
@@ -666,7 +752,7 @@ function App() {
   const activeUnits = units.filter((unit) => unit.status === 'active');
   const bookingUnits = roleCode === 'unit_clerk' || roleCode === 'applicant'
     ? units.filter((unit) => Number(unit.id) === Number(authUser.unitId))
-    : units;
+    : activeUnits;
   const activePersons = persons.filter((person) => person.status === 'active');
   const availableVehicles = vehicles.filter((vehicle) => vehicle.status === 'available');
   const activeDrivers = activePersons.filter((person) => person.is_driver);
@@ -929,6 +1015,9 @@ function App() {
           )}
 
           {activePage === 'master-data' && isAdmin && (
+            <>
+            {entityMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{entityMessage.error}</div>}
+            {entityMessage.success && <div className="success-bar" role="status"><Check size={16} />{entityMessage.success}</div>}
             <div className="master-data-grid">
               <section className="content-panel master-panel">
                 <div className="panel-heading">
@@ -966,12 +1055,16 @@ function App() {
                 <div className="master-table-wrap">
                   {filteredUnits.length ? (
                     <div className="table-responsive"><table className="data-table full-table">
-                      <thead><tr><th>代碼 / 名稱</th><th>類型</th><th>上層單位</th><th>狀態</th></tr></thead>
+                      <thead><tr><th>代碼 / 名稱</th><th>類型</th><th>上層單位</th><th>狀態</th><th>操作</th></tr></thead>
                       <tbody>{filteredUnits.map((unit) => <tr key={unit.id}>
                         <td><strong className="primary-cell">{unit.code}</strong><span className="secondary-cell">{unit.name}</span></td>
                         <td>{unit.unit_type === 'division' ? '科 / 組' : unit.unit_type === 'office' ? '其他單位' : '機關 / 處室'}</td>
                         <td>{unit.parent_name || '—'}</td>
-                        <td><StatusBadge status={unit.status === 'active' ? 'available' : 'cancelled'} /></td>
+                        <td><StatusBadge status={unit.status === 'active' ? 'available' : 'disabled'} /></td>
+                        <td className="master-actions">
+                          <button className="icon-button" type="button" title="編輯單位" aria-label={`編輯單位 ${unit.name}`} onClick={() => openEntityEditor('unit', unit)}><Pencil size={14} /></button>
+                          <button className="icon-button" type="button" title={unit.status === 'disabled' ? '啟用單位' : '停用單位'} aria-label={`${unit.status === 'disabled' ? '啟用' : '停用'}單位 ${unit.name}`} onClick={() => toggleEntityStatus('unit', unit)}><Power size={14} /></button>
+                        </td>
                       </tr>)}</tbody>
                     </table></div>
                   ) : <EmptyState title={search ? '找不到符合的單位' : '尚未建立單位'} message={search ? '請換一組搜尋文字。' : '新增單位後，就能登錄所屬人員。'} />}
@@ -1015,12 +1108,16 @@ function App() {
                 <div className="master-table-wrap">
                   {filteredPersons.length ? (
                     <div className="table-responsive"><table className="data-table full-table">
-                      <thead><tr><th>姓名</th><th>所屬單位</th><th>資格</th><th>狀態</th></tr></thead>
+                      <thead><tr><th>姓名</th><th>所屬單位</th><th>資格</th><th>狀態</th><th>操作</th></tr></thead>
                       <tbody>{filteredPersons.map((person) => <tr key={person.id}>
                         <td><strong className="primary-cell">{person.name}</strong><span className="secondary-cell">{person.phone || person.email || '未提供聯絡方式'}</span></td>
                         <td>{person.unit_name || '—'}</td>
                         <td>{person.self_driving_eligible ? '可自駕' : person.is_driver ? '駕駛' : '一般人員'}</td>
-                        <td><StatusBadge status={person.status === 'active' ? 'available' : 'cancelled'} /></td>
+                        <td><StatusBadge status={person.status === 'active' ? 'available' : 'disabled'} /></td>
+                        <td className="master-actions">
+                          <button className="icon-button" type="button" title="編輯人員" aria-label={`編輯人員 ${person.name}`} onClick={() => openEntityEditor('person', person)}><Pencil size={14} /></button>
+                          <button className="icon-button" type="button" title={person.status === 'disabled' ? '啟用人員' : '停用人員'} aria-label={`${person.status === 'disabled' ? '啟用' : '停用'}人員 ${person.name}`} onClick={() => toggleEntityStatus('person', person)}><Power size={14} /></button>
+                        </td>
                       </tr>)}</tbody>
                     </table></div>
                   ) : <EmptyState title={search ? '找不到符合的人員' : '尚未建立人員'} message={search ? '請換一組搜尋文字。' : '新增人員後即可提交預約申請。'} />}
@@ -1070,13 +1167,17 @@ function App() {
                 <div className="master-table-wrap">
                   {filteredVehicles.length ? (
                     <div className="table-responsive"><table className="data-table full-table">
-                      <thead><tr><th>車牌 / 編號</th><th>車種</th><th>座位</th><th>保管單位</th><th>狀態</th></tr></thead>
+                      <thead><tr><th>車牌 / 編號</th><th>車種</th><th>座位</th><th>保管單位</th><th>狀態</th><th>操作</th></tr></thead>
                       <tbody>{filteredVehicles.map((vehicle) => <tr key={vehicle.id}>
                         <td><strong className="primary-cell">{vehicle.plate_no}</strong><span className="secondary-cell">{vehicle.vehicle_no || '未設定編號'}</span></td>
                         <td>{{ car: '轎車', van: '廂型車', minibus: '小型巴士', bus: '大型巴士', other: '其他' }[vehicle.vehicle_type] || vehicle.vehicle_type}</td>
                         <td>{vehicle.seats} 人</td>
                         <td>{vehicle.owner_unit_name || '—'}</td>
                         <td><StatusBadge status={vehicle.status} /></td>
+                        <td className="master-actions">
+                          <button className="icon-button" type="button" title="編輯車輛" aria-label={`編輯車輛 ${vehicle.plate_no}`} onClick={() => openEntityEditor('vehicle', vehicle)}><Pencil size={14} /></button>
+                          <button className="icon-button" type="button" title={vehicle.status === 'disabled' ? '啟用車輛' : '停用車輛'} aria-label={`${vehicle.status === 'disabled' ? '啟用' : '停用'}車輛 ${vehicle.plate_no}`} onClick={() => toggleEntityStatus('vehicle', vehicle)}><Power size={14} /></button>
+                        </td>
                       </tr>)}</tbody>
                     </table></div>
                   ) : <EmptyState title={search ? '找不到符合的車輛' : '尚未建立車輛'} message={search ? '請換一組搜尋文字。' : '新增車輛後即可供後續調度使用。'} />}
@@ -1113,7 +1214,7 @@ function App() {
                     <span className="field-label">關聯人員 <b>*</b></span>
                     <select className="form-select" value={accountForm.personId} onChange={(event) => setAccountForm((current) => ({ ...current, personId: event.target.value }))} required disabled={!persons.length}>
                       <option value="">請選擇人員</option>
-                      {persons.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.unit_name || '未分類'}</option>)}
+                      {activePersons.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.unit_name || '未分類'}</option>)}
                     </select>
                   </label>
                   <label className="form-field">
@@ -1154,7 +1255,11 @@ function App() {
                               <span>{account.role_name || '未指派角色'}</span>
                               <span>{account.person_name || '未綁定人員'}</span>
                             </div>
-                            <StatusBadge status={account.status === 'active' ? 'available' : 'cancelled'} />
+                            <StatusBadge status={account.status === 'active' ? 'available' : 'disabled'} />
+                            <div className="master-actions">
+                              <button className="icon-button" type="button" title="編輯帳號" aria-label={`編輯帳號 ${account.username}`} onClick={() => openEntityEditor('account', account)}><Pencil size={14} /></button>
+                              <button className="icon-button" type="button" title={account.status === 'disabled' ? '啟用帳號' : '停用帳號'} aria-label={`${account.status === 'disabled' ? '啟用' : '停用'}帳號 ${account.username}`} onClick={() => toggleEntityStatus('account', account)}><Power size={14} /></button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -1163,6 +1268,7 @@ function App() {
                 </div>
               </section>
             </div>
+            </>
           )}
 
           {activePage === 'reports' && canOperateFleet && (
@@ -1574,6 +1680,48 @@ function App() {
           <footer className="page-footer"><span>公務車預約派遣管理</span><span>核心流程 · 預約 / 派車 / 行程</span></footer>
         </div>
       </main>
+      {editingRecord && (
+        <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingRecord(null); }}>
+          <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="edit-dialog-title">
+            <div className="panel-heading">
+              <div><p className="panel-kicker">MASTER DATA</p><h2 id="edit-dialog-title">編輯{({ unit: '單位', person: '人員', vehicle: '車輛', account: '帳號' })[editingRecord.type]}</h2></div>
+              <button className="icon-button" type="button" title="關閉" aria-label="關閉編輯視窗" onClick={() => setEditingRecord(null)}><X size={16} /></button>
+            </div>
+            {entityMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{entityMessage.error}</div>}
+            <form className="edit-form" onSubmit={saveEntityEdit}>
+              <div className="edit-form-grid">
+                {editingRecord.type === 'unit' && <>
+                  <label className="form-field"><span className="field-label">單位代碼 <b>*</b></span><input className="form-control" value={entityForm.code || ''} onChange={(event) => setEntityForm((current) => ({ ...current, code: event.target.value }))} maxLength="30" required /></label>
+                  <label className="form-field"><span className="field-label">單位名稱 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="100" required /></label>
+                  <label className="form-field"><span className="field-label">單位類型 <b>*</b></span><select className="form-select" value={entityForm.unitType || 'department'} onChange={(event) => setEntityForm((current) => ({ ...current, unitType: event.target.value }))}><option value="department">機關 / 處室</option><option value="division">科 / 組</option><option value="office">其他單位</option></select></label>
+                  <label className="form-field"><span className="field-label">上層單位</span><select className="form-select" value={entityForm.parentUnitId || ''} onChange={(event) => setEntityForm((current) => ({ ...current, parentUnitId: event.target.value }))}><option value="">無（最上層）</option>{units.filter((unit) => Number(unit.id) !== Number(editingRecord.id)).map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.status === 'disabled' ? '（已停用）' : ''}</option>)}</select></label>
+                </>}
+                {editingRecord.type === 'person' && <>
+                  <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="80" required /></label>
+                  <label className="form-field"><span className="field-label">所屬單位 <b>*</b></span><select className="form-select" value={entityForm.unitId || ''} onChange={(event) => setEntityForm((current) => ({ ...current, unitId: event.target.value }))} required>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.status === 'disabled' ? '（已停用）' : ''}</option>)}</select></label>
+                  <label className="form-field"><span className="field-label">聯絡電話</span><input className="form-control" type="tel" value={entityForm.phone || ''} onChange={(event) => setEntityForm((current) => ({ ...current, phone: event.target.value }))} maxLength="30" /></label>
+                  <label className="form-field"><span className="field-label">電子郵件</span><input className="form-control" type="email" value={entityForm.email || ''} onChange={(event) => setEntityForm((current) => ({ ...current, email: event.target.value }))} maxLength="160" /></label>
+                  <div className="master-options edit-options"><label className="check-option"><input type="checkbox" checked={Boolean(entityForm.isDriver)} onChange={(event) => setEntityForm((current) => ({ ...current, isDriver: event.target.checked }))} /><span>可擔任公務駕駛</span></label><label className="check-option"><input type="checkbox" checked={Boolean(entityForm.selfDrivingEligible)} onChange={(event) => setEntityForm((current) => ({ ...current, selfDrivingEligible: event.target.checked }))} /><span>具自駕資格</span></label></div>
+                </>}
+                {editingRecord.type === 'vehicle' && <>
+                  <label className="form-field"><span className="field-label">車牌號碼 <b>*</b></span><input className="form-control" value={entityForm.plateNo || ''} onChange={(event) => setEntityForm((current) => ({ ...current, plateNo: event.target.value }))} maxLength="20" required /></label>
+                  <label className="form-field"><span className="field-label">車輛編號</span><input className="form-control" value={entityForm.vehicleNo || ''} onChange={(event) => setEntityForm((current) => ({ ...current, vehicleNo: event.target.value }))} maxLength="30" /></label>
+                  <label className="form-field"><span className="field-label">車種 <b>*</b></span><select className="form-select" value={entityForm.vehicleType || 'car'} onChange={(event) => setEntityForm((current) => ({ ...current, vehicleType: event.target.value }))}><option value="car">轎車</option><option value="van">廂型車</option><option value="minibus">小型巴士</option><option value="bus">大型巴士</option><option value="other">其他</option></select></label>
+                  <label className="form-field"><span className="field-label">座位數 <b>*</b></span><input className="form-control" type="number" min="1" max="100" value={entityForm.seats || ''} onChange={(event) => setEntityForm((current) => ({ ...current, seats: event.target.value }))} required /></label>
+                  <label className="form-field"><span className="field-label">保管單位 <b>*</b></span><select className="form-select" value={entityForm.ownerUnitId || ''} onChange={(event) => setEntityForm((current) => ({ ...current, ownerUnitId: event.target.value }))} required>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.status === 'disabled' ? '（已停用）' : ''}</option>)}</select></label>
+                </>}
+                {editingRecord.type === 'account' && <>
+                  <label className="form-field"><span className="field-label">帳號名稱 <b>*</b></span><input className="form-control" value={entityForm.username || ''} onChange={(event) => setEntityForm((current) => ({ ...current, username: event.target.value }))} maxLength="60" required /></label>
+                  <label className="form-field"><span className="field-label">電子郵件 <b>*</b></span><input className="form-control" type="email" value={entityForm.email || ''} onChange={(event) => setEntityForm((current) => ({ ...current, email: event.target.value }))} maxLength="120" required /></label>
+                  <label className="form-field"><span className="field-label">角色 <b>*</b></span><select className="form-select" value={entityForm.roleId || ''} onChange={(event) => setEntityForm((current) => ({ ...current, roleId: event.target.value }))} required>{roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select></label>
+                  <label className="form-field"><span className="field-label">關聯人員</span><select className="form-select" value={entityForm.personId || ''} onChange={(event) => setEntityForm((current) => ({ ...current, personId: event.target.value }))}><option value="">不關聯人員</option>{activePersons.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.unit_name || '未分類'}</option>)}</select></label>
+                </>}
+              </div>
+              <div className="edit-dialog-footer"><span>修改會保留原始資料歷程。</span><div className="inline-form-actions"><button className="trip-action-button return-action" type="button" onClick={() => setEditingRecord(null)}>取消</button><button className="primary-action" type="submit" disabled={savingEntity}><Check size={15} />{savingEntity ? '儲存中…' : '儲存變更'}</button></div></div>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

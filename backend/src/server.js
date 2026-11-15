@@ -119,6 +119,49 @@ function requireRoles(...roleCodes) {
   };
 }
 
+function getProvidedFields(body, fieldMap) {
+  return Object.fromEntries(
+    Object.entries(fieldMap)
+      .filter(([field]) => Object.hasOwn(body, field))
+      .map(([field, [column, transform = (value) => value]]) => [column, transform(body[field])]),
+  );
+}
+
+async function updateRecord(table, id, updates) {
+  const entries = Object.entries(updates);
+  if (!entries.length) return null;
+  const assignments = entries.map(([column], index) => `${column} = $${index + 1}`);
+  const result = await query(
+    `UPDATE ${table}
+     SET ${assignments.join(', ')}, updated_at = NOW()
+     WHERE id = $${entries.length + 1}
+     RETURNING *`,
+    [...entries.map(([, value]) => value), Number(id)],
+  );
+  return result.rows[0] || null;
+}
+
+async function writeMasterDataAudit(req, entityType, entityId, action, before, after) {
+  await query(
+    `INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [entityType, Number(entityId), action, req.authUser.username, JSON.stringify({ before, after }), '基礎資料異動'],
+  );
+}
+
+async function hasUnitDescendant(unitId, candidateParentId) {
+  const result = await query(
+    `WITH RECURSIVE descendants(id) AS (
+       SELECT id FROM units WHERE parent_unit_id = $1
+       UNION ALL
+       SELECT units.id FROM units JOIN descendants ON units.parent_unit_id = descendants.id
+     )
+     SELECT 1 FROM descendants WHERE id = $2 LIMIT 1`,
+    [Number(unitId), Number(candidateParentId)],
+  );
+  return result.rows.length > 0;
+}
+
 function normalizeRequest(record) {
   if (!record) {
     return record;
@@ -364,6 +407,72 @@ app.post('/api/units', requireRoles('admin'), async (req, res) => {
   }
 });
 
+app.patch('/api/units/:id', requireRoles('admin'), async (req, res) => {
+  const fieldMap = {
+    code: ['code', (value) => String(value).trim()],
+    name: ['name', (value) => String(value).trim()],
+    unitType: ['unit_type'],
+    parentUnitId: ['parent_unit_id', (value) => value === '' || value === null ? null : Number(value)],
+    status: ['status'],
+  };
+  const updates = getProvidedFields(req.body || {}, fieldMap);
+
+  if (!Object.keys(updates).length) return res.status(400).json({ message: 'no unit fields provided' });
+  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) {
+    return res.status(400).json({ message: 'status must be active or disabled' });
+  }
+  if (updates.code === '' || updates.name === '') return res.status(400).json({ message: 'code and name cannot be empty' });
+
+  try {
+    const lookup = await query('SELECT * FROM units WHERE id = $1', [req.params.id]);
+    if (!lookup.rows[0]) return res.status(404).json({ message: 'unit not found' });
+    const current = lookup.rows[0];
+
+    if (Object.hasOwn(updates, 'parent_unit_id') && updates.parent_unit_id !== current.parent_unit_id && updates.parent_unit_id !== null) {
+      if (updates.parent_unit_id === Number(req.params.id)) {
+        return res.status(400).json({ message: 'unit cannot be its own parent' });
+      }
+      const parent = await query('SELECT status FROM units WHERE id = $1', [updates.parent_unit_id]);
+      if (!parent.rows[0] || parent.rows[0].status !== 'active') {
+        return res.status(400).json({ message: 'parent unit must be active' });
+      }
+      if (await hasUnitDescendant(req.params.id, updates.parent_unit_id)) {
+        return res.status(409).json({ message: 'unit hierarchy cannot contain a cycle' });
+      }
+    }
+
+    const effectiveParentId = Object.hasOwn(updates, 'parent_unit_id') ? updates.parent_unit_id : current.parent_unit_id;
+    if (updates.status === 'active' && current.status !== 'active' && effectiveParentId) {
+      const parent = await query('SELECT status FROM units WHERE id = $1', [effectiveParentId]);
+      if (parent.rows[0]?.status !== 'active') {
+        return res.status(409).json({ message: '上層單位已停用，無法啟用此單位。' });
+      }
+    }
+
+    if (updates.status === 'disabled' && current.status !== 'disabled') {
+      const activeRelations = await query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM units WHERE parent_unit_id = $1 AND status = 'active') AS child_units,
+           (SELECT COUNT(*)::int FROM persons WHERE unit_id = $1 AND status = 'active') AS persons,
+           (SELECT COUNT(*)::int FROM vehicles WHERE owner_unit_id = $1 AND status != 'disabled') AS vehicles,
+           (SELECT COUNT(*)::int FROM travel_requests WHERE unit_id = $1 AND status NOT IN ('completed', 'cancelled', 'rejected')) AS open_requests`,
+        [req.params.id],
+      );
+      const { child_units: childUnits, persons, vehicles, open_requests: openRequests } = activeRelations.rows[0];
+      if (childUnits || persons || vehicles || openRequests) {
+        return res.status(409).json({ message: `停用前請先處理關聯資料：子單位 ${childUnits} 個、人員 ${persons} 位、車輛 ${vehicles} 輛、未結案預約 ${openRequests} 筆。` });
+      }
+    }
+
+    const updated = await updateRecord('units', req.params.id, updates);
+    await writeMasterDataAudit(req, 'unit', req.params.id, updates.status === 'disabled' ? 'deactivate' : updates.status === 'active' ? 'reactivate' : 'update', current, updated);
+    res.json(updated);
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'unit code already exists' });
+    res.status(500).json({ message: error.message });
+  }
+});
+
 app.get('/api/persons', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
   try {
     let whereClause = '';
@@ -414,6 +523,77 @@ app.post('/api/persons', requireRoles('admin'), async (req, res) => {
       [name, unitId, phone, email, isDriver, selfDrivingEligible, status],
     );
     res.status(201).json(result.rows[0]);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.patch('/api/persons/:id', requireRoles('admin'), async (req, res) => {
+  const updates = getProvidedFields(req.body || {}, {
+    name: ['name', (value) => String(value).trim()],
+    unitId: ['unit_id', (value) => Number(value)],
+    phone: ['phone', (value) => String(value).trim()],
+    email: ['email', (value) => String(value).trim().toLowerCase()],
+    isDriver: ['is_driver'],
+    selfDrivingEligible: ['self_driving_eligible'],
+    status: ['status'],
+  });
+
+  if (!Object.keys(updates).length) return res.status(400).json({ message: 'no person fields provided' });
+  if (updates.name === '') return res.status(400).json({ message: 'name cannot be empty' });
+  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) {
+    return res.status(400).json({ message: 'status must be active or disabled' });
+  }
+  if (['is_driver', 'self_driving_eligible'].some((field) => Object.hasOwn(updates, field) && typeof updates[field] !== 'boolean')) {
+    return res.status(400).json({ message: 'driver eligibility fields must be boolean' });
+  }
+
+  try {
+    const lookup = await query('SELECT * FROM persons WHERE id = $1', [req.params.id]);
+    if (!lookup.rows[0]) return res.status(404).json({ message: 'person not found' });
+    const current = lookup.rows[0];
+
+    if (Object.hasOwn(updates, 'unit_id') && Number(updates.unit_id) !== Number(current.unit_id)) {
+      const unit = await query('SELECT status FROM units WHERE id = $1', [updates.unit_id]);
+      if (!unit.rows[0] || unit.rows[0].status !== 'active') {
+        return res.status(400).json({ message: 'person must belong to an active unit' });
+      }
+    }
+
+    const hasActiveDispatch = await query(
+      `SELECT 1 FROM dispatches
+       WHERE driver_person_id = $1 AND dispatch_status IN ('assigned', 'in_progress')
+       LIMIT 1`,
+      [req.params.id],
+    );
+    if (hasActiveDispatch.rows.length && (updates.status === 'disabled' || (Object.hasOwn(updates, 'unit_id') && Number(updates.unit_id) !== Number(current.unit_id)))) {
+      return res.status(409).json({ message: '此人員仍有進行中的派車，完成或取消派車後才能停用或變更所屬單位。' });
+    }
+
+    if (updates.status === 'active' && !Object.hasOwn(updates, 'unit_id')) {
+      const unit = await query('SELECT status FROM units WHERE id = $1', [current.unit_id]);
+      if (unit.rows[0]?.status !== 'active') {
+        return res.status(409).json({ message: '所屬單位已停用，無法啟用人員。' });
+      }
+    }
+
+    const updated = await updateRecord('persons', req.params.id, updates);
+    await writeMasterDataAudit(req, 'person', req.params.id, updates.status === 'disabled' ? 'deactivate' : updates.status === 'active' ? 'reactivate' : 'update', current, updated);
+
+    if (updates.status === 'disabled') {
+      const linkedAccounts = await query(
+        `UPDATE accounts
+         SET status = 'disabled', updated_at = NOW()
+         WHERE person_id = $1 AND status = 'active'
+         RETURNING id, username, email, role_id, person_id, status`,
+        [req.params.id],
+      );
+      for (const account of linkedAccounts.rows) {
+        await writeMasterDataAudit(req, 'account', account.id, 'deactivate', { status: 'active' }, account);
+      }
+    }
+
+    res.json(updated);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -473,6 +653,94 @@ app.post('/api/accounts', requireRoles('admin'), async (req, res) => {
   }
 });
 
+app.patch('/api/accounts/:id', requireRoles('admin'), async (req, res) => {
+  const updates = getProvidedFields(req.body || {}, {
+    username: ['username', (value) => String(value).trim()],
+    email: ['email', (value) => String(value).trim().toLowerCase()],
+    roleId: ['role_id', (value) => Number(value)],
+    personId: ['person_id', (value) => value === '' || value === null ? null : Number(value)],
+    status: ['status'],
+  });
+
+  if (!Object.keys(updates).length) return res.status(400).json({ message: 'no account fields provided' });
+  if (updates.username === '' || updates.email === '') return res.status(400).json({ message: 'username and email cannot be empty' });
+  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) {
+    return res.status(400).json({ message: 'status must be active or disabled' });
+  }
+
+  try {
+    const lookup = await query(
+      `SELECT a.id, a.username, a.email, a.role_id, a.person_id, a.status,
+              r.name AS role_name, r.code AS role_code, p.name AS person_name
+       FROM accounts a
+       LEFT JOIN roles r ON r.id = a.role_id
+       LEFT JOIN persons p ON p.id = a.person_id
+       WHERE a.id = $1`,
+      [req.params.id],
+    );
+    if (!lookup.rows[0]) return res.status(404).json({ message: 'account not found' });
+    const current = lookup.rows[0];
+
+    if (updates.status === 'disabled' && Number(current.id) === Number(req.authUser.id)) {
+      return res.status(409).json({ message: '不能停用目前登入中的管理者帳號。' });
+    }
+
+    let nextRoleCode = current.role_code;
+    if (Object.hasOwn(updates, 'role_id')) {
+      const role = await query('SELECT code FROM roles WHERE id = $1', [updates.role_id]);
+      if (!role.rows[0]) return res.status(400).json({ message: 'role not found' });
+      nextRoleCode = role.rows[0].code;
+    }
+    const nextPersonId = Object.hasOwn(updates, 'person_id') ? updates.person_id : current.person_id;
+    const nextStatus = updates.status || current.status;
+    if (nextRoleCode !== 'admin' && !nextPersonId) {
+      return res.status(400).json({ message: 'personId is required for this role' });
+    }
+    if (nextPersonId && nextStatus === 'active') {
+      const person = await query('SELECT status, unit_id FROM persons WHERE id = $1', [nextPersonId]);
+      if (!person.rows[0] || person.rows[0].status !== 'active') {
+        return res.status(400).json({ message: 'an active person is required for an active account' });
+      }
+      const unit = await query('SELECT status FROM units WHERE id = $1', [person.rows[0].unit_id]);
+      if (!unit.rows[0] || unit.rows[0].status !== 'active') {
+        return res.status(400).json({ message: 'the linked person must belong to an active unit' });
+      }
+    }
+
+    const adminRoleChanged = current.role_code === 'admin' && nextRoleCode !== 'admin';
+    const activeAdminDisabled = current.role_code === 'admin' && current.status === 'active' && nextStatus !== 'active';
+    if (adminRoleChanged || activeAdminDisabled) {
+      const otherAdmins = await query(
+        `SELECT COUNT(*)::int AS count
+         FROM accounts a JOIN roles r ON r.id = a.role_id
+         WHERE r.code = 'admin' AND a.status = 'active' AND a.id != $1`,
+        [req.params.id],
+      );
+      if (otherAdmins.rows[0].count === 0) {
+        return res.status(409).json({ message: '系統至少需要一個啟用中的管理者帳號。' });
+      }
+    }
+
+    const updated = await updateRecord('accounts', req.params.id, updates);
+    const afterResult = await query(
+      `SELECT a.id, a.username, a.email, a.role_id, a.person_id, a.status,
+              a.created_at, a.updated_at, r.name AS role_name, r.code AS role_code,
+              p.name AS person_name
+       FROM accounts a
+       LEFT JOIN roles r ON r.id = a.role_id
+       LEFT JOIN persons p ON p.id = a.person_id
+       WHERE a.id = $1`,
+      [req.params.id],
+    );
+    const after = afterResult.rows[0];
+    await writeMasterDataAudit(req, 'account', req.params.id, updates.status === 'disabled' ? 'deactivate' : updates.status === 'active' ? 'reactivate' : 'update', current, after);
+    res.json(after);
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'username or email already exists' });
+    res.status(500).json({ message: error.message });
+  }
+});
+
 app.get('/api/vehicles', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
   try {
     const whereClause = ['admin', 'dispatcher'].includes(req.authUser.roleCode) ? '' : "WHERE v.status = 'available'";
@@ -515,6 +783,73 @@ app.post('/api/vehicles', requireRoles('admin'), async (req, res) => {
     if (error.code === '23505') {
       return res.status(409).json({ message: 'plate number already exists' });
     }
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.patch('/api/vehicles/:id', requireRoles('admin'), async (req, res) => {
+  const updates = getProvidedFields(req.body || {}, {
+    plateNo: ['plate_no', (value) => String(value).trim().toUpperCase()],
+    vehicleNo: ['vehicle_no', (value) => String(value).trim()],
+    vehicleType: ['vehicle_type'],
+    seats: ['seats', (value) => Number(value)],
+    ownerUnitId: ['owner_unit_id', (value) => Number(value)],
+    status: ['status'],
+  });
+
+  if (!Object.keys(updates).length) return res.status(400).json({ message: 'no vehicle fields provided' });
+  if (updates.plate_no === '' || updates.seats !== undefined && (!Number.isInteger(updates.seats) || updates.seats < 1)) {
+    return res.status(400).json({ message: 'plateNo and seats must be valid' });
+  }
+  if (Object.hasOwn(updates, 'status') && !['available', 'in_use', 'maintenance', 'disabled'].includes(updates.status)) {
+    return res.status(400).json({ message: 'status is invalid' });
+  }
+
+  try {
+    const lookup = await query('SELECT * FROM vehicles WHERE id = $1', [req.params.id]);
+    if (!lookup.rows[0]) return res.status(404).json({ message: 'vehicle not found' });
+    const current = lookup.rows[0];
+
+    if (Object.hasOwn(updates, 'owner_unit_id') && Number(updates.owner_unit_id) !== Number(current.owner_unit_id)) {
+      const unit = await query('SELECT status FROM units WHERE id = $1', [updates.owner_unit_id]);
+      if (!unit.rows[0] || unit.rows[0].status !== 'active') {
+        return res.status(400).json({ message: 'vehicle must belong to an active unit' });
+      }
+    }
+
+    const effectiveOwnerUnitId = Object.hasOwn(updates, 'owner_unit_id') ? updates.owner_unit_id : current.owner_unit_id;
+    if (updates.status === 'available' && current.status === 'disabled') {
+      const unit = await query('SELECT status FROM units WHERE id = $1', [effectiveOwnerUnitId]);
+      if (unit.rows[0]?.status !== 'active') {
+        return res.status(409).json({ message: '保管單位已停用，無法啟用此車輛。' });
+      }
+    }
+
+    const activeDispatch = await query(
+      `SELECT r.passenger_count
+       FROM dispatches d
+       JOIN travel_requests r ON r.id = d.request_id
+       WHERE d.vehicle_id = $1 AND d.dispatch_status IN ('assigned', 'in_progress')
+       AND ($2::boolean OR ($3::boolean AND r.passenger_count > $4))
+       LIMIT 1`,
+      [
+        req.params.id,
+        updates.status === 'disabled',
+        updates.seats !== undefined && updates.seats < current.seats,
+        updates.seats ?? current.seats,
+      ],
+    );
+    const ownerUnitChanged = Object.hasOwn(updates, 'owner_unit_id') && Number(updates.owner_unit_id) !== Number(current.owner_unit_id);
+    const seatsReduced = updates.seats !== undefined && updates.seats < current.seats;
+    if (activeDispatch.rows.length && (updates.status === 'disabled' || seatsReduced || ownerUnitChanged)) {
+      return res.status(409).json({ message: '此車輛仍有進行中的派車，完成或取消派車後才能停用或調降座位數。' });
+    }
+
+    const updated = await updateRecord('vehicles', req.params.id, updates);
+    await writeMasterDataAudit(req, 'vehicle', req.params.id, updates.status === 'disabled' ? 'deactivate' : updates.status === 'available' ? 'reactivate' : 'update', current, updated);
+    res.json(updated);
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'plate number already exists' });
     res.status(500).json({ message: error.message });
   }
 });
@@ -625,11 +960,26 @@ app.post('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'app
       : actualDriverPersonId || createdByPersonId;
 
   try {
-    const driverCheck = await query('SELECT * FROM persons WHERE id = $1', [driverPersonId]);
+    const requesterCheck = await query(
+      `SELECT p.status, p.unit_id, u.status AS unit_status
+       FROM persons p JOIN units u ON u.id = p.unit_id
+       WHERE p.id = $1`,
+      [createdByPersonId],
+    );
+    if (!requesterCheck.rows[0] || requesterCheck.rows[0].status !== 'active' || requesterCheck.rows[0].unit_status !== 'active') {
+      return res.status(400).json({ message: 'requester and unit must both be active' });
+    }
+    if (Number(requesterCheck.rows[0].unit_id) !== Number(unitId)) {
+      return res.status(400).json({ message: 'requester must belong to the selected unit' });
+    }
+
+    const driverCheck = driverPersonId
+      ? await query('SELECT * FROM persons WHERE id = $1', [driverPersonId])
+      : { rows: [] };
     const driver = driverCheck.rows[0];
 
     if (bookingType === 'self_drive') {
-      if (!driver || driver.self_driving_eligible !== true) {
+      if (!driver || driver.status !== 'active' || driver.self_driving_eligible !== true) {
         return res.status(400).json({ message: 'self-driving request requires a person with self-driving eligibility' });
       }
     }

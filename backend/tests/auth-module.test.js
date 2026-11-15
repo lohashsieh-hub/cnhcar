@@ -13,6 +13,9 @@ const driverUsername = 'authz-driver';
 const disabledUsername = 'authz-disabled';
 const adminUsername = 'authz-admin';
 const createdUsername = 'authz-created';
+const managementUnitCode = 'AUTHZ-MGMT';
+const managementPersonEmail = 'authz-management@example.test';
+const managementVehiclePlate = 'AUTHZ-MGMT-001';
 const testPassword = 'authz-test-password';
 let applicantPersonId;
 let otherPersonId;
@@ -22,6 +25,13 @@ let otherUnitId;
 test.before(async () => {
   process.env.NODE_ENV = 'test';
   await initDb();
+  await query('DELETE FROM travel_requests WHERE purpose = $1', ['AUTHZ management request']);
+  await query('DELETE FROM accounts WHERE username = $1', ['authz-management-account']);
+  await query('DELETE FROM persons WHERE email = $1', [managementPersonEmail]);
+  await query('DELETE FROM vehicles WHERE plate_no = $1', [managementVehiclePlate]);
+  await query('DELETE FROM units WHERE code = $1', ['AUTHZ-MGMT-CHILD']);
+  await query('DELETE FROM units WHERE code = $1', [managementUnitCode]);
+  await query("DELETE FROM audit_logs WHERE actor = 'authz-admin' AND notes = '基礎資料異動' AND (details LIKE '%AUTHZ-MGMT%' OR details LIKE '%authz-management%' OR details LIKE '%管理測試%')");
   await query('DELETE FROM travel_requests WHERE purpose = $1', ['AUTHZ test request']);
   await query('DELETE FROM accounts WHERE username = ANY($1)', [[applicantUsername, clerkUsername, driverUsername, disabledUsername, adminUsername, createdUsername]]);
   await query('DELETE FROM persons WHERE email IN ($1, $2)', ['authz-applicant@example.test', 'authz-other@example.test']);
@@ -73,6 +83,14 @@ test.before(async () => {
 });
 
 test.after(async () => {
+  await query("DELETE FROM audit_logs WHERE actor = 'authz-admin' AND notes = '基礎資料異動' AND (details LIKE '%AUTHZ-MGMT%' OR details LIKE '%authz-management%' OR details LIKE '%管理測試%')");
+  await query('DELETE FROM travel_requests WHERE purpose = $1', ['AUTHZ management request']);
+  await query('DELETE FROM accounts WHERE username = $1', ['authz-management-account']);
+  await query('DELETE FROM persons WHERE email = $1', [managementPersonEmail]);
+  await query('DELETE FROM vehicles WHERE plate_no = $1', ['AUTHZ-MGMT-002']);
+  await query('DELETE FROM vehicles WHERE plate_no = $1', [managementVehiclePlate]);
+  await query('DELETE FROM units WHERE code = $1', ['AUTHZ-MGMT-CHILD']);
+  await query('DELETE FROM units WHERE code = $1', [managementUnitCode]);
   await query("DELETE FROM dispatches WHERE request_id IN (SELECT id FROM travel_requests WHERE purpose = 'AUTHZ test request')");
   await query('DELETE FROM travel_requests WHERE purpose = $1', ['AUTHZ test request']);
   await query('DELETE FROM accounts WHERE username = ANY($1)', [[applicantUsername, clerkUsername, driverUsername, disabledUsername, adminUsername, createdUsername]]);
@@ -216,5 +234,120 @@ test('authenticate local accounts, enforce role access, and keep password hashes
   assert.equal((await clerk.post('/api/auth/logout')).status, 204);
   assert.equal((await driver.post('/api/auth/logout')).status, 204);
   assert.equal((await createdUser.post('/api/auth/logout')).status, 204);
+  assert.equal((await admin.post('/api/auth/logout')).status, 204);
+});
+
+test('admin can edit unit data but cannot deactivate a unit with active resources', async () => {
+  const unitResult = await query(
+    `INSERT INTO units (code, name, unit_type)
+     VALUES ($1, '編輯前單位', 'department') RETURNING id`,
+    [managementUnitCode],
+  );
+  const personResult = await query(
+    `INSERT INTO persons (name, unit_id, email, is_driver, status)
+     VALUES ('管理測試人員', $1, $2, TRUE, 'active') RETURNING id`,
+    [unitResult.rows[0].id, managementPersonEmail],
+  );
+  await query(
+    `INSERT INTO vehicles (plate_no, vehicle_type, seats, owner_unit_id, status)
+     VALUES ($1, 'car', 5, $2, 'available')`,
+    [managementVehiclePlate, unitResult.rows[0].id],
+  );
+  const applicantRole = await query("SELECT id FROM roles WHERE code = 'applicant'");
+  const passwordHash = await bcrypt.hash(testPassword, 4);
+  await query(
+    `INSERT INTO accounts (username, email, password_hash, role_id, person_id, status)
+     VALUES ('authz-management-account', 'authz-management-account@example.test', $1, $2, $3, 'active')`,
+    [passwordHash, applicantRole.rows[0].id, personResult.rows[0].id],
+  );
+  const vehicleResult = await query('SELECT id FROM vehicles WHERE plate_no = $1', [managementVehiclePlate]);
+  const requestResult = await query(
+    `INSERT INTO travel_requests (
+       request_no, created_by_person_id, actual_driver_person_id, unit_id, booking_type, purpose,
+       start_time, end_time, departure_location, destination, passenger_count, contact_phone
+     ) VALUES ('TR-AUTHZ-MGMT', $1, $1, $2, 'dispatch', 'AUTHZ management request',
+       '2026-12-23T08:00:00', '2026-12-23T12:00:00', '管理測試起點', '管理測試目的地', 2, '0900000000')
+     RETURNING id`,
+    [personResult.rows[0].id, unitResult.rows[0].id],
+  );
+  const dispatchResult = await query(
+    `INSERT INTO dispatches (request_id, vehicle_id, driver_person_id, scheduled_start_time, scheduled_end_time)
+     VALUES ($1, $2, $3, '2026-12-23T08:00:00', '2026-12-23T12:00:00') RETURNING id`,
+    [requestResult.rows[0].id, vehicleResult.rows[0].id, personResult.rows[0].id],
+  );
+
+  const admin = request.agent(app);
+  assert.equal((await admin.post('/api/auth/login').send({ username: adminUsername, password: testPassword })).status, 200);
+
+  const updateResponse = await admin.patch(`/api/units/${unitResult.rows[0].id}`).send({ name: '編輯後單位' });
+  assert.equal(updateResponse.status, 200);
+  assert.equal(updateResponse.body.name, '編輯後單位');
+
+  const deactivateResponse = await admin.patch(`/api/units/${unitResult.rows[0].id}`).send({ status: 'disabled' });
+  assert.equal(deactivateResponse.status, 409);
+  assert.match(deactivateResponse.body.message, /人員|車輛|資源/);
+  const childUnit = await query(
+    `INSERT INTO units (code, name, unit_type, parent_unit_id)
+     VALUES ('AUTHZ-MGMT-CHILD', '管理測試子單位', 'division', $1) RETURNING id`,
+    [unitResult.rows[0].id],
+  );
+  assert.equal((await admin.patch(`/api/units/${unitResult.rows[0].id}`).send({ parentUnitId: childUnit.rows[0].id })).status, 409);
+
+  const personUpdate = await admin.patch(`/api/persons/${personResult.rows[0].id}`).send({ name: '管理測試人員（已更名）' });
+  assert.equal(personUpdate.status, 200);
+  assert.equal(personUpdate.body.name, '管理測試人員（已更名）');
+  const personDisableConflict = await admin.patch(`/api/persons/${personResult.rows[0].id}`).send({ status: 'disabled' });
+  assert.equal(personDisableConflict.status, 409);
+
+  const vehicleUpdate = await admin.patch(`/api/vehicles/${vehicleResult.rows[0].id}`).send({ plateNo: 'AUTHZ-MGMT-002' });
+  assert.equal(vehicleUpdate.status, 200);
+  assert.equal(vehicleUpdate.body.plate_no, 'AUTHZ-MGMT-002');
+  assert.equal((await admin.patch(`/api/vehicles/${vehicleResult.rows[0].id}`).send({ seats: 1 })).status, 409);
+  const vehicleDisableConflict = await admin.patch(`/api/vehicles/${vehicleResult.rows[0].id}`).send({ status: 'disabled' });
+  assert.equal(vehicleDisableConflict.status, 409);
+
+  const accountId = (await query('SELECT id FROM accounts WHERE username = $1', ['authz-management-account'])).rows[0].id;
+  const adminAccountId = (await query('SELECT id FROM accounts WHERE username = $1', [adminUsername])).rows[0].id;
+  const lastAdminDisable = await admin.patch(`/api/accounts/${adminAccountId}`).send({ status: 'disabled' });
+  assert.equal(lastAdminDisable.status, 409);
+  const lastAdminDemotion = await admin.patch(`/api/accounts/${adminAccountId}`).send({
+    roleId: applicantRole.rows[0].id,
+    personId: personResult.rows[0].id,
+  });
+  assert.equal(lastAdminDemotion.status, 409);
+  const accountUpdate = await admin.patch(`/api/accounts/${accountId}`).send({ email: 'authz-management-updated@example.test' });
+  assert.equal(accountUpdate.status, 200);
+  assert.equal(accountUpdate.body.email, 'authz-management-updated@example.test');
+  assert.equal(Object.hasOwn(accountUpdate.body, 'password_hash'), false);
+  const accountDisable = await admin.patch(`/api/accounts/${accountId}`).send({ status: 'disabled' });
+  assert.equal(accountDisable.status, 200);
+  const disabledAccountLogin = await request(app).post('/api/auth/login').send({ username: 'authz-management-account', password: testPassword });
+  assert.equal(disabledAccountLogin.status, 401);
+
+  assert.equal((await admin.post(`/api/dispatches/${dispatchResult.rows[0].id}/cancel`).send({ reason: '完成管理測試' })).status, 200);
+  assert.equal((await admin.patch(`/api/requests/${requestResult.rows[0].id}/status`).send({ status: 'cancelled' })).status, 200);
+  const personDisable = await admin.patch(`/api/persons/${personResult.rows[0].id}`).send({ status: 'disabled' });
+  assert.equal(personDisable.status, 200);
+  assert.equal((await query('SELECT status FROM accounts WHERE id = $1', [accountId])).rows[0].status, 'disabled');
+  const vehicleDisable = await admin.patch(`/api/vehicles/${vehicleResult.rows[0].id}`).send({ status: 'disabled' });
+  assert.equal(vehicleDisable.status, 200);
+  assert.equal((await admin.patch(`/api/units/${childUnit.rows[0].id}`).send({ status: 'disabled' })).status, 200);
+  const unitDisable = await admin.patch(`/api/units/${unitResult.rows[0].id}`).send({ status: 'disabled' });
+  assert.equal(unitDisable.status, 200);
+  const historicalRequest = await admin.get(`/api/requests/${requestResult.rows[0].id}`);
+  assert.equal(historicalRequest.status, 200);
+  assert.equal(historicalRequest.body.status, 'cancelled');
+
+  const auditRows = await admin.get('/api/audit-logs');
+  assert.ok(auditRows.body.filter((log) => ['unit', 'person', 'vehicle', 'account'].includes(log.entityType)).length >= 7);
+  assert.ok(auditRows.body.filter((log) => log.details.includes('AUTHZ-MGMT')).every((log) => log.actor === adminUsername));
+
+  assert.equal((await admin.patch(`/api/units/${unitResult.rows[0].id}`).send({ status: 'active' })).status, 200);
+  assert.equal((await admin.patch(`/api/persons/${personResult.rows[0].id}`).send({ status: 'active' })).status, 200);
+  assert.equal((await admin.patch(`/api/vehicles/${vehicleResult.rows[0].id}`).send({ status: 'available' })).status, 200);
+  assert.equal((await admin.patch(`/api/accounts/${accountId}`).send({ status: 'active' })).status, 200);
+  const reactivatedUser = request.agent(app);
+  assert.equal((await reactivatedUser.post('/api/auth/login').send({ username: 'authz-management-account', password: testPassword })).status, 200);
+  assert.equal((await reactivatedUser.post('/api/auth/logout')).status, 204);
   assert.equal((await admin.post('/api/auth/logout')).status, 204);
 });
