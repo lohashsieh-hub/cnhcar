@@ -181,6 +181,7 @@ function normalizeRequest(record) {
     contactPhone: record.contact_phone ?? record.contactPhone,
     paperStatus: record.paper_status ?? record.paperStatus,
     correctionReason: record.correction_reason ?? record.correctionReason,
+    legs: record.legs || [],
     createdAt: record.created_at ?? record.createdAt,
     updatedAt: record.updated_at ?? record.updatedAt,
   };
@@ -292,6 +293,69 @@ function generateRequestNo() {
   return `TR-${date}-${suffix}`;
 }
 
+function validateRequestLegs(legs, fallback) {
+  const source = Array.isArray(legs) && legs.length ? legs : [fallback];
+  const seen = new Set();
+  if (source.length > 2) throw new Error('a request can contain only outbound and return legs');
+  const normalized = source.map((leg) => {
+    const legType = leg?.legType || leg?.leg_type;
+    const startTime = leg?.startTime || leg?.start_time;
+    const endTime = leg?.endTime || leg?.end_time;
+    const departureLocation = String(leg?.departureLocation || leg?.departure_location || '').trim();
+    const destination = String(leg?.destination || '').trim();
+    const passengerCount = Number(leg?.passengerCount ?? leg?.passenger_count ?? fallback?.passengerCount);
+    if (!['outbound', 'return'].includes(legType) || seen.has(legType)) throw new Error('request legs must include unique outbound or return types');
+    if (!startTime || !endTime || new Date(endTime) <= new Date(startTime)) throw new Error(`a valid ${legType} startTime and endTime are required`);
+    if (!departureLocation || !destination || !Number.isInteger(passengerCount) || passengerCount < 1) throw new Error(`valid route and passengerCount are required for ${legType}`);
+    seen.add(legType);
+    return { legType, startTime, endTime, departureLocation, destination, passengerCount };
+  });
+  const outbound = normalized.find((leg) => leg.legType === 'outbound');
+  const returning = normalized.find((leg) => leg.legType === 'return');
+  if (outbound && returning && new Date(returning.startTime) < new Date(outbound.startTime)) throw new Error('return leg cannot start before outbound leg');
+  return normalized;
+}
+
+async function createTravelRequestRecord(requestFields, legs) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const requestNo = generateRequestNo();
+    const created = await client.query(
+      `INSERT INTO travel_requests (
+        request_no, created_by_person_id, actual_driver_person_id, unit_id, booking_type, purpose,
+        start_time, end_time, departure_location, destination, passenger_count, contact_phone, notes, paper_status, status
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'not_submitted','submitted') RETURNING *`,
+      [requestNo, requestFields.createdByPersonId, requestFields.actualDriverPersonId || null, requestFields.unitId,
+        requestFields.bookingType || 'dispatch', requestFields.purpose, legs[0].startTime, legs[0].endTime,
+        legs[0].departureLocation, legs[0].destination, legs[0].passengerCount,
+        requestFields.contactPhone, requestFields.notes || ''],
+    );
+    for (const leg of legs) {
+      await client.query(
+        `INSERT INTO travel_request_legs (request_id, leg_type, start_time, end_time, departure_location, destination, passenger_count)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [created.rows[0].id, leg.legType, leg.startTime, leg.endTime, leg.departureLocation, leg.destination, leg.passengerCount],
+      );
+    }
+    await client.query('COMMIT');
+    return { ...created.rows[0], legs };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const publicRequestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: '送件次數過多，請稍後再試。' },
+});
+
 app.get('/api/health', async (_req, res) => {
   try {
     await query('SELECT 1');
@@ -363,7 +427,110 @@ app.get('/api/auth/me', requireAuthentication, (req, res) => {
   res.json({ user: req.authUser });
 });
 
+// Anonymous, shareable booking form used by departments without system accounts.
+app.get('/api/public/booking-options', async (_req, res) => {
+  try {
+    const [units, persons] = await Promise.all([
+      query("SELECT id, name FROM units WHERE status = 'active' ORDER BY name"),
+      query("SELECT id, name, unit_id FROM persons WHERE status = 'active' ORDER BY name"),
+    ]);
+    res.json({ units: units.rows, persons: persons.rows.map((p) => ({ id: p.id, name: p.name, unitId: p.unit_id })) });
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
+  try {
+    const { unitId, createdByPersonId, bookingType = 'dispatch', purpose, contactPhone, notes } = req.body || {};
+    if (!unitId || !createdByPersonId || !purpose?.trim() || !contactPhone?.trim()) {
+      return res.status(400).json({ message: 'unitId, createdByPersonId, purpose and contactPhone are required' });
+    }
+    const legs = validateRequestLegs(req.body.legs, null);
+    if (!legs.some((leg) => leg.legType === 'outbound') || !legs.some((leg) => leg.legType === 'return')) {
+      return res.status(400).json({ message: 'outbound and return legs are required' });
+    }
+    const person = await query("SELECT p.id, p.unit_id FROM persons p JOIN units u ON u.id=p.unit_id WHERE p.id=$1 AND p.status='active' AND u.status='active'", [createdByPersonId]);
+    if (!person.rows[0] || Number(person.rows[0].unit_id) !== Number(unitId)) return res.status(400).json({ message: 'selected person must belong to the selected active unit' });
+    const created = await createTravelRequestRecord({ createdByPersonId: Number(createdByPersonId), unitId: Number(unitId), bookingType, purpose: purpose.trim(), contactPhone: contactPhone.trim(), notes }, legs);
+    res.status(201).json(normalizeRequest(created));
+  } catch (error) { res.status(400).json({ message: error.message }); }
+});
+
 app.use('/api', requireAuthentication);
+
+const canManageDriverRecords = (req) => ['admin', 'dispatcher'].includes(req.authUser.roleCode);
+const driverRecordScope = (req) => canManageDriverRecords(req) ? { clause: '', params: [] } : { clause: 'driver_person_id = $1', params: [req.authUser.personId] };
+
+app.get('/api/driver-leaves', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+  try {
+    const scope = driverRecordScope(req);
+    const rows = await query(`SELECT l.*, p.name AS driver_name FROM driver_leave_requests l JOIN persons p ON p.id=l.driver_person_id ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY l.start_date DESC, l.id DESC`, scope.params);
+    res.json(rows.rows);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.post('/api/driver-leaves', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+  const manager = canManageDriverRecords(req);
+  const driverId = manager ? req.body?.driverPersonId : req.authUser.personId;
+  const { startDate, endDate, reason } = req.body || {};
+  if (!driverId || !startDate || !endDate || !reason?.trim()) return res.status(400).json({ message: 'driver, date range and reason are required' });
+  if (endDate < startDate) return res.status(400).json({ message: 'endDate must be on or after startDate' });
+  try {
+    const driver = await query("SELECT id FROM persons WHERE id=$1 AND is_driver=TRUE AND status='active'", [driverId]);
+    if (!driver.rows[0]) return res.status(400).json({ message: 'an active driver is required' });
+    const created = await query(`INSERT INTO driver_leave_requests (driver_person_id,start_date,end_date,reason,created_by_account_id) VALUES ($1,$2,$3,$4,$5) RETURNING *`, [driverId,startDate,endDate,reason.trim(),req.authUser.id]);
+    res.status(201).json(created.rows[0]);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.patch('/api/driver-leaves/:id/review', requireRoles('admin', 'dispatcher'), async (req, res) => {
+  const { status, reviewReason = '' } = req.body || {};
+  if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ message: 'status must be approved or rejected' });
+  try {
+    const result = await query(`UPDATE driver_leave_requests SET status=$1, reviewed_by_account_id=$2, reviewed_at=NOW(), review_reason=$3, updated_at=NOW() WHERE id=$4 AND status='pending' RETURNING *`, [status,req.authUser.id,String(reviewReason).trim(),req.params.id]);
+    if (!result.rows[0]) return res.status(404).json({ message: 'pending leave request not found' });
+    res.json(result.rows[0]);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.get('/api/driver-overtime', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+  try {
+    const scope = driverRecordScope(req);
+    const result = await query(`SELECT o.*, p.name AS driver_name FROM driver_overtime_records o JOIN persons p ON p.id=o.driver_person_id ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY work_date DESC, o.id DESC`, scope.params);
+    res.json(result.rows);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.get('/api/driver-overtime/summary', requireRoles('admin', 'dispatcher'), async (req, res) => {
+  try {
+    const { startDate, endDate, driverPersonId } = req.query;
+    const result = await query(`SELECT o.driver_person_id,p.name AS driver_name,COUNT(*)::int AS record_count,SUM(o.hours)::numeric(8,2) AS total_hours FROM driver_overtime_records o JOIN persons p ON p.id=o.driver_person_id WHERE o.status='approved' AND ($1::date IS NULL OR o.work_date >= $1::date) AND ($2::date IS NULL OR o.work_date <= $2::date) AND ($3::int IS NULL OR o.driver_person_id=$3::int) GROUP BY o.driver_person_id,p.name ORDER BY p.name`, [startDate || null,endDate || null,driverPersonId || null]);
+    res.json(result.rows);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.post('/api/driver-overtime', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+  const manager = canManageDriverRecords(req);
+  const driverId = manager ? req.body?.driverPersonId : req.authUser.personId;
+  const { workDate, startTime, endTime, hours, reason, dispatchId = null } = req.body || {};
+  if (!driverId || !workDate || !startTime || !endTime || !hours || !reason?.trim()) return res.status(400).json({ message: 'driver, work date, start/end, hours and reason are required' });
+  if (new Date(endTime) <= new Date(startTime)) return res.status(400).json({ message: 'endTime must be after startTime' });
+  try {
+    const person = await query("SELECT id FROM persons WHERE id=$1 AND is_driver=TRUE AND status='active'", [driverId]);
+    if (!person.rows[0]) return res.status(400).json({ message: 'an active driver is required' });
+    const created = await query(`INSERT INTO driver_overtime_records (driver_person_id,dispatch_id,work_date,start_time,end_time,hours,reason,created_by_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [driverId,dispatchId,workDate,startTime,endTime,Number(hours),reason.trim(),req.authUser.id]);
+    res.status(201).json(created.rows[0]);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.patch('/api/driver-overtime/:id/review', requireRoles('admin', 'dispatcher'), async (req, res) => {
+  const { status, reviewReason = '' } = req.body || {};
+  if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ message: 'status must be approved or rejected' });
+  try {
+    const result = await query(`UPDATE driver_overtime_records SET status=$1, reviewed_by_account_id=$2, reviewed_at=NOW(), review_reason=$3, updated_at=NOW() WHERE id=$4 AND status='pending' RETURNING *`, [status,req.authUser.id,String(reviewReason).trim(),req.params.id]);
+    if (!result.rows[0]) return res.status(404).json({ message: 'pending overtime record not found' });
+    res.json(result.rows[0]);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
 
 app.get('/api/roles', requireRoles('admin'), async (_req, res) => {
   try {
@@ -883,7 +1050,8 @@ app.get('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'appl
   try {
     const scope = requestScope(req);
     const result = await query(
-      `SELECT r.*, p.name AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name
+      `SELECT r.*, p.name AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
+        COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination, 'passengerCount', l.passenger_count) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
        LEFT JOIN persons d ON d.id = r.actual_driver_person_id
@@ -902,7 +1070,8 @@ app.get('/api/requests/:id', requireRoles('admin', 'dispatcher', 'unit_clerk', '
   try {
     const scope = requestScope(req, 'r', 1);
     const result = await query(
-      `SELECT r.*, p.name AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name
+      `SELECT r.*, p.name AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
+        COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination, 'passengerCount', l.passenger_count) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
        LEFT JOIN persons d ON d.id = r.actual_driver_person_id
@@ -935,6 +1104,7 @@ app.post('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'app
     passengerCount,
     contactPhone,
     notes,
+    legs: requestLegs,
   } = req.body || {};
 
   if (req.authUser.roleCode === 'applicant') {
@@ -954,8 +1124,8 @@ app.post('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'app
     actualDriverPersonId = createdByPersonId;
   }
 
-  if (!createdByPersonId || !unitId || !bookingType || !purpose || !startTime || !endTime || !departureLocation || !destination || !passengerCount || !contactPhone) {
-    return res.status(400).json({ message: 'createdByPersonId, unitId, bookingType, purpose, startTime, endTime, departureLocation, destination, passengerCount, contactPhone are required' });
+  if (!createdByPersonId || !unitId || !bookingType || !purpose || !contactPhone || (!requestLegs?.length && (!startTime || !endTime || !departureLocation || !destination || !passengerCount))) {
+    return res.status(400).json({ message: 'createdByPersonId, unitId, bookingType, purpose, contactPhone and request legs are required' });
   }
 
   const driverPersonId = bookingType === 'self_drive'
@@ -989,44 +1159,9 @@ app.post('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'app
       }
     }
 
-    const requestNo = generateRequestNo();
-    const result = await query(
-      `INSERT INTO travel_requests (
-        request_no,
-        created_by_person_id,
-        actual_driver_person_id,
-        unit_id,
-        booking_type,
-        purpose,
-        start_time,
-        end_time,
-        departure_location,
-        destination,
-        passenger_count,
-        contact_phone,
-        notes,
-        paper_status,
-        status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'not_submitted', 'submitted')
-       RETURNING *`,
-      [
-        requestNo,
-        createdByPersonId,
-        driverPersonId,
-        unitId,
-        bookingType,
-        purpose,
-        startTime,
-        endTime,
-        departureLocation,
-        destination,
-        Number(passengerCount),
-        contactPhone,
-        notes || '',
-      ],
-    );
-
-    res.status(201).json(normalizeRequest(result.rows[0]));
+    const legs = validateRequestLegs(requestLegs, { legType: 'outbound', startTime, endTime, departureLocation, destination, passengerCount });
+    const created = await createTravelRequestRecord({ createdByPersonId, actualDriverPersonId: driverPersonId, unitId, bookingType, purpose, contactPhone, notes }, legs);
+    res.status(201).json(normalizeRequest(created));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -1034,30 +1169,90 @@ app.post('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'app
 
 app.patch('/api/requests/:id/status', requireRoles('admin', 'dispatcher'), async (req, res) => {
   const { status, correctionReason } = req.body || {};
-
-  if (!status) {
-    return res.status(400).json({ message: 'status is required' });
-  }
+  const reason = typeof correctionReason === 'string' ? correctionReason.trim() : '';
+  if (status !== 'pending_correction') return res.status(400).json({ message: 'only pending_correction is supported by this action' });
+  if (!reason) return res.status(400).json({ message: 'correctionReason is required' });
 
   try {
-    const result = await query(
-      `UPDATE travel_requests
-       SET status = $1,
-           correction_reason = $2,
-           updated_at = NOW()
-       WHERE id = $3
-       RETURNING *`,
-      [status, correctionReason || null, req.params.id],
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ message: 'request not found' });
-    }
-
+    const currentResult = await query('SELECT * FROM travel_requests WHERE id = $1', [req.params.id]);
+    const current = currentResult.rows[0];
+    if (!current) return res.status(404).json({ message: 'request not found' });
+    if (!['submitted', 'pending'].includes(current.status)) return res.status(409).json({ message: 'request cannot be returned from its current state' });
+    const assigned = await query("SELECT 1 FROM dispatches WHERE request_id = $1 AND dispatch_status NOT IN ('cancelled', 'rejected') LIMIT 1", [req.params.id]);
+    if (assigned.rows.length) return res.status(409).json({ message: 'dispatched requests cannot be returned for correction' });
+    const result = await query("UPDATE travel_requests SET status = 'pending_correction', correction_reason = $1, updated_at = NOW() WHERE id = $2 RETURNING *", [reason, req.params.id]);
+    await query(`INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes) VALUES ('request', $1, 'return_for_correction', $2, $3, $4)`, [Number(req.params.id), req.authUser.username, JSON.stringify({ fromStatus: current.status, toStatus: 'pending_correction', reason }), reason]);
     res.json(normalizeRequest(result.rows[0]));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
+});
+
+app.put('/api/requests/:id', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant'), async (req, res) => {
+  const fields = ['purpose', 'startTime', 'endTime', 'departureLocation', 'destination', 'passengerCount', 'contactPhone', 'notes'];
+  const values = fields.map((key) => req.body?.[key]);
+  if (fields.slice(0, 7).some((_, index) => values[index] == null || String(values[index]).trim() === '')) return res.status(400).json({ message: 'all required request fields must be provided' });
+  if (new Date(values[2]) <= new Date(values[1])) return res.status(400).json({ message: 'endTime must be after startTime' });
+  try {
+    const scope = requestScope(req, 'r', 1);
+    const found = await query(`SELECT r.* FROM travel_requests r WHERE r.id = $1 ${scope.clause ? `AND ${scope.clause}` : ''}`, [req.params.id, ...scope.params]);
+    const current = found.rows[0];
+    if (!current) return res.status(404).json({ message: 'request not found' });
+    if (current.status !== 'pending_correction') return res.status(409).json({ message: 'only requests pending correction can be edited and resubmitted' });
+    const assigned = await query("SELECT 1 FROM dispatches WHERE request_id = $1 AND dispatch_status NOT IN ('cancelled', 'rejected') LIMIT 1", [req.params.id]);
+    if (assigned.rows.length) return res.status(409).json({ message: 'dispatched requests cannot be edited' });
+    const updated = await query(`UPDATE travel_requests SET purpose=$1, start_time=$2, end_time=$3, departure_location=$4, destination=$5, passenger_count=$6, contact_phone=$7, notes=$8, status='submitted', correction_reason=NULL, updated_at=NOW() WHERE id=$9 RETURNING *`, [...values.slice(0, 7), values[7] || '', req.params.id]);
+    await query(`INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes) VALUES ('request', $1, 'resubmit', $2, $3, $4)`, [Number(req.params.id), req.authUser.username, JSON.stringify({ fromStatus: current.status, toStatus: 'submitted', before: current, after: updated.rows[0] }), 'request corrected and resubmitted']);
+    res.json(normalizeRequest(updated.rows[0]));
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.post('/api/requests/:id/cancel', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant'), async (req, res) => {
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!reason) return res.status(400).json({ message: 'reason is required' });
+  try {
+    const scope = requestScope(req, 'r', 1);
+    const found = await query(`SELECT r.* FROM travel_requests r WHERE r.id=$1 ${scope.clause ? `AND ${scope.clause}` : ''}`, [req.params.id, ...scope.params]);
+    const current = found.rows[0];
+    if (!current) return res.status(404).json({ message: 'request not found' });
+    const activeDispatch = await query("SELECT id, dispatch_status FROM dispatches WHERE request_id=$1 AND dispatch_status NOT IN ('cancelled','rejected') ORDER BY id DESC LIMIT 1", [req.params.id]);
+    if (activeDispatch.rows.length) {
+      if (['applicant', 'unit_clerk'].includes(req.authUser.roleCode)) {
+        if (['in_progress', 'completed'].includes(activeDispatch.rows[0].dispatch_status)) return res.status(409).json({ message: 'in-progress or completed requests cannot be cancelled' });
+        const updated = await query("UPDATE travel_requests SET status='cancellation_requested', cancellation_reason=$1, cancellation_requested_at=NOW(), updated_at=NOW() WHERE id=$2 RETURNING *", [reason, req.params.id]);
+        await query(`INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes) VALUES ('request',$1,'request_cancellation',$2,$3,$4)`, [Number(req.params.id), req.authUser.username, JSON.stringify({ fromStatus: current.status, toStatus: 'cancellation_requested', reason }), reason]);
+        return res.json(normalizeRequest(updated.rows[0]));
+      }
+      return res.status(409).json({ message: 'use cancellation review for dispatched requests' });
+    }
+    if (!['submitted', 'pending', 'pending_correction'].includes(current.status)) return res.status(409).json({ message: 'request cannot be cancelled from its current state' });
+    const updated = await query("UPDATE travel_requests SET status='cancelled', cancellation_reason=$1, updated_at=NOW() WHERE id=$2 RETURNING *", [reason, req.params.id]);
+    await query(`INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes) VALUES ('request',$1,'cancel',$2,$3,$4)`, [Number(req.params.id), req.authUser.username, JSON.stringify({ fromStatus: current.status, toStatus: 'cancelled', reason }), reason]);
+    res.json(normalizeRequest(updated.rows[0]));
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.post('/api/requests/:id/cancellation-review', requireRoles('admin', 'dispatcher'), async (req, res) => {
+  const decision = req.body?.decision;
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ message: 'decision must be approve or reject' });
+  if (!reason) return res.status(400).json({ message: 'reason is required' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const currentResult = await client.query('SELECT * FROM travel_requests WHERE id=$1 FOR UPDATE', [req.params.id]);
+    const current = currentResult.rows[0];
+    if (!current) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'request not found' }); }
+    if (current.status !== 'cancellation_requested') { await client.query('ROLLBACK'); return res.status(409).json({ message: 'request has no pending cancellation request' }); }
+    const requestStatus = decision === 'approve' ? 'cancelled' : 'approved';
+    if (decision === 'approve') await client.query("UPDATE dispatches SET dispatch_status='cancelled', trip_status='cancelled', updated_at=NOW() WHERE request_id=$1 AND dispatch_status NOT IN ('completed','cancelled','rejected')", [req.params.id]);
+    const updated = await client.query('UPDATE travel_requests SET status=$1, cancellation_reason=$2, updated_at=NOW() WHERE id=$3 RETURNING *', [requestStatus, decision === 'approve' ? current.cancellation_reason : null, req.params.id]);
+    await client.query(`INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes) VALUES ('request',$1,'cancellation_review',$2,$3,$4)`, [Number(req.params.id), req.authUser.username, JSON.stringify({ fromStatus: current.status, toStatus: requestStatus, decision, reason, cancellationReason: current.cancellation_reason }), reason]);
+    if (decision === 'approve') await client.query(`INSERT INTO notifications (request_id,type,message,status) VALUES ($1,'request_cancelled',$2,'unread')`, [req.params.id, current.cancellation_reason]);
+    await client.query('COMMIT');
+    res.json(normalizeRequest(updated.rows[0]));
+  } catch (error) { await client.query('ROLLBACK'); res.status(500).json({ message: error.message }); }
+  finally { client.release(); }
 });
 
 async function findDispatchConflict({ vehicleId, driverPersonId, scheduledStartTime, scheduledEndTime, excludeDispatchId = null }) {
@@ -1092,14 +1287,15 @@ app.get('/api/dispatches', requireRoles('admin', 'dispatcher', 'unit_clerk', 'ap
       whereClause = 'WHERE d.driver_person_id = $1';
       params = [req.authUser.personId];
     } else if (req.authUser.roleCode === 'applicant') {
-      whereClause = 'WHERE r.created_by_person_id = $1';
+      whereClause = 'WHERE EXISTS (SELECT 1 FROM dispatch_leg_requests x JOIN travel_request_legs tl ON tl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=tl.request_id WHERE x.dispatch_leg_id IN (SELECT id FROM dispatch_legs WHERE dispatch_id=d.id) AND tr.created_by_person_id=$1) OR r.created_by_person_id = $1';
       params = [req.authUser.personId];
     } else if (req.authUser.roleCode === 'unit_clerk') {
-      whereClause = 'WHERE r.unit_id = $1';
+      whereClause = 'WHERE EXISTS (SELECT 1 FROM dispatch_leg_requests x JOIN travel_request_legs tl ON tl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=tl.request_id WHERE x.dispatch_leg_id IN (SELECT id FROM dispatch_legs WHERE dispatch_id=d.id) AND tr.unit_id=$1) OR r.unit_id = $1';
       params = [req.authUser.unitId];
     }
     const result = await query(
-      `SELECT d.*, r.request_no, v.plate_no, p.name AS driver_name
+      `SELECT d.*, r.request_no, v.plate_no, p.name AS driver_name,
+        COALESCE((SELECT json_agg(json_build_object('id',dl.id,'legType',dl.leg_type,'scheduledStartTime',dl.scheduled_start_time,'scheduledEndTime',dl.scheduled_end_time,'departureLocation',dl.departure_location,'destination',dl.destination,'requests',(SELECT json_agg(json_build_object('id',tr.id,'requestNo',tr.request_no,'passengerCount',trl.passenger_count,'createdByName',person.name)) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id JOIN persons person ON person.id=tr.created_by_person_id WHERE x.dispatch_leg_id=dl.id)) ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM dispatch_legs dl WHERE dl.dispatch_id=d.id), '[]'::json) AS legs
        FROM dispatches d
        LEFT JOIN travel_requests r ON r.id = d.request_id
        LEFT JOIN vehicles v ON v.id = d.vehicle_id
@@ -1113,6 +1309,49 @@ app.get('/api/dispatches', requireRoles('admin', 'dispatcher', 'unit_clerk', 'ap
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
+});
+
+app.post('/api/executions', requireRoles('admin', 'dispatcher'), async (req, res) => {
+  const { vehicleId, driverPersonId, notes = '', legs } = req.body || {};
+  if (!vehicleId || !driverPersonId || !Array.isArray(legs) || legs.length !== 2) return res.status(400).json({ message: 'vehicle, driver and outbound/return legs are required' });
+  const byType = new Map(legs.map((leg) => [leg.legType, leg]));
+  if (!byType.has('outbound') || !byType.has('return') || legs.some((leg) => !Array.isArray(leg.requestLegIds) || !leg.requestLegIds.length || !leg.scheduledStartTime || !leg.scheduledEndTime)) return res.status(400).json({ message: 'each direction needs a schedule and at least one linked request leg' });
+  if (legs.some((leg) => new Date(leg.scheduledEndTime) <= new Date(leg.scheduledStartTime)) || new Date(byType.get('return').scheduledStartTime) < new Date(byType.get('outbound').scheduledStartTime)) return res.status(400).json({ message: 'execution schedule must be valid and return cannot start before outbound' });
+  const allIds = legs.flatMap((leg) => leg.requestLegIds.map(Number));
+  if (new Set(allIds).size !== allIds.length) return res.status(400).json({ message: 'a request leg cannot be linked twice' });
+  const firstStart = legs.map((leg) => leg.scheduledStartTime).sort()[0];
+  const lastEnd = legs.map((leg) => leg.scheduledEndTime).sort().at(-1);
+  const conflict = await findDispatchConflict({ vehicleId, driverPersonId, scheduledStartTime: firstStart, scheduledEndTime: lastEnd });
+  if (conflict) return res.status(409).json({ message: 'vehicle or driver is already assigned during this time' });
+  const leave = await query("SELECT 1 FROM driver_leave_requests WHERE driver_person_id=$1 AND status='approved' AND start_date <= $3::date AND end_date >= $2::date LIMIT 1", [driverPersonId, firstStart, lastEnd]);
+  if (leave.rows.length) return res.status(409).json({ message: 'driver has approved leave during this execution' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const requestRows = await client.query(`SELECT l.id,l.request_id,l.leg_type,l.passenger_count,r.status FROM travel_request_legs l JOIN travel_requests r ON r.id=l.request_id WHERE l.id=ANY($1::int[]) FOR UPDATE`, [allIds]);
+    if (requestRows.rows.length !== allIds.length || requestRows.rows.some((row) => !['submitted','pending','approved'].includes(row.status))) throw new Error('one or more linked requests are missing or unavailable');
+    const selectedVehicle = await client.query('SELECT seats FROM vehicles WHERE id=$1 AND status=\'available\'', [vehicleId]);
+    if (!selectedVehicle.rows[0]) throw new Error('selected vehicle is not available');
+    for (const leg of legs) {
+      const linked = requestRows.rows.filter((row) => leg.requestLegIds.map(Number).includes(Number(row.id)));
+      if (linked.some((row) => row.leg_type !== leg.legType)) throw new Error('request direction must match execution direction');
+      if (linked.reduce((sum, row) => sum + Number(row.passenger_count), 0) > Number(selectedVehicle.rows[0].seats)) throw new Error(`passengers exceed vehicle capacity for ${leg.legType}`);
+      const busy = await client.query('SELECT 1 FROM dispatch_leg_requests WHERE travel_request_leg_id=ANY($1::int[]) LIMIT 1', [leg.requestLegIds]);
+      if (busy.rows.length) throw new Error('a request direction is already assigned');
+    }
+    const firstRequestId = requestRows.rows[0].request_id;
+    const dispatch = await client.query(`INSERT INTO dispatches (request_id,vehicle_id,driver_person_id,dispatch_status,scheduled_start_time,scheduled_end_time,notes) VALUES ($1,$2,$3,'assigned',$4,$5,$6) RETURNING *`, [firstRequestId,vehicleId,driverPersonId,firstStart,lastEnd,notes]);
+    for (const leg of legs) {
+      const requestDetails = requestRows.rows.filter((row) => leg.requestLegIds.map(Number).includes(Number(row.id)));
+      const requestLeg = await client.query(`SELECT departure_location,destination FROM travel_request_legs WHERE id=$1`, [leg.requestLegIds[0]]);
+      const dispatchLeg = await client.query(`INSERT INTO dispatch_legs (dispatch_id,leg_type,scheduled_start_time,scheduled_end_time,departure_location,destination) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [dispatch.rows[0].id,leg.legType,leg.scheduledStartTime,leg.scheduledEndTime,requestLeg.rows[0].departure_location,requestLeg.rows[0].destination]);
+      for (const requestLegId of leg.requestLegIds) await client.query(`INSERT INTO dispatch_leg_requests (dispatch_leg_id,travel_request_leg_id) VALUES ($1,$2)`, [dispatchLeg.rows[0].id,requestLegId]);
+      await client.query(`UPDATE travel_requests SET status='approved',actual_driver_person_id=$1,updated_at=NOW() WHERE id=ANY($2::int[])`, [driverPersonId,requestDetails.map((row) => row.request_id)]);
+    }
+    await client.query('COMMIT');
+    res.status(201).json(normalizeDispatch(dispatch.rows[0]));
+  } catch (error) { await client.query('ROLLBACK'); res.status(400).json({ message: error.message }); }
+  finally { client.release(); }
 });
 
 app.get('/api/notifications', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
@@ -1422,6 +1661,8 @@ app.post('/api/dispatches/:id/cancel', requireRoles('admin', 'dispatcher'), asyn
       [req.params.id],
     );
 
+    const requestBeforeResult = await query('SELECT status FROM travel_requests WHERE id = $1', [current.request_id]);
+    const requestBefore = requestBeforeResult.rows[0];
     await query(
       `UPDATE travel_requests
        SET actual_driver_person_id = NULL,
@@ -1429,6 +1670,11 @@ app.post('/api/dispatches/:id/cancel', requireRoles('admin', 'dispatcher'), asyn
            updated_at = NOW()
        WHERE id = $1`,
       [current.request_id],
+    );
+    await query(
+      `INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes)
+       VALUES ('request', $1, 'dispatch_cancelled', $2, $3, $4)`,
+      [Number(current.request_id), req.authUser.username, JSON.stringify({ fromStatus: requestBefore?.status, toStatus: 'pending', reason: reason || 'dispatcher cancelled dispatch' }), reason || 'dispatcher cancelled dispatch'],
     );
 
     await query(

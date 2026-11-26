@@ -131,6 +131,22 @@ export async function initDb() {
     `);
 
     await safeCreate(`
+      CREATE TABLE IF NOT EXISTS travel_request_legs (
+        id SERIAL PRIMARY KEY,
+        request_id INTEGER NOT NULL REFERENCES travel_requests(id) ON DELETE CASCADE,
+        leg_type TEXT NOT NULL CHECK (leg_type IN ('outbound', 'return')),
+        start_time TIMESTAMP NOT NULL,
+        end_time TIMESTAMP NOT NULL,
+        departure_location TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        passenger_count INTEGER NOT NULL CHECK (passenger_count > 0),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE (request_id, leg_type)
+      );
+    `);
+
+    await safeCreate(`
       CREATE TABLE IF NOT EXISTS dispatches (
         id SERIAL PRIMARY KEY,
         request_id INTEGER NOT NULL REFERENCES travel_requests(id) ON DELETE CASCADE,
@@ -144,6 +160,95 @@ export async function initDb() {
         updated_at TIMESTAMP DEFAULT NOW()
       );
     `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS dispatch_legs (
+        id SERIAL PRIMARY KEY,
+        dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
+        leg_type TEXT NOT NULL CHECK (leg_type IN ('outbound', 'return')),
+        scheduled_start_time TIMESTAMP NOT NULL,
+        scheduled_end_time TIMESTAMP NOT NULL,
+        departure_location TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE (dispatch_id, leg_type)
+      );
+    `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS dispatch_leg_requests (
+        dispatch_leg_id INTEGER NOT NULL REFERENCES dispatch_legs(id) ON DELETE CASCADE,
+        travel_request_leg_id INTEGER NOT NULL UNIQUE REFERENCES travel_request_legs(id) ON DELETE CASCADE,
+        created_at TIMESTAMP DEFAULT NOW(),
+        PRIMARY KEY (dispatch_leg_id, travel_request_leg_id)
+      );
+    `);
+
+    await client.query(`
+      INSERT INTO travel_request_legs (request_id, leg_type, start_time, end_time, departure_location, destination, passenger_count)
+      SELECT r.id, 'outbound', r.start_time, r.end_time, r.departure_location, r.destination, r.passenger_count
+      FROM travel_requests r
+      WHERE NOT EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id = r.id AND l.leg_type = 'outbound')
+    `);
+
+    await client.query(`
+      INSERT INTO dispatch_legs (dispatch_id, leg_type, scheduled_start_time, scheduled_end_time, departure_location, destination)
+      SELECT d.id, 'outbound', d.scheduled_start_time, d.scheduled_end_time, r.departure_location, r.destination
+      FROM dispatches d JOIN travel_requests r ON r.id = d.request_id
+      WHERE NOT EXISTS (SELECT 1 FROM dispatch_legs l WHERE l.dispatch_id = d.id AND l.leg_type = 'outbound')
+    `);
+    await client.query(`
+      INSERT INTO dispatch_leg_requests (dispatch_leg_id, travel_request_leg_id)
+      SELECT dl.id, trl.id
+      FROM dispatch_legs dl
+      JOIN dispatches d ON d.id = dl.dispatch_id
+      JOIN travel_request_legs trl ON trl.request_id = d.request_id AND trl.leg_type = dl.leg_type
+      ON CONFLICT DO NOTHING
+    `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS driver_leave_requests (
+        id SERIAL PRIMARY KEY,
+        driver_person_id INTEGER NOT NULL REFERENCES persons(id),
+        start_date DATE NOT NULL,
+        end_date DATE NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+        created_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_at TIMESTAMP,
+        review_reason TEXT,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        CHECK (end_date >= start_date)
+      );
+    `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS driver_overtime_records (
+        id SERIAL PRIMARY KEY,
+        driver_person_id INTEGER NOT NULL REFERENCES persons(id),
+        dispatch_id INTEGER REFERENCES dispatches(id),
+        work_date DATE NOT NULL,
+        start_time TIMESTAMP NOT NULL,
+        end_time TIMESTAMP NOT NULL,
+        hours NUMERIC(6,2) NOT NULL CHECK (hours > 0),
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+        created_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_at TIMESTAMP,
+        review_reason TEXT,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        CHECK (end_time > start_time)
+      );
+    `);
+
+    await client.query(`ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS cancellation_reason TEXT`);
+    await client.query(`ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS cancellation_requested_at TIMESTAMP`);
+    await client.query(`UPDATE travel_requests SET status = 'pending_correction' WHERE status = 'needs_correction'`);
 
     await client.query(`
       ALTER TABLE dispatches
