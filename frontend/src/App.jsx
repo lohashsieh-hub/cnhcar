@@ -185,6 +185,9 @@ function App() {
   const [savingDispatch, setSavingDispatch] = useState(false);
   const [tripUpdatingId, setTripUpdatingId] = useState(null);
   const [tripMessage, setTripMessage] = useState({ error: '', success: '' });
+  const [mileageDialog, setMileageDialog] = useState(null);
+  const [mileageValue, setMileageValue] = useState('');
+  const [mileageDialogError, setMileageDialogError] = useState('');
   const [reassigningDispatchId, setReassigningDispatchId] = useState(null);
   const [reassignmentForm, setReassignmentForm] = useState(emptyDispatchForm);
   const [reassignmentError, setReassignmentError] = useState('');
@@ -709,7 +712,29 @@ function App() {
     }
   }
 
-  async function updateTripStatus(dispatch, tripStatus) {
+  function openMileageDialog(dispatch, tripStatus) {
+    setMileageDialog({ dispatchId: dispatch.id, tripStatus });
+    setMileageValue(tripStatus === 'completed' && dispatch.startMileage != null ? String(dispatch.startMileage) : '');
+    setMileageDialogError('');
+  }
+
+  async function submitMileageReading(event) {
+    event.preventDefault();
+    const reading = Number(mileageValue);
+    if (!/^\d+$/.test(mileageValue) || !Number.isSafeInteger(reading)) {
+      setMileageDialogError('請輸入有效的整數里程，且不得小於 0。');
+      return;
+    }
+    const dispatch = dispatches.find((item) => Number(item.id) === Number(mileageDialog.dispatchId));
+    if (!dispatch) {
+      setMileageDialogError('找不到派車資料，請重新整理後再試。');
+      return;
+    }
+    const succeeded = await updateTripStatus(dispatch, mileageDialog.tripStatus, reading);
+    if (succeeded) setMileageDialog(null);
+  }
+
+  async function updateTripStatus(dispatch, tripStatus, mileage) {
     setTripMessage({ error: '', success: '' });
     setTripUpdatingId(dispatch.id);
     const isDeparture = tripStatus === 'in_progress';
@@ -719,6 +744,7 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tripStatus,
+          ...(isDeparture ? { startMileage: mileage } : { endMileage: mileage }),
           eventType: isDeparture ? 'departed' : 'returned',
           message: isDeparture ? '車輛已出發' : '車輛已歸還',
         }),
@@ -728,8 +754,11 @@ function App() {
 
       setTripMessage({ error: '', success: isDeparture ? '已記錄出車，行程開始。' : '已記錄還車，行程完成。' });
       await loadData({ quiet: true });
+      return true;
     } catch (tripError) {
       setTripMessage({ error: tripError.message || '行程更新失敗，請稍後再試。', success: '' });
+      setMileageDialogError(tripError.message || '行程更新失敗，請檢查里程讀數後再試。');
+      return false;
     } finally {
       setTripUpdatingId(null);
     }
@@ -1581,13 +1610,13 @@ function App() {
                             <td>
                               <div className="dispatch-inline-actions">
                                 {canExecuteTrips && (dispatch.tripStatus || dispatch.dispatchStatus) === 'assigned' && (
-                                  <button className="trip-action-button" type="button" onClick={() => updateTripStatus(dispatch, 'in_progress')} disabled={tripUpdatingId === dispatch.id}>
-                                    <Route size={14} />{tripUpdatingId === dispatch.id ? '更新中…' : '記錄出車'}
+                                  <button className="trip-action-button" type="button" onClick={() => openMileageDialog(dispatch, 'in_progress')} disabled={tripUpdatingId === dispatch.id}>
+                                    <Route size={14} />記錄出車
                                   </button>
                                 )}
                                 {canExecuteTrips && (dispatch.tripStatus || dispatch.dispatchStatus) === 'in_progress' && (
-                                  <button className="trip-action-button return-action" type="button" onClick={() => updateTripStatus(dispatch, 'completed')} disabled={tripUpdatingId === dispatch.id}>
-                                    <Check size={14} />{tripUpdatingId === dispatch.id ? '更新中…' : '記錄還車'}
+                                  <button className="trip-action-button return-action" type="button" onClick={() => openMileageDialog(dispatch, 'completed')} disabled={tripUpdatingId === dispatch.id}>
+                                    <Check size={14} />記錄還車
                                   </button>
                                 )}
                                 {canOperateFleet && <>
@@ -1660,7 +1689,7 @@ function App() {
               <div className="panel-heading"><div><p className="panel-kicker">COMPLETED TRIPS</p><h2>行駛紀錄表 <span className="heading-count">{filteredCompletedTrips.length}</span></h2></div></div>
               {loading ? <div className="loading-lines"><span /><span /></div> : filteredCompletedTrips.length ? (
                 <div className="table-responsive"><table className="data-table full-table trip-record-table">
-                  <thead><tr><th>案件 / 單位</th><th>車輛 / 駕駛</th><th>行程</th><th>用途 / 人數</th><th>出車時間</th><th>還車時間</th></tr></thead>
+                  <thead><tr><th>案件 / 單位</th><th>車輛 / 駕駛</th><th>行程</th><th>用途 / 人數</th><th>出車時間</th><th>還車時間</th><th>出車里程</th><th>還車里程</th><th>行駛距離</th></tr></thead>
                   <tbody>{filteredCompletedTrips.map((dispatch) => {
                     const request = requestsById.get(Number(dispatch.requestId));
                     return <tr key={dispatch.id}>
@@ -1670,6 +1699,9 @@ function App() {
                       <td><strong className="primary-cell">{request?.purpose || '—'}</strong><span className="secondary-cell">{request?.passengerCount ?? '—'} 人</span></td>
                       <td>{formatDate(dispatch.startedAt || dispatch.scheduledStartTime)}</td>
                       <td>{formatDate(dispatch.completedAt || dispatch.scheduledEndTime)}</td>
+                      <td>{dispatch.startMileage != null ? `${Number(dispatch.startMileage).toLocaleString('zh-TW')} km` : '—'}</td>
+                      <td>{dispatch.endMileage != null ? `${Number(dispatch.endMileage).toLocaleString('zh-TW')} km` : '—'}</td>
+                      <td>{dispatch.distance != null ? `${Number(dispatch.distance).toLocaleString('zh-TW')} km` : '—'}</td>
                     </tr>;
                   })}</tbody>
                 </table></div>
@@ -1680,6 +1712,32 @@ function App() {
           <footer className="page-footer"><span>公務車預約派遣管理</span><span>核心流程 · 預約 / 派車 / 行程</span></footer>
         </div>
       </main>
+      {mileageDialog && (
+        <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setMileageDialog(null); }}>
+          <section className="edit-dialog mileage-dialog" role="dialog" aria-modal="true" aria-labelledby="mileage-dialog-title">
+            {(() => {
+              const dispatch = dispatches.find((item) => Number(item.id) === Number(mileageDialog.dispatchId));
+              const isDeparture = mileageDialog.tripStatus === 'in_progress';
+              return <>
+                <div className="panel-heading">
+                  <div><p className="panel-kicker">TRIP ODOMETER</p><h2 id="mileage-dialog-title">{isDeparture ? '登錄出車里程' : '登錄還車里程'}</h2></div>
+                  <button className="icon-button" type="button" title="關閉" aria-label="關閉里程視窗" onClick={() => setMileageDialog(null)}><X size={16} /></button>
+                </div>
+                <p className="mileage-context">{dispatch?.request_no || `案件 #${dispatch?.requestId}`} · {dispatch?.plate_no || '車輛未設定'}</p>
+                <form className="edit-form" onSubmit={submitMileageReading}>
+                  <label className="form-field">
+                    <span className="field-label">{isDeparture ? '出車儀表讀數' : '還車儀表讀數'}（公里） <b>*</b></span>
+                    <input className="form-control" type="number" min={isDeparture ? 0 : dispatch?.startMileage ?? 0} step="1" inputMode="numeric" autoFocus value={mileageValue} onChange={(event) => { setMileageValue(event.target.value); setMileageDialogError(''); }} required />
+                  </label>
+                  {!isDeparture && dispatch?.startMileage != null && <p className="mileage-context">出車讀數：{Number(dispatch.startMileage).toLocaleString('zh-TW')} km</p>}
+                  {mileageDialogError && <div className="form-error" role="alert"><CircleAlert size={16} />{mileageDialogError}</div>}
+                  <div className="edit-dialog-footer"><span>還車讀數不得小於出車讀數或該車前次紀錄。</span><div className="inline-form-actions"><button className="trip-action-button return-action" type="button" onClick={() => setMileageDialog(null)}>取消</button><button className="primary-action" type="submit" disabled={tripUpdatingId === mileageDialog.dispatchId}><Check size={15} />{tripUpdatingId === mileageDialog.dispatchId ? '儲存中…' : '確認里程'}</button></div></div>
+                </form>
+              </>;
+            })()}
+          </section>
+        </div>
+      )}
       {editingRecord && (
         <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingRecord(null); }}>
           <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="edit-dialog-title">

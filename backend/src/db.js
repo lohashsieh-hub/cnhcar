@@ -161,6 +161,16 @@ export async function initDb() {
     `);
 
     await client.query(`
+      ALTER TABLE dispatches
+      ADD COLUMN IF NOT EXISTS start_mileage INTEGER;
+    `);
+
+    await client.query(`
+      ALTER TABLE dispatches
+      ADD COLUMN IF NOT EXISTS end_mileage INTEGER;
+    `);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS notifications (
         id SERIAL PRIMARY KEY,
         dispatch_id INTEGER REFERENCES dispatches(id) ON DELETE CASCADE,

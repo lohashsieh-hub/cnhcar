@@ -118,6 +118,9 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .edit-options { padding-top: 4px; }
 .edit-dialog-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 15px; border-top: 1px solid #edf0ec; }
 .edit-dialog-footer > span { color: #89958e; font-size: 10px; }
+.mileage-context { margin: -7px 0 16px; color: #728078; font-size: 11px; }
+.mileage-dialog .edit-form { gap: 14px; }
+.mileage-dialog .edit-dialog-footer { margin-top: 3px; }
 .account-panel { grid-column: 1 / -1; }
 .account-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .user-management-grid { display: grid; grid-template-columns: minmax(220px, 0.8fr) minmax(0, 1.2fr); gap: 16px; margin-top: 18px; }

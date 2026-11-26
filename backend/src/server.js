@@ -202,6 +202,11 @@ function normalizeDispatch(record) {
     scheduledEndTime: record.scheduled_end_time ?? record.scheduledEndTime,
     startedAt: record.started_at ?? record.startedAt,
     completedAt: record.completed_at ?? record.completedAt,
+    startMileage: record.start_mileage ?? record.startMileage,
+    endMileage: record.end_mileage ?? record.endMileage,
+    distance: record.end_mileage != null && record.start_mileage != null
+      ? Number(record.end_mileage) - Number(record.start_mileage)
+      : record.distance ?? null,
     createdAt: record.created_at ?? record.createdAt,
     updatedAt: record.updated_at ?? record.updatedAt,
   };
@@ -1590,10 +1595,10 @@ app.patch('/api/dispatches/:id/status', requireRoles('admin', 'dispatcher'), asy
 });
 
 app.post('/api/dispatches/:id/execute', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
-  const { tripStatus, eventType = 'update', message } = req.body || {};
+  const { tripStatus, startMileage, endMileage, eventType = 'update', message } = req.body || {};
 
-  if (!tripStatus) {
-    return res.status(400).json({ message: 'tripStatus is required' });
+  if (!['in_progress', 'completed'].includes(tripStatus)) {
+    return res.status(400).json({ message: 'tripStatus must be in_progress or completed' });
   }
 
   try {
@@ -1606,6 +1611,40 @@ app.post('/api/dispatches/:id/execute', requireRoles('admin', 'dispatcher', 'dri
     if (req.authUser.roleCode === 'driver' && Number(current.driver_person_id) !== Number(req.authUser.personId)) {
       return res.status(403).json({ message: 'dispatch is not assigned to this driver' });
     }
+
+    if (tripStatus === 'in_progress') {
+      if (current.dispatch_status !== 'assigned') {
+        return res.status(409).json({ message: 'only assigned dispatches can be started' });
+      }
+      if (!Number.isInteger(startMileage) || startMileage < 0) {
+        return res.status(400).json({ message: 'a non-negative integer startMileage is required' });
+      }
+    } else {
+      if (current.dispatch_status !== 'in_progress') {
+        return res.status(409).json({ message: 'only in-progress dispatches can be completed' });
+      }
+      if (!Number.isInteger(endMileage) || endMileage < 0) {
+        return res.status(400).json({ message: 'a non-negative integer endMileage is required' });
+      }
+      if (current.start_mileage !== null && current.start_mileage !== undefined && endMileage < current.start_mileage) {
+        return res.status(400).json({ message: 'endMileage cannot be less than startMileage' });
+      }
+    }
+
+    const latestMileageResult = await query(
+      `SELECT GREATEST(
+         COALESCE((SELECT MAX(start_mileage) FROM dispatches WHERE vehicle_id = $1 AND id != $2), 0),
+         COALESCE((SELECT MAX(end_mileage) FROM dispatches WHERE vehicle_id = $1 AND id != $2), 0),
+         COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id = $1), 0)
+       )::int AS mileage`,
+      [Number(current.vehicle_id), Number(req.params.id)],
+    );
+    const latestMileage = latestMileageResult.rows[0].mileage;
+    const submittedMileage = tripStatus === 'in_progress' ? startMileage : endMileage;
+    if (submittedMileage < latestMileage) {
+      return res.status(409).json({ message: `里程數不可低於此車前次紀錄（${latestMileage} 公里）。` });
+    }
+
     const statusMessage = message || (tripStatus === 'in_progress' ? '車輛已出發' : tripStatus === 'completed' ? '車輛已歸還' : '車輛狀態已更新');
 
     const result = await query(
@@ -1614,10 +1653,12 @@ app.post('/api/dispatches/:id/execute', requireRoles('admin', 'dispatcher', 'dri
            trip_status = $2,
            started_at = CASE WHEN $2 = 'in_progress' AND started_at IS NULL THEN NOW() ELSE started_at END,
            completed_at = CASE WHEN $2 = 'completed' AND completed_at IS NULL THEN NOW() ELSE completed_at END,
+           start_mileage = CASE WHEN $2 = 'in_progress' THEN $3 ELSE start_mileage END,
+           end_mileage = CASE WHEN $2 = 'completed' THEN $4 ELSE end_mileage END,
            updated_at = NOW()
-       WHERE id = $3
+       WHERE id = $5
        RETURNING *`,
-      [tripStatus, tripStatus, req.params.id],
+      [tripStatus, tripStatus, tripStatus === 'in_progress' ? startMileage : null, tripStatus === 'completed' ? endMileage : null, req.params.id],
     );
 
     const requestResult = await query('SELECT request_id FROM dispatches WHERE id = $1', [req.params.id]);
