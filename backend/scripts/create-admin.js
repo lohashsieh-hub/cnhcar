@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { createInterface, emitKeypressEvents } from 'node:readline';
 import { stdin, stdout } from 'node:process';
 import bcrypt from 'bcryptjs';
-import { initDb, query, closePool } from '../src/db.js';
+import { initDb, query, closePool, pool } from '../src/db.js';
 
 try {
   await initDb();
@@ -12,8 +12,12 @@ try {
     const activeAdmins = await query(
       `SELECT COUNT(*)::int AS count
        FROM accounts a
-       JOIN roles r ON r.id = a.role_id
-       WHERE r.code = 'admin' AND a.status = 'active'`,
+       WHERE a.status = 'active' AND EXISTS (
+         SELECT 1 FROM roles r WHERE r.code = 'admin' AND r.id IN (
+           SELECT role_id FROM account_roles WHERE account_id = a.id
+           UNION SELECT role_id FROM accounts legacy WHERE legacy.id = a.id AND legacy.role_id IS NOT NULL
+         )
+       )`,
     );
 
     if (activeAdmins.rows[0].count > 0) {
@@ -45,13 +49,25 @@ async function createAdmin() {
   }
 
   const roleResult = await query("SELECT id FROM roles WHERE code = 'admin'");
+  if (!roleResult.rows[0]) throw new Error('admin role is missing; database initialization failed');
   const passwordHash = await bcrypt.hash(password, 12);
-  const result = await query(
-    `INSERT INTO accounts (username, email, password_hash, role_id, person_id, status)
-     VALUES ($1, $2, $3, $4, NULL, 'active')
-     RETURNING username`,
-    [username, email, passwordHash, roleResult.rows[0].id],
-  );
+  const client = await pool.connect();
+  let result;
+  try {
+    await client.query('BEGIN');
+    result = await client.query(
+      `INSERT INTO accounts (username, email, password_hash, role_id, person_id, status)
+       VALUES ($1, $2, $3, $4, NULL, 'active') RETURNING id, username`,
+      [username, email, passwordHash, roleResult.rows[0].id],
+    );
+    await client.query('INSERT INTO account_roles (account_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [result.rows[0].id, roleResult.rows[0].id]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
   console.log(`已建立管理者帳號：${result.rows[0].username}`);
 }
 

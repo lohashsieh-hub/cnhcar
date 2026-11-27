@@ -62,13 +62,14 @@ app.use('/api', (req, res, next) => {
 });
 
 function safeUser(account) {
+  const roleCodes = account.role_codes || (account.role_code ? [account.role_code] : []);
   return {
     id: account.id,
     username: account.username,
     email: account.email,
-    roleId: account.role_id,
-    role: account.role_name,
-    roleCode: account.role_code,
+    roles: account.role_names || (account.role_name ? [account.role_name] : []),
+    roleCodes,
+    roleCode: roleCodes.length === 1 ? roleCodes[0] : null,
     personId: account.person_id,
     personName: account.person_name,
     unitId: account.unit_id,
@@ -77,11 +78,11 @@ function safeUser(account) {
 
 async function findSessionUser(accountId) {
   const result = await query(
-    `SELECT a.id, a.username, a.email, a.role_id, a.person_id,
-            r.name AS role_name, r.code AS role_code,
+    `SELECT a.id, a.username, a.email, a.person_id,
+            ARRAY(SELECT r.code FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id)) ORDER BY r.id) AS role_codes,
+            ARRAY(SELECT r.name FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id)) ORDER BY r.id) AS role_names,
             p.name AS person_name, p.unit_id, p.status AS person_status
      FROM accounts a
-     JOIN roles r ON r.id = a.role_id
      LEFT JOIN persons p ON p.id = a.person_id
      WHERE a.id = $1 AND a.status = 'active'`,
     [accountId],
@@ -111,13 +112,15 @@ async function requireAuthentication(req, res, next) {
 
 function requireRoles(...roleCodes) {
   return (req, res, next) => {
-    if (roleCodes.includes(req.authUser?.roleCode)) {
+    if (roleCodes.some((roleCode) => req.authUser?.roleCodes?.includes(roleCode) || req.authUser?.roleCode === roleCode)) {
       next();
       return;
     }
     res.status(403).json({ message: 'insufficient permissions' });
   };
 }
+
+const hasRole = (user, ...roleCodes) => roleCodes.some((code) => user?.roleCodes?.includes(code) || user?.roleCode === code);
 
 function getProvidedFields(body, fieldMap) {
   return Object.fromEntries(
@@ -323,10 +326,10 @@ async function createTravelRequestRecord(requestFields, legs) {
     const requestNo = generateRequestNo();
     const created = await client.query(
       `INSERT INTO travel_requests (
-        request_no, created_by_person_id, actual_driver_person_id, unit_id, booking_type, purpose,
+        request_no, created_by_person_id, requester_name, actual_driver_person_id, unit_id, booking_type, purpose,
         start_time, end_time, departure_location, destination, passenger_count, contact_phone, notes, paper_status, status
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'not_submitted','submitted') RETURNING *`,
-      [requestNo, requestFields.createdByPersonId, requestFields.actualDriverPersonId || null, requestFields.unitId,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'not_submitted','submitted') RETURNING *`,
+      [requestNo, requestFields.createdByPersonId || null, requestFields.requesterName, requestFields.actualDriverPersonId || null, requestFields.unitId,
         requestFields.bookingType || 'dispatch', requestFields.purpose, legs[0].startTime, legs[0].endTime,
         legs[0].departureLocation, legs[0].destination, legs[0].passengerCount,
         requestFields.contactPhone, requestFields.notes || ''],
@@ -381,18 +384,19 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 
   try {
     const result = await query(
-      `SELECT a.id, a.username, a.email, a.password_hash, a.role_id, a.person_id,
-              a.status AS account_status, r.name AS role_name, r.code AS role_code,
+      `SELECT a.id, a.username, a.email, a.password_hash, a.person_id,
+              a.status AS account_status,
+              ARRAY(SELECT r.code FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id)) ORDER BY r.id) AS role_codes,
+              ARRAY(SELECT r.name FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id)) ORDER BY r.id) AS role_names,
               p.name AS person_name, p.unit_id, p.status AS person_status
        FROM accounts a
-       JOIN roles r ON r.id = a.role_id
        LEFT JOIN persons p ON p.id = a.person_id
        WHERE a.username = $1`,
       [String(username).trim()],
     );
     const account = result.rows[0];
     const validPassword = account && await bcrypt.compare(String(password), account.password_hash);
-    if (!validPassword || account.account_status !== 'active' || (account.person_id && account.person_status !== 'active')) {
+    if (!validPassword || account.account_status !== 'active' || !account.role_codes.length || (account.person_id && account.person_status !== 'active')) {
       return res.status(401).json({ message: '帳號或密碼錯誤，或帳號目前無法使用。' });
     }
 
@@ -430,37 +434,30 @@ app.get('/api/auth/me', requireAuthentication, (req, res) => {
 // Anonymous, shareable booking form used by departments without system accounts.
 app.get('/api/public/booking-options', async (_req, res) => {
   try {
-    const [units, persons] = await Promise.all([
-      query("SELECT id, name FROM units WHERE status = 'active' ORDER BY name"),
-      query("SELECT id, name, unit_id FROM persons WHERE status = 'active' ORDER BY name"),
-    ]);
-    res.json({ units: units.rows, persons: persons.rows.map((p) => ({ id: p.id, name: p.name, unitId: p.unit_id })) });
+    const units = await query("SELECT id,name FROM units WHERE status='active' ORDER BY name");
+    res.json({ units: units.rows });
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
 app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
   try {
-    const { unitId, createdByPersonId, bookingType = 'dispatch', purpose, contactPhone, notes } = req.body || {};
-    if (!unitId || !createdByPersonId || !purpose?.trim() || !contactPhone?.trim()) {
-      return res.status(400).json({ message: 'unitId, createdByPersonId, purpose and contactPhone are required' });
-    }
+    const { unitId, requesterName, bookingType = 'dispatch', purpose, contactPhone, notes } = req.body || {};
+    if (!unitId || !String(requesterName || '').trim() || !purpose?.trim() || !contactPhone?.trim()) return res.status(400).json({ message: 'unitId, requesterName, purpose and contactPhone are required' });
+    const unit = await query("SELECT id FROM units WHERE id=$1 AND status='active'", [Number(unitId)]);
+    if (!unit.rows[0]) return res.status(400).json({ message: 'an active unit is required' });
     const legs = validateRequestLegs(req.body.legs, null);
-    if (!legs.some((leg) => leg.legType === 'outbound') || !legs.some((leg) => leg.legType === 'return')) {
-      return res.status(400).json({ message: 'outbound and return legs are required' });
-    }
-    const person = await query("SELECT p.id, p.unit_id FROM persons p JOIN units u ON u.id=p.unit_id WHERE p.id=$1 AND p.status='active' AND u.status='active'", [createdByPersonId]);
-    if (!person.rows[0] || Number(person.rows[0].unit_id) !== Number(unitId)) return res.status(400).json({ message: 'selected person must belong to the selected active unit' });
-    const created = await createTravelRequestRecord({ createdByPersonId: Number(createdByPersonId), unitId: Number(unitId), bookingType, purpose: purpose.trim(), contactPhone: contactPhone.trim(), notes }, legs);
+    if (!legs.some((leg) => leg.legType === 'outbound') || !legs.some((leg) => leg.legType === 'return')) return res.status(400).json({ message: 'outbound and return legs are required' });
+    const created = await createTravelRequestRecord({ requesterName: String(requesterName).trim(), unitId: Number(unitId), bookingType, purpose: purpose.trim(), contactPhone: contactPhone.trim(), notes }, legs);
     res.status(201).json(normalizeRequest(created));
   } catch (error) { res.status(400).json({ message: error.message }); }
 });
 
 app.use('/api', requireAuthentication);
 
-const canManageDriverRecords = (req) => ['admin', 'dispatcher'].includes(req.authUser.roleCode);
+const canManageDriverRecords = (req) => hasRole(req.authUser, 'admin', 'administrative_admin', 'dispatcher');
 const driverRecordScope = (req) => canManageDriverRecords(req) ? { clause: '', params: [] } : { clause: 'driver_person_id = $1', params: [req.authUser.personId] };
 
-app.get('/api/driver-leaves', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+app.get('/api/driver-leaves', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     const scope = driverRecordScope(req);
     const rows = await query(`SELECT l.*, p.name AS driver_name FROM driver_leave_requests l JOIN persons p ON p.id=l.driver_person_id ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY l.start_date DESC, l.id DESC`, scope.params);
@@ -468,21 +465,21 @@ app.get('/api/driver-leaves', requireRoles('admin', 'dispatcher', 'driver'), asy
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.post('/api/driver-leaves', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+app.post('/api/driver-leaves', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   const manager = canManageDriverRecords(req);
   const driverId = manager ? req.body?.driverPersonId : req.authUser.personId;
   const { startDate, endDate, reason } = req.body || {};
   if (!driverId || !startDate || !endDate || !reason?.trim()) return res.status(400).json({ message: 'driver, date range and reason are required' });
   if (endDate < startDate) return res.status(400).json({ message: 'endDate must be on or after startDate' });
   try {
-    const driver = await query("SELECT id FROM persons WHERE id=$1 AND is_driver=TRUE AND status='active'", [driverId]);
-    if (!driver.rows[0]) return res.status(400).json({ message: 'an active driver is required' });
+    const driver = await query("SELECT id FROM persons WHERE id=$1 AND status='active'", [driverId]);
+    if (!driver.rows[0]) return res.status(400).json({ message: 'an active person is required' });
     const created = await query(`INSERT INTO driver_leave_requests (driver_person_id,start_date,end_date,reason,created_by_account_id) VALUES ($1,$2,$3,$4,$5) RETURNING *`, [driverId,startDate,endDate,reason.trim(),req.authUser.id]);
     res.status(201).json(created.rows[0]);
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.patch('/api/driver-leaves/:id/review', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.patch('/api/driver-leaves/:id/review', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { status, reviewReason = '' } = req.body || {};
   if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ message: 'status must be approved or rejected' });
   try {
@@ -492,7 +489,7 @@ app.patch('/api/driver-leaves/:id/review', requireRoles('admin', 'dispatcher'), 
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.get('/api/driver-overtime', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+app.get('/api/driver-overtime', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     const scope = driverRecordScope(req);
     const result = await query(`SELECT o.*, p.name AS driver_name FROM driver_overtime_records o JOIN persons p ON p.id=o.driver_person_id ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY work_date DESC, o.id DESC`, scope.params);
@@ -500,7 +497,7 @@ app.get('/api/driver-overtime', requireRoles('admin', 'dispatcher', 'driver'), a
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.get('/api/driver-overtime/summary', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.get('/api/driver-overtime/summary', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   try {
     const { startDate, endDate, driverPersonId } = req.query;
     const result = await query(`SELECT o.driver_person_id,p.name AS driver_name,COUNT(*)::int AS record_count,SUM(o.hours)::numeric(8,2) AS total_hours FROM driver_overtime_records o JOIN persons p ON p.id=o.driver_person_id WHERE o.status='approved' AND ($1::date IS NULL OR o.work_date >= $1::date) AND ($2::date IS NULL OR o.work_date <= $2::date) AND ($3::int IS NULL OR o.driver_person_id=$3::int) GROUP BY o.driver_person_id,p.name ORDER BY p.name`, [startDate || null,endDate || null,driverPersonId || null]);
@@ -508,21 +505,21 @@ app.get('/api/driver-overtime/summary', requireRoles('admin', 'dispatcher'), asy
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.post('/api/driver-overtime', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+app.post('/api/driver-overtime', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   const manager = canManageDriverRecords(req);
   const driverId = manager ? req.body?.driverPersonId : req.authUser.personId;
   const { workDate, startTime, endTime, hours, reason, dispatchId = null } = req.body || {};
   if (!driverId || !workDate || !startTime || !endTime || !hours || !reason?.trim()) return res.status(400).json({ message: 'driver, work date, start/end, hours and reason are required' });
   if (new Date(endTime) <= new Date(startTime)) return res.status(400).json({ message: 'endTime must be after startTime' });
   try {
-    const person = await query("SELECT id FROM persons WHERE id=$1 AND is_driver=TRUE AND status='active'", [driverId]);
+    const person = await query("SELECT id FROM persons WHERE id=$1 AND status='active'", [driverId]);
     if (!person.rows[0]) return res.status(400).json({ message: 'an active driver is required' });
     const created = await query(`INSERT INTO driver_overtime_records (driver_person_id,dispatch_id,work_date,start_time,end_time,hours,reason,created_by_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [driverId,dispatchId,workDate,startTime,endTime,Number(hours),reason.trim(),req.authUser.id]);
     res.status(201).json(created.rows[0]);
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.patch('/api/driver-overtime/:id/review', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.patch('/api/driver-overtime/:id/review', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { status, reviewReason = '' } = req.body || {};
   if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ message: 'status must be approved or rejected' });
   try {
@@ -534,388 +531,208 @@ app.patch('/api/driver-overtime/:id/review', requireRoles('admin', 'dispatcher')
 
 app.get('/api/roles', requireRoles('admin'), async (_req, res) => {
   try {
-    const result = await query('SELECT * FROM roles ORDER BY id ASC');
+    const result = await query("SELECT * FROM roles WHERE code IN ('admin','administrative_admin','dispatcher','driver') ORDER BY id ASC");
     res.json(result.rows);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.get('/api/units', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (_req, res) => {
+app.get('/api/units', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (_req, res) => {
   try {
-    const result = await query(
-      `SELECT u.*, p.name AS parent_name
-       FROM units u
-       LEFT JOIN units p ON p.id = u.parent_unit_id
-       ORDER BY u.id ASC`,
-    );
+    const result = await query('SELECT id, name, status, created_at, updated_at FROM units ORDER BY id ASC');
     res.json(result.rows);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.post('/api/units', requireRoles('admin'), async (req, res) => {
-  const { code, name, unitType, status = 'active', parentUnitId = null } = req.body || {};
-
-  if (!code || !name || !unitType) {
-    return res.status(400).json({ message: 'code, name, unitType are required' });
-  }
-
+app.post('/api/units', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const legacyCode = req.body?.code ? String(req.body.code).trim() : null;
+  const legacyType = req.body?.unitType || null;
+  if (!name) return res.status(400).json({ message: 'name is required' });
   try {
-    const result = await query(
-      `INSERT INTO units (code, name, unit_type, status, parent_unit_id)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [code, name, unitType, status, parentUnitId],
-    );
-
+    const result = await query('INSERT INTO units (code,name,unit_type,status) VALUES ($1,$2,$3,$4) RETURNING *', [legacyCode,name,legacyType,req.body?.status || 'active']);
     res.status(201).json(result.rows[0]);
-  } catch (error) {
-    if (error.code === '23505') {
-      return res.status(409).json({ message: 'unit code already exists' });
-    }
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.patch('/api/units/:id', requireRoles('admin'), async (req, res) => {
-  const fieldMap = {
-    code: ['code', (value) => String(value).trim()],
-    name: ['name', (value) => String(value).trim()],
-    unitType: ['unit_type'],
-    parentUnitId: ['parent_unit_id', (value) => value === '' || value === null ? null : Number(value)],
-    status: ['status'],
-  };
-  const updates = getProvidedFields(req.body || {}, fieldMap);
-
+app.patch('/api/units/:id', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const updates = getProvidedFields(req.body || {}, { name: ['name', (value) => String(value).trim()], status: ['status'] });
   if (!Object.keys(updates).length) return res.status(400).json({ message: 'no unit fields provided' });
-  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) {
-    return res.status(400).json({ message: 'status must be active or disabled' });
-  }
-  if (updates.code === '' || updates.name === '') return res.status(400).json({ message: 'code and name cannot be empty' });
-
+  if (updates.name === '') return res.status(400).json({ message: 'name cannot be empty' });
+  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) return res.status(400).json({ message: 'status must be active or disabled' });
   try {
-    const lookup = await query('SELECT * FROM units WHERE id = $1', [req.params.id]);
-    if (!lookup.rows[0]) return res.status(404).json({ message: 'unit not found' });
-    const current = lookup.rows[0];
-
-    if (Object.hasOwn(updates, 'parent_unit_id') && updates.parent_unit_id !== current.parent_unit_id && updates.parent_unit_id !== null) {
-      if (updates.parent_unit_id === Number(req.params.id)) {
-        return res.status(400).json({ message: 'unit cannot be its own parent' });
-      }
-      const parent = await query('SELECT status FROM units WHERE id = $1', [updates.parent_unit_id]);
-      if (!parent.rows[0] || parent.rows[0].status !== 'active') {
-        return res.status(400).json({ message: 'parent unit must be active' });
-      }
-      if (await hasUnitDescendant(req.params.id, updates.parent_unit_id)) {
-        return res.status(409).json({ message: 'unit hierarchy cannot contain a cycle' });
-      }
-    }
-
-    const effectiveParentId = Object.hasOwn(updates, 'parent_unit_id') ? updates.parent_unit_id : current.parent_unit_id;
-    if (updates.status === 'active' && current.status !== 'active' && effectiveParentId) {
-      const parent = await query('SELECT status FROM units WHERE id = $1', [effectiveParentId]);
-      if (parent.rows[0]?.status !== 'active') {
-        return res.status(409).json({ message: '上層單位已停用，無法啟用此單位。' });
-      }
-    }
-
+    const currentResult = await query('SELECT * FROM units WHERE id=$1', [req.params.id]);
+    const current = currentResult.rows[0];
+    if (!current) return res.status(404).json({ message: 'unit not found' });
     if (updates.status === 'disabled' && current.status !== 'disabled') {
-      const activeRelations = await query(
-        `SELECT
-           (SELECT COUNT(*)::int FROM units WHERE parent_unit_id = $1 AND status = 'active') AS child_units,
-           (SELECT COUNT(*)::int FROM persons WHERE unit_id = $1 AND status = 'active') AS persons,
-           (SELECT COUNT(*)::int FROM vehicles WHERE owner_unit_id = $1 AND status != 'disabled') AS vehicles,
-           (SELECT COUNT(*)::int FROM travel_requests WHERE unit_id = $1 AND status NOT IN ('completed', 'cancelled', 'rejected')) AS open_requests`,
-        [req.params.id],
-      );
-      const { child_units: childUnits, persons, vehicles, open_requests: openRequests } = activeRelations.rows[0];
-      if (childUnits || persons || vehicles || openRequests) {
-        return res.status(409).json({ message: `停用前請先處理關聯資料：子單位 ${childUnits} 個、人員 ${persons} 位、車輛 ${vehicles} 輛、未結案預約 ${openRequests} 筆。` });
-      }
+      const relations = await query(`SELECT
+        (SELECT COUNT(*)::int FROM persons WHERE unit_id=$1 AND status='active') AS persons,
+        (SELECT COUNT(*)::int FROM vehicles WHERE owner_unit_id=$1 AND status!='disabled') AS vehicles,
+        (SELECT COUNT(*)::int FROM travel_requests WHERE unit_id=$1 AND status NOT IN ('completed','cancelled','rejected')) AS open_requests`, [req.params.id]);
+      if (relations.rows[0].persons || relations.rows[0].vehicles || relations.rows[0].open_requests) return res.status(409).json({ message: 'unit still has active records' });
     }
-
     const updated = await updateRecord('units', req.params.id, updates);
-    await writeMasterDataAudit(req, 'unit', req.params.id, updates.status === 'disabled' ? 'deactivate' : updates.status === 'active' ? 'reactivate' : 'update', current, updated);
+    await writeMasterDataAudit(req, 'unit', req.params.id, updates.status ? (updates.status === 'disabled' ? 'deactivate' : 'reactivate') : 'update', current, updated);
     res.json(updated);
-  } catch (error) {
-    if (error.code === '23505') return res.status(409).json({ message: 'unit code already exists' });
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.get('/api/persons', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
+app.get('/api/persons', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
-    let whereClause = '';
-    let params = [];
-    if (req.authUser.roleCode === 'unit_clerk') {
-      whereClause = 'WHERE p.unit_id = $1';
-      params = [req.authUser.unitId];
-    } else if (['applicant', 'driver'].includes(req.authUser.roleCode)) {
-      whereClause = 'WHERE p.id = $1';
-      params = [req.authUser.personId];
-    } else if (!['admin', 'dispatcher'].includes(req.authUser.roleCode)) {
-      whereClause = 'WHERE FALSE';
-    }
-    const result = await query(
-      `SELECT p.*, u.name AS unit_name
-       FROM persons p
-       LEFT JOIN units u ON u.id = p.unit_id
-       ${whereClause}
-       ORDER BY p.id ASC`,
-      params,
-    );
+    const ownOnly = hasRole(req.authUser, 'driver') && !hasRole(req.authUser, 'admin', 'administrative_admin', 'dispatcher');
+    const result = await query(`SELECT id, name, status, created_at, updated_at FROM persons ${ownOnly ? 'WHERE id=$1' : ''} ORDER BY id ASC`, ownOnly ? [req.authUser.personId] : []);
     res.json(result.rows);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.post('/api/persons', requireRoles('admin'), async (req, res) => {
-  const {
-    name,
-    unitId,
-    phone = '',
-    email = '',
-    isDriver = false,
-    selfDrivingEligible = false,
-    status = 'active',
-  } = req.body || {};
-
-  if (!name || !unitId) {
-    return res.status(400).json({ message: 'name and unitId are required' });
-  }
-
+app.post('/api/persons', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ message: 'name is required' });
   try {
-    const result = await query(
-      `INSERT INTO persons (name, unit_id, phone, email, is_driver, self_driving_eligible, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING *`,
-      [name, unitId, phone, email, isDriver, selfDrivingEligible, status],
-    );
+    const result = await query(`INSERT INTO persons (name,unit_id,phone,email,is_driver,self_driving_eligible,status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [name,req.body?.unitId || null,req.body?.phone || null,req.body?.email || null,Boolean(req.body?.isDriver),Boolean(req.body?.selfDrivingEligible),req.body?.status || 'active']);
     res.status(201).json(result.rows[0]);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.patch('/api/persons/:id', requireRoles('admin'), async (req, res) => {
-  const updates = getProvidedFields(req.body || {}, {
-    name: ['name', (value) => String(value).trim()],
-    unitId: ['unit_id', (value) => Number(value)],
-    phone: ['phone', (value) => String(value).trim()],
-    email: ['email', (value) => String(value).trim().toLowerCase()],
-    isDriver: ['is_driver'],
-    selfDrivingEligible: ['self_driving_eligible'],
-    status: ['status'],
-  });
-
+app.patch('/api/persons/:id', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const updates = getProvidedFields(req.body || {}, { name: ['name', (value) => String(value).trim()], status: ['status'] });
   if (!Object.keys(updates).length) return res.status(400).json({ message: 'no person fields provided' });
   if (updates.name === '') return res.status(400).json({ message: 'name cannot be empty' });
-  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) {
-    return res.status(400).json({ message: 'status must be active or disabled' });
-  }
-  if (['is_driver', 'self_driving_eligible'].some((field) => Object.hasOwn(updates, field) && typeof updates[field] !== 'boolean')) {
-    return res.status(400).json({ message: 'driver eligibility fields must be boolean' });
-  }
-
+  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) return res.status(400).json({ message: 'status must be active or disabled' });
   try {
-    const lookup = await query('SELECT * FROM persons WHERE id = $1', [req.params.id]);
-    if (!lookup.rows[0]) return res.status(404).json({ message: 'person not found' });
-    const current = lookup.rows[0];
-
-    if (Object.hasOwn(updates, 'unit_id') && Number(updates.unit_id) !== Number(current.unit_id)) {
-      const unit = await query('SELECT status FROM units WHERE id = $1', [updates.unit_id]);
-      if (!unit.rows[0] || unit.rows[0].status !== 'active') {
-        return res.status(400).json({ message: 'person must belong to an active unit' });
-      }
-    }
-
-    const hasActiveDispatch = await query(
-      `SELECT 1 FROM dispatches
-       WHERE driver_person_id = $1 AND dispatch_status IN ('assigned', 'in_progress')
-       LIMIT 1`,
-      [req.params.id],
-    );
-    if (hasActiveDispatch.rows.length && (updates.status === 'disabled' || (Object.hasOwn(updates, 'unit_id') && Number(updates.unit_id) !== Number(current.unit_id)))) {
-      return res.status(409).json({ message: '此人員仍有進行中的派車，完成或取消派車後才能停用或變更所屬單位。' });
-    }
-
-    if (updates.status === 'active' && !Object.hasOwn(updates, 'unit_id')) {
-      const unit = await query('SELECT status FROM units WHERE id = $1', [current.unit_id]);
-      if (unit.rows[0]?.status !== 'active') {
-        return res.status(409).json({ message: '所屬單位已停用，無法啟用人員。' });
-      }
-    }
-
-    const updated = await updateRecord('persons', req.params.id, updates);
-    await writeMasterDataAudit(req, 'person', req.params.id, updates.status === 'disabled' ? 'deactivate' : updates.status === 'active' ? 'reactivate' : 'update', current, updated);
-
+    const currentResult = await query('SELECT * FROM persons WHERE id=$1', [req.params.id]);
+    const current = currentResult.rows[0];
+    if (!current) return res.status(404).json({ message: 'person not found' });
     if (updates.status === 'disabled') {
-      const linkedAccounts = await query(
-        `UPDATE accounts
-         SET status = 'disabled', updated_at = NOW()
-         WHERE person_id = $1 AND status = 'active'
-         RETURNING id, username, email, role_id, person_id, status`,
-        [req.params.id],
-      );
-      for (const account of linkedAccounts.rows) {
-        await writeMasterDataAudit(req, 'account', account.id, 'deactivate', { status: 'active' }, account);
-      }
+      const dispatch = await query("SELECT 1 FROM dispatches WHERE driver_person_id=$1 AND dispatch_status IN ('assigned','in_progress') LIMIT 1", [req.params.id]);
+      if (dispatch.rows.length) return res.status(409).json({ message: 'person has an active dispatch' });
     }
-
+    const updated = await updateRecord('persons', req.params.id, updates);
+    await writeMasterDataAudit(req, 'person', req.params.id, updates.status ? (updates.status === 'disabled' ? 'deactivate' : 'reactivate') : 'update', current, updated);
+    if (updates.status === 'disabled') {
+      const linked = await query("UPDATE accounts SET status='disabled',updated_at=NOW() WHERE person_id=$1 AND status='active' RETURNING id", [req.params.id]);
+      for (const account of linked.rows) await writeMasterDataAudit(req, 'account', account.id, 'deactivate', { status: 'active' }, { status: 'disabled' });
+    }
     res.json(updated);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
 app.get('/api/accounts', requireRoles('admin'), async (_req, res) => {
   try {
-    const result = await query(
-      `SELECT a.id, a.username, a.email, a.role_id, a.person_id, a.status,
-              a.created_at, a.updated_at, r.name AS role_name, r.code AS role_code,
-              p.name AS person_name
-       FROM accounts a
-       LEFT JOIN roles r ON r.id = a.role_id
-       LEFT JOIN persons p ON p.id = a.person_id
-       ORDER BY a.id ASC`,
-    );
+    const result = await query(`SELECT a.id,a.username,a.email,a.person_id,a.status,a.created_at,a.updated_at,
+      p.name AS person_name,
+      COALESCE((SELECT array_agg(r.id ORDER BY r.id) FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id))), '{}') AS role_ids,
+      COALESCE((SELECT array_agg(r.name ORDER BY r.id) FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id))), '{}') AS role_names,
+      COALESCE((SELECT string_agg(r.name, ' / ' ORDER BY r.id) FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id))), '') AS role_name
+      FROM accounts a LEFT JOIN persons p ON p.id=a.person_id ORDER BY a.id`);
     res.json(result.rows);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
 app.post('/api/accounts', requireRoles('admin'), async (req, res) => {
-  const { username, email, password, roleId, personId = null, status = 'active' } = req.body || {};
-
-  if (!username || !email || !password || !roleId || password.length < 12 || password.length > 128) {
-    return res.status(400).json({ message: 'username, email, roleId and a 12-128 character password are required' });
-  }
-
+  const { username, email, password, roleIds, personId = null, status = 'active' } = req.body || {};
+  const normalizedRoleIds = Array.isArray(roleIds) ? [...new Set(roleIds.map(Number))] : [];
+  if (!username || !email || !password || !normalizedRoleIds.length || password.length < 12 || password.length > 128) return res.status(400).json({ message: 'username, email, roles and a 12-128 character password are required' });
   try {
-    const roleResult = await query('SELECT code FROM roles WHERE id = $1', [Number(roleId)]);
-    if (!roleResult.rows[0]) return res.status(400).json({ message: 'role not found' });
-    if (roleResult.rows[0].code !== 'admin' && !personId) {
-      return res.status(400).json({ message: 'personId is required for this role' });
-    }
+    const roleResult = await query("SELECT id,code FROM roles WHERE id=ANY($1::int[]) AND code IN ('admin','administrative_admin','dispatcher','driver')", [normalizedRoleIds]);
+    if (roleResult.rows.length !== normalizedRoleIds.length) return res.status(400).json({ message: 'one or more roles are unavailable' });
+    if (roleResult.rows.some((role) => role.code === 'driver') && !personId) return res.status(400).json({ message: 'a person is required for the driver role' });
     if (personId) {
-      const personResult = await query('SELECT status FROM persons WHERE id = $1', [Number(personId)]);
-      if (!personResult.rows[0] || personResult.rows[0].status !== 'active') {
-        return res.status(400).json({ message: 'an active person is required' });
-      }
+      const person = await query("SELECT status FROM persons WHERE id=$1", [Number(personId)]);
+      if (!person.rows[0] || person.rows[0].status !== 'active') return res.status(400).json({ message: 'an active person is required' });
     }
-
-    const passwordHash = await bcrypt.hash(password, 12);
-    const result = await query(
-      `INSERT INTO accounts (username, email, password_hash, role_id, person_id, status)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, username, email, role_id, person_id, status, created_at, updated_at`,
-      [username.trim(), email.trim().toLowerCase(), passwordHash, Number(roleId), personId ? Number(personId) : null, status],
-    );
-    const account = await findSessionUser(result.rows[0].id);
-    res.status(201).json(safeUser(account));
-  } catch (error) {
-    if (error.code === '23505') {
-      return res.status(409).json({ message: 'username or email already exists' });
-    }
-    res.status(500).json({ message: error.message });
-  }
-});
-
-app.patch('/api/accounts/:id', requireRoles('admin'), async (req, res) => {
-  const updates = getProvidedFields(req.body || {}, {
-    username: ['username', (value) => String(value).trim()],
-    email: ['email', (value) => String(value).trim().toLowerCase()],
-    roleId: ['role_id', (value) => Number(value)],
-    personId: ['person_id', (value) => value === '' || value === null ? null : Number(value)],
-    status: ['status'],
-  });
-
-  if (!Object.keys(updates).length) return res.status(400).json({ message: 'no account fields provided' });
-  if (updates.username === '' || updates.email === '') return res.status(400).json({ message: 'username and email cannot be empty' });
-  if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) {
-    return res.status(400).json({ message: 'status must be active or disabled' });
-  }
-
-  try {
-    const lookup = await query(
-      `SELECT a.id, a.username, a.email, a.role_id, a.person_id, a.status,
-              r.name AS role_name, r.code AS role_code, p.name AS person_name
-       FROM accounts a
-       LEFT JOIN roles r ON r.id = a.role_id
-       LEFT JOIN persons p ON p.id = a.person_id
-       WHERE a.id = $1`,
-      [req.params.id],
-    );
-    if (!lookup.rows[0]) return res.status(404).json({ message: 'account not found' });
-    const current = lookup.rows[0];
-
-    if (updates.status === 'disabled' && Number(current.id) === Number(req.authUser.id)) {
-      return res.status(409).json({ message: '不能停用目前登入中的管理者帳號。' });
-    }
-
-    let nextRoleCode = current.role_code;
-    if (Object.hasOwn(updates, 'role_id')) {
-      const role = await query('SELECT code FROM roles WHERE id = $1', [updates.role_id]);
-      if (!role.rows[0]) return res.status(400).json({ message: 'role not found' });
-      nextRoleCode = role.rows[0].code;
-    }
-    const nextPersonId = Object.hasOwn(updates, 'person_id') ? updates.person_id : current.person_id;
-    const nextStatus = updates.status || current.status;
-    if (nextRoleCode !== 'admin' && !nextPersonId) {
-      return res.status(400).json({ message: 'personId is required for this role' });
-    }
-    if (nextPersonId && nextStatus === 'active') {
-      const person = await query('SELECT status, unit_id FROM persons WHERE id = $1', [nextPersonId]);
-      if (!person.rows[0] || person.rows[0].status !== 'active') {
-        return res.status(400).json({ message: 'an active person is required for an active account' });
-      }
-      const unit = await query('SELECT status FROM units WHERE id = $1', [person.rows[0].unit_id]);
-      if (!unit.rows[0] || unit.rows[0].status !== 'active') {
-        return res.status(400).json({ message: 'the linked person must belong to an active unit' });
-      }
-    }
-
-    const adminRoleChanged = current.role_code === 'admin' && nextRoleCode !== 'admin';
-    const activeAdminDisabled = current.role_code === 'admin' && current.status === 'active' && nextStatus !== 'active';
-    if (adminRoleChanged || activeAdminDisabled) {
-      const otherAdmins = await query(
-        `SELECT COUNT(*)::int AS count
-         FROM accounts a JOIN roles r ON r.id = a.role_id
-         WHERE r.code = 'admin' AND a.status = 'active' AND a.id != $1`,
-        [req.params.id],
-      );
-      if (otherAdmins.rows[0].count === 0) {
-        return res.status(409).json({ message: '系統至少需要一個啟用中的管理者帳號。' });
-      }
-    }
-
-    const updated = await updateRecord('accounts', req.params.id, updates);
-    const afterResult = await query(
-      `SELECT a.id, a.username, a.email, a.role_id, a.person_id, a.status,
-              a.created_at, a.updated_at, r.name AS role_name, r.code AS role_code,
-              p.name AS person_name
-       FROM accounts a
-       LEFT JOIN roles r ON r.id = a.role_id
-       LEFT JOIN persons p ON p.id = a.person_id
-       WHERE a.id = $1`,
-      [req.params.id],
-    );
-    const after = afterResult.rows[0];
-    await writeMasterDataAudit(req, 'account', req.params.id, updates.status === 'disabled' ? 'deactivate' : updates.status === 'active' ? 'reactivate' : 'update', current, after);
-    res.json(after);
+    const hash = await bcrypt.hash(password, 12);
+    const client = await pool.connect();
+    let accountId;
+    try {
+      await client.query('BEGIN');
+      const inserted = await client.query(`INSERT INTO accounts (username,email,password_hash,person_id,status) VALUES ($1,$2,$3,$4,$5) RETURNING id`, [username.trim(),email.trim().toLowerCase(),hash,personId ? Number(personId) : null,status]);
+      accountId = inserted.rows[0].id;
+      for (const roleId of normalizedRoleIds) await client.query('INSERT INTO account_roles (account_id,role_id) VALUES ($1,$2)', [accountId,roleId]);
+      await client.query('COMMIT');
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+    res.status(201).json(safeUser(await findSessionUser(accountId)));
   } catch (error) {
     if (error.code === '23505') return res.status(409).json({ message: 'username or email already exists' });
     res.status(500).json({ message: error.message });
   }
 });
 
-app.get('/api/vehicles', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
+app.patch('/api/accounts/:id', requireRoles('admin'), async (req, res) => {
+  const { roleIds, personId, status, password } = req.body || {};
+  const updates = getProvidedFields(req.body || {}, {
+    username: ['username', (value) => String(value).trim()],
+    email: ['email', (value) => String(value).trim().toLowerCase()],
+    personId: ['person_id', (value) => value === '' || value === null ? null : Number(value)],
+    status: ['status'],
+  });
+  const hasRoles = Object.hasOwn(req.body || {}, 'roleIds');
+  const nextRoleIds = hasRoles && Array.isArray(roleIds) ? [...new Set(roleIds.map(Number))] : null;
+  if (password !== undefined && (typeof password !== 'string' || password.length < 12 || password.length > 128)) return res.status(400).json({ message: 'password must be 12-128 characters' });
+  if (!Object.keys(updates).length && !hasRoles && password === undefined) return res.status(400).json({ message: 'no account fields provided' });
+  if (updates.username === '' || updates.email === '') return res.status(400).json({ message: 'username and email cannot be empty' });
+  if (updates.status && !['active','disabled'].includes(updates.status)) return res.status(400).json({ message: 'status must be active or disabled' });
+  if (hasRoles && !nextRoleIds?.length) return res.status(400).json({ message: 'at least one role is required' });
   try {
-    const whereClause = ['admin', 'dispatcher'].includes(req.authUser.roleCode) ? '' : "WHERE v.status = 'available'";
+    const currentResult = await query('SELECT * FROM accounts WHERE id=$1', [req.params.id]);
+    const current = currentResult.rows[0];
+    if (!current) return res.status(404).json({ message: 'account not found' });
+    if (updates.status === 'disabled' && Number(current.id) === Number(req.authUser.id)) return res.status(409).json({ message: 'cannot disable the current account' });
+    const currentRoles = await query(`SELECT id,code FROM roles WHERE id IN (
+      SELECT role_id FROM account_roles WHERE account_id=$1
+      UNION SELECT role_id FROM accounts WHERE id=$1 AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=$1)
+    )`, [req.params.id]);
+    const roles = hasRoles ? await query("SELECT id,code FROM roles WHERE id=ANY($1::int[]) AND code IN ('admin','administrative_admin','dispatcher','driver')", [nextRoleIds]) : currentRoles;
+    if (hasRoles && roles.rows.length !== nextRoleIds.length) return res.status(400).json({ message: 'one or more roles are unavailable' });
+    const effectivePersonId = Object.hasOwn(updates,'person_id') ? updates.person_id : current.person_id;
+    const effectiveStatus = updates.status || current.status;
+    if (roles.rows.some((role) => role.code === 'driver') && !effectivePersonId) return res.status(400).json({ message: 'a person is required for the driver role' });
+    if (effectivePersonId && effectiveStatus === 'active') {
+      const person = await query("SELECT status FROM persons WHERE id=$1", [effectivePersonId]);
+      if (!person.rows[0] || person.rows[0].status !== 'active') return res.status(400).json({ message: 'an active person is required for an active account' });
+    }
+    const beforeHasAdmin = currentRoles.rows.some((role) => role.code === 'admin') && current.status === 'active';
+    const afterHasAdmin = roles.rows.some((role) => role.code === 'admin') && effectiveStatus === 'active';
+    if (beforeHasAdmin && !afterHasAdmin) {
+      const otherAdmins = await query(`SELECT COUNT(DISTINCT a.id)::int AS count FROM accounts a WHERE a.status='active' AND a.id!=$1 AND EXISTS (
+        SELECT 1 FROM roles r WHERE r.code='admin' AND r.id IN (
+          SELECT role_id FROM account_roles ar WHERE ar.account_id=a.id
+          UNION SELECT role_id FROM accounts legacy WHERE legacy.id=a.id AND legacy.role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles ar WHERE ar.account_id=a.id)
+        )
+      )`, [req.params.id]);
+      if (!otherAdmins.rows[0].count) return res.status(409).json({ message: 'at least one active administrator must remain' });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (password !== undefined) updates.password_hash = await bcrypt.hash(password, 12);
+      if (Object.keys(updates).length) {
+        const entries = Object.entries(updates); const vals = entries.map(([,value]) => value); const sets = entries.map(([key],i) => `${key}=$${i+1}`);
+        await client.query(`UPDATE accounts SET ${sets.join(',')},updated_at=NOW() WHERE id=$${vals.length+1}`, [...vals,Number(req.params.id)]);
+      }
+      if (hasRoles) {
+        await client.query('DELETE FROM account_roles WHERE account_id=$1', [req.params.id]);
+        for (const roleId of nextRoleIds) await client.query('INSERT INTO account_roles (account_id,role_id) VALUES ($1,$2)', [req.params.id,roleId]);
+      }
+      await client.query('COMMIT');
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+    const after = await query(`SELECT a.id,a.username,a.email,a.person_id,a.status,p.name AS person_name,
+      COALESCE((SELECT array_agg(r.id ORDER BY r.id) FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id))), '{}') AS role_ids,
+      COALESCE((SELECT string_agg(r.name,' / ' ORDER BY r.id) FROM roles r WHERE r.id IN (SELECT role_id FROM account_roles WHERE account_id=a.id UNION SELECT role_id FROM accounts WHERE id=a.id AND role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles WHERE account_id=a.id))), '') AS role_name
+      FROM accounts a LEFT JOIN persons p ON p.id=a.person_id WHERE a.id=$1`, [req.params.id]);
+    await writeMasterDataAudit(req, 'account', req.params.id, updates.status ? (updates.status === 'disabled' ? 'deactivate' : 'reactivate') : 'update', current, after.rows[0]);
+    res.json(after.rows[0]);
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'username or email already exists' });
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.get('/api/vehicles', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
+  try {
+    const whereClause = hasRole(req.authUser, 'admin', 'administrative_admin', 'dispatcher') ? '' : "WHERE v.status = 'available'";
     const result = await query(
       `SELECT v.*, u.name AS owner_unit_name
        FROM vehicles v
@@ -929,7 +746,7 @@ app.get('/api/vehicles', requireRoles('admin', 'dispatcher', 'unit_clerk', 'appl
   }
 });
 
-app.post('/api/vehicles', requireRoles('admin'), async (req, res) => {
+app.post('/api/vehicles', requireRoles('admin', 'administrative_admin'), async (req, res) => {
   const {
     plateNo,
     vehicleNo,
@@ -939,8 +756,8 @@ app.post('/api/vehicles', requireRoles('admin'), async (req, res) => {
     status = 'available',
   } = req.body || {};
 
-  if (!plateNo || !vehicleType || !seats || !ownerUnitId) {
-    return res.status(400).json({ message: 'plateNo, vehicleType, seats, ownerUnitId are required' });
+  if (!plateNo || !vehicleType || !seats) {
+    return res.status(400).json({ message: 'plateNo, vehicleType and seats are required' });
   }
 
   try {
@@ -948,7 +765,7 @@ app.post('/api/vehicles', requireRoles('admin'), async (req, res) => {
       `INSERT INTO vehicles (plate_no, vehicle_no, vehicle_type, seats, owner_unit_id, status)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING *`,
-      [plateNo, vehicleNo, vehicleType, Number(seats), ownerUnitId, status],
+      [plateNo, vehicleNo || null, vehicleType, Number(seats), ownerUnitId ? Number(ownerUnitId) : null, status],
     );
     res.status(201).json(result.rows[0]);
   } catch (error) {
@@ -959,13 +776,13 @@ app.post('/api/vehicles', requireRoles('admin'), async (req, res) => {
   }
 });
 
-app.patch('/api/vehicles/:id', requireRoles('admin'), async (req, res) => {
+app.patch('/api/vehicles/:id', requireRoles('admin', 'administrative_admin'), async (req, res) => {
   const updates = getProvidedFields(req.body || {}, {
     plateNo: ['plate_no', (value) => String(value).trim().toUpperCase()],
     vehicleNo: ['vehicle_no', (value) => String(value).trim()],
     vehicleType: ['vehicle_type'],
     seats: ['seats', (value) => Number(value)],
-    ownerUnitId: ['owner_unit_id', (value) => Number(value)],
+    ownerUnitId: ['owner_unit_id', (value) => value === '' || value === null ? null : Number(value)],
     status: ['status'],
   });
 
@@ -982,7 +799,7 @@ app.patch('/api/vehicles/:id', requireRoles('admin'), async (req, res) => {
     if (!lookup.rows[0]) return res.status(404).json({ message: 'vehicle not found' });
     const current = lookup.rows[0];
 
-    if (Object.hasOwn(updates, 'owner_unit_id') && Number(updates.owner_unit_id) !== Number(current.owner_unit_id)) {
+    if (Object.hasOwn(updates, 'owner_unit_id') && updates.owner_unit_id !== null && Number(updates.owner_unit_id) !== Number(current.owner_unit_id)) {
       const unit = await query('SELECT status FROM units WHERE id = $1', [updates.owner_unit_id]);
       if (!unit.rows[0] || unit.rows[0].status !== 'active') {
         return res.status(400).json({ message: 'vehicle must belong to an active unit' });
@@ -991,8 +808,8 @@ app.patch('/api/vehicles/:id', requireRoles('admin'), async (req, res) => {
 
     const effectiveOwnerUnitId = Object.hasOwn(updates, 'owner_unit_id') ? updates.owner_unit_id : current.owner_unit_id;
     if (updates.status === 'available' && current.status === 'disabled') {
-      const unit = await query('SELECT status FROM units WHERE id = $1', [effectiveOwnerUnitId]);
-      if (unit.rows[0]?.status !== 'active') {
+      const unit = effectiveOwnerUnitId ? await query('SELECT status FROM units WHERE id = $1', [effectiveOwnerUnitId]) : null;
+      if (unit && unit.rows[0]?.status !== 'active') {
         return res.status(409).json({ message: '保管單位已停用，無法啟用此車輛。' });
       }
     }
@@ -1027,30 +844,19 @@ app.patch('/api/vehicles/:id', requireRoles('admin'), async (req, res) => {
 });
 
 function requestScope(req, alias = 'r', parameterOffset = 0) {
-  const personParameter = `$${1 + parameterOffset}`;
-  switch (req.authUser.roleCode) {
-    case 'applicant':
-      return { clause: `${alias}.created_by_person_id = ${personParameter}`, params: [req.authUser.personId] };
-    case 'unit_clerk':
-      return { clause: `${alias}.unit_id = ${personParameter}`, params: [req.authUser.unitId] };
-    case 'driver':
-      return {
-        clause: `EXISTS (SELECT 1 FROM dispatches scope_d WHERE scope_d.request_id = ${alias}.id AND scope_d.driver_person_id = ${personParameter})`,
-        params: [req.authUser.personId],
-      };
-    case 'admin':
-    case 'dispatcher':
-      return { clause: '', params: [] };
-    default:
-      return { clause: 'FALSE', params: [] };
+  if (hasRole(req.authUser, 'admin', 'administrative_admin', 'dispatcher')) return { clause: '', params: [] };
+  if (hasRole(req.authUser, 'driver') && req.authUser.personId) {
+    const parameter = `$${1 + parameterOffset}`;
+    return { clause: `EXISTS (SELECT 1 FROM dispatches scope_d WHERE scope_d.request_id=${alias}.id AND scope_d.driver_person_id=${parameter})`, params: [req.authUser.personId] };
   }
+  return { clause: 'FALSE', params: [] };
 }
 
-app.get('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
+app.get('/api/requests', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     const scope = requestScope(req);
     const result = await query(
-      `SELECT r.*, p.name AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
+      `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
         COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination, 'passengerCount', l.passenger_count) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
@@ -1066,11 +872,11 @@ app.get('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'appl
   }
 });
 
-app.get('/api/requests/:id', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
+app.get('/api/requests/:id', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     const scope = requestScope(req, 'r', 1);
     const result = await query(
-      `SELECT r.*, p.name AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
+      `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
         COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination, 'passengerCount', l.passenger_count) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
@@ -1090,84 +896,31 @@ app.get('/api/requests/:id', requireRoles('admin', 'dispatcher', 'unit_clerk', '
   }
 });
 
-app.post('/api/requests', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant'), async (req, res) => {
-  let {
-    createdByPersonId,
-    actualDriverPersonId,
-    unitId,
-    bookingType,
-    purpose,
-    startTime,
-    endTime,
-    departureLocation,
-    destination,
-    passengerCount,
-    contactPhone,
-    notes,
-    legs: requestLegs,
-  } = req.body || {};
-
-  if (req.authUser.roleCode === 'applicant') {
-    createdByPersonId = req.authUser.personId;
-    actualDriverPersonId = null;
-    unitId = req.authUser.unitId;
-  } else if (req.authUser.roleCode === 'unit_clerk') {
-    unitId = req.authUser.unitId;
-    actualDriverPersonId = null;
-    createdByPersonId = createdByPersonId || req.authUser.personId;
-    const creatorResult = await query('SELECT unit_id FROM persons WHERE id = $1 AND status = \'active\'', [createdByPersonId]);
-    if (!creatorResult.rows[0] || Number(creatorResult.rows[0].unit_id) !== Number(req.authUser.unitId)) {
-      return res.status(403).json({ message: 'person is outside your unit' });
-    }
-  }
-  if (bookingType === 'self_drive' && ['applicant', 'unit_clerk'].includes(req.authUser.roleCode)) {
-    actualDriverPersonId = createdByPersonId;
-  }
-
-  if (!createdByPersonId || !unitId || !bookingType || !purpose || !contactPhone || (!requestLegs?.length && (!startTime || !endTime || !departureLocation || !destination || !passengerCount))) {
-    return res.status(400).json({ message: 'createdByPersonId, unitId, bookingType, purpose, contactPhone and request legs are required' });
-  }
-
-  const driverPersonId = bookingType === 'self_drive'
-    ? actualDriverPersonId || createdByPersonId
-    : ['applicant', 'unit_clerk'].includes(req.authUser.roleCode)
-      ? null
-      : actualDriverPersonId || createdByPersonId;
-
+app.post('/api/requests', requireRoles('admin','administrative_admin','dispatcher'), async (req,res) => {
+  const { requesterName, createdByPersonId, actualDriverPersonId, unitId, bookingType='dispatch', purpose, contactPhone, notes, legs: requestLegs, startTime, endTime, departureLocation, destination, passengerCount } = req.body || {};
+  if ((!String(requesterName || '').trim() && !createdByPersonId) || !unitId || !purpose?.trim() || !contactPhone?.trim()) return res.status(400).json({ message: 'requester name, unitId, purpose and contactPhone are required' });
   try {
-    const requesterCheck = await query(
-      `SELECT p.status, p.unit_id, u.status AS unit_status
-       FROM persons p JOIN units u ON u.id = p.unit_id
-       WHERE p.id = $1`,
-      [createdByPersonId],
-    );
-    if (!requesterCheck.rows[0] || requesterCheck.rows[0].status !== 'active' || requesterCheck.rows[0].unit_status !== 'active') {
-      return res.status(400).json({ message: 'requester and unit must both be active' });
+    const unit = await query("SELECT id FROM units WHERE id=$1 AND status='active'", [Number(unitId)]);
+    if (!unit.rows[0]) return res.status(400).json({ message: 'an active unit is required' });
+    let requesterId = createdByPersonId ? Number(createdByPersonId) : null;
+    let requester = String(requesterName || '').trim();
+    if (!requester && requesterId) {
+      const linked = await query("SELECT name,status,unit_id FROM persons WHERE id=$1", [requesterId]);
+      if (!linked.rows[0] || linked.rows[0].status !== 'active' || Number(linked.rows[0].unit_id) !== Number(unitId)) return res.status(400).json({ message: 'requester must be an active person in the selected unit' });
+      requester = linked.rows[0].name;
     }
-    if (Number(requesterCheck.rows[0].unit_id) !== Number(unitId)) {
-      return res.status(400).json({ message: 'requester must belong to the selected unit' });
-    }
-
-    const driverCheck = driverPersonId
-      ? await query('SELECT * FROM persons WHERE id = $1', [driverPersonId])
-      : { rows: [] };
-    const driver = driverCheck.rows[0];
-
+    const driverId = bookingType === 'self_drive' ? Number(actualDriverPersonId || requesterId) : null;
     if (bookingType === 'self_drive') {
-      if (!driver || driver.status !== 'active' || driver.self_driving_eligible !== true) {
-        return res.status(400).json({ message: 'self-driving request requires a person with self-driving eligibility' });
-      }
+      const driver = await query("SELECT id FROM persons WHERE id=$1 AND status='active'", [driverId]);
+      if (!driver.rows[0]) return res.status(400).json({ message: 'an active person is required for self driving' });
     }
-
-    const legs = validateRequestLegs(requestLegs, { legType: 'outbound', startTime, endTime, departureLocation, destination, passengerCount });
-    const created = await createTravelRequestRecord({ createdByPersonId, actualDriverPersonId: driverPersonId, unitId, bookingType, purpose, contactPhone, notes }, legs);
+    const legs = validateRequestLegs(requestLegs, { legType:'outbound',startTime,endTime,departureLocation,destination,passengerCount });
+    const created = await createTravelRequestRecord({ requesterName:requester, createdByPersonId:requesterId, actualDriverPersonId:driverId, unitId:Number(unitId), bookingType, purpose:purpose.trim(), contactPhone:contactPhone.trim(), notes }, legs);
     res.status(201).json(normalizeRequest(created));
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { res.status(400).json({ message:error.message }); }
 });
 
-app.patch('/api/requests/:id/status', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.patch('/api/requests/:id/status', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { status, correctionReason } = req.body || {};
   const reason = typeof correctionReason === 'string' ? correctionReason.trim() : '';
   if (status !== 'pending_correction') return res.status(400).json({ message: 'only pending_correction is supported by this action' });
@@ -1188,7 +941,7 @@ app.patch('/api/requests/:id/status', requireRoles('admin', 'dispatcher'), async
   }
 });
 
-app.put('/api/requests/:id', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant'), async (req, res) => {
+app.put('/api/requests/:id', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const fields = ['purpose', 'startTime', 'endTime', 'departureLocation', 'destination', 'passengerCount', 'contactPhone', 'notes'];
   const values = fields.map((key) => req.body?.[key]);
   if (fields.slice(0, 7).some((_, index) => values[index] == null || String(values[index]).trim() === '')) return res.status(400).json({ message: 'all required request fields must be provided' });
@@ -1207,7 +960,7 @@ app.put('/api/requests/:id', requireRoles('admin', 'dispatcher', 'unit_clerk', '
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.post('/api/requests/:id/cancel', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant'), async (req, res) => {
+app.post('/api/requests/:id/cancel', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (!reason) return res.status(400).json({ message: 'reason is required' });
   try {
@@ -1217,12 +970,6 @@ app.post('/api/requests/:id/cancel', requireRoles('admin', 'dispatcher', 'unit_c
     if (!current) return res.status(404).json({ message: 'request not found' });
     const activeDispatch = await query("SELECT id, dispatch_status FROM dispatches WHERE request_id=$1 AND dispatch_status NOT IN ('cancelled','rejected') ORDER BY id DESC LIMIT 1", [req.params.id]);
     if (activeDispatch.rows.length) {
-      if (['applicant', 'unit_clerk'].includes(req.authUser.roleCode)) {
-        if (['in_progress', 'completed'].includes(activeDispatch.rows[0].dispatch_status)) return res.status(409).json({ message: 'in-progress or completed requests cannot be cancelled' });
-        const updated = await query("UPDATE travel_requests SET status='cancellation_requested', cancellation_reason=$1, cancellation_requested_at=NOW(), updated_at=NOW() WHERE id=$2 RETURNING *", [reason, req.params.id]);
-        await query(`INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes) VALUES ('request',$1,'request_cancellation',$2,$3,$4)`, [Number(req.params.id), req.authUser.username, JSON.stringify({ fromStatus: current.status, toStatus: 'cancellation_requested', reason }), reason]);
-        return res.json(normalizeRequest(updated.rows[0]));
-      }
       return res.status(409).json({ message: 'use cancellation review for dispatched requests' });
     }
     if (!['submitted', 'pending', 'pending_correction'].includes(current.status)) return res.status(409).json({ message: 'request cannot be cancelled from its current state' });
@@ -1232,7 +979,7 @@ app.post('/api/requests/:id/cancel', requireRoles('admin', 'dispatcher', 'unit_c
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
-app.post('/api/requests/:id/cancellation-review', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.post('/api/requests/:id/cancellation-review', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const decision = req.body?.decision;
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ message: 'decision must be approve or reject' });
@@ -1279,23 +1026,17 @@ async function findDispatchConflict({ vehicleId, driverPersonId, scheduledStartT
   return result.rows[0] || null;
 }
 
-app.get('/api/dispatches', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
+app.get('/api/dispatches', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     let whereClause = '';
     let params = [];
-    if (req.authUser.roleCode === 'driver') {
+    if (hasRole(req.authUser, 'driver') && !hasRole(req.authUser, 'admin', 'administrative_admin', 'dispatcher')) {
       whereClause = 'WHERE d.driver_person_id = $1';
       params = [req.authUser.personId];
-    } else if (req.authUser.roleCode === 'applicant') {
-      whereClause = 'WHERE EXISTS (SELECT 1 FROM dispatch_leg_requests x JOIN travel_request_legs tl ON tl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=tl.request_id WHERE x.dispatch_leg_id IN (SELECT id FROM dispatch_legs WHERE dispatch_id=d.id) AND tr.created_by_person_id=$1) OR r.created_by_person_id = $1';
-      params = [req.authUser.personId];
-    } else if (req.authUser.roleCode === 'unit_clerk') {
-      whereClause = 'WHERE EXISTS (SELECT 1 FROM dispatch_leg_requests x JOIN travel_request_legs tl ON tl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=tl.request_id WHERE x.dispatch_leg_id IN (SELECT id FROM dispatch_legs WHERE dispatch_id=d.id) AND tr.unit_id=$1) OR r.unit_id = $1';
-      params = [req.authUser.unitId];
     }
     const result = await query(
       `SELECT d.*, r.request_no, v.plate_no, p.name AS driver_name,
-        COALESCE((SELECT json_agg(json_build_object('id',dl.id,'legType',dl.leg_type,'scheduledStartTime',dl.scheduled_start_time,'scheduledEndTime',dl.scheduled_end_time,'departureLocation',dl.departure_location,'destination',dl.destination,'requests',(SELECT json_agg(json_build_object('id',tr.id,'requestNo',tr.request_no,'passengerCount',trl.passenger_count,'createdByName',person.name)) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id JOIN persons person ON person.id=tr.created_by_person_id WHERE x.dispatch_leg_id=dl.id)) ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM dispatch_legs dl WHERE dl.dispatch_id=d.id), '[]'::json) AS legs
+        COALESCE((SELECT json_agg(json_build_object('id',dl.id,'legType',dl.leg_type,'scheduledStartTime',dl.scheduled_start_time,'scheduledEndTime',dl.scheduled_end_time,'departureLocation',dl.departure_location,'destination',dl.destination,'requests',(SELECT json_agg(json_build_object('id',tr.id,'requestNo',tr.request_no,'passengerCount',trl.passenger_count,'createdByName',COALESCE(tr.requester_name,person.name))) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id LEFT JOIN persons person ON person.id=tr.created_by_person_id WHERE x.dispatch_leg_id=dl.id)) ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM dispatch_legs dl WHERE dl.dispatch_id=d.id), '[]'::json) AS legs
        FROM dispatches d
        LEFT JOIN travel_requests r ON r.id = d.request_id
        LEFT JOIN vehicles v ON v.id = d.vehicle_id
@@ -1311,7 +1052,7 @@ app.get('/api/dispatches', requireRoles('admin', 'dispatcher', 'unit_clerk', 'ap
   }
 });
 
-app.post('/api/executions', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { vehicleId, driverPersonId, notes = '', legs } = req.body || {};
   if (!vehicleId || !driverPersonId || !Array.isArray(legs) || legs.length !== 2) return res.status(400).json({ message: 'vehicle, driver and outbound/return legs are required' });
   const byType = new Map(legs.map((leg) => [leg.legType, leg]));
@@ -1354,19 +1095,13 @@ app.post('/api/executions', requireRoles('admin', 'dispatcher'), async (req, res
   finally { client.release(); }
 });
 
-app.get('/api/notifications', requireRoles('admin', 'dispatcher', 'unit_clerk', 'applicant', 'driver'), async (req, res) => {
+app.get('/api/notifications', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     let whereClause = '';
     let params = [];
-    if (req.authUser.roleCode === 'driver') {
+    if (hasRole(req.authUser, 'driver') && !hasRole(req.authUser, 'admin', 'administrative_admin', 'dispatcher')) {
       whereClause = 'WHERE EXISTS (SELECT 1 FROM dispatches d WHERE d.id = notifications.dispatch_id AND d.driver_person_id = $1)';
       params = [req.authUser.personId];
-    } else if (req.authUser.roleCode === 'applicant') {
-      whereClause = 'WHERE request_id IN (SELECT id FROM travel_requests WHERE created_by_person_id = $1)';
-      params = [req.authUser.personId];
-    } else if (req.authUser.roleCode === 'unit_clerk') {
-      whereClause = 'WHERE request_id IN (SELECT id FROM travel_requests WHERE unit_id = $1)';
-      params = [req.authUser.unitId];
     }
     const result = await query(
       `SELECT *
@@ -1382,7 +1117,7 @@ app.get('/api/notifications', requireRoles('admin', 'dispatcher', 'unit_clerk', 
   }
 });
 
-app.get('/api/audit-logs', requireRoles('admin', 'dispatcher'), async (_req, res) => {
+app.get('/api/audit-logs', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (_req, res) => {
   try {
     const result = await query(
       `SELECT *
@@ -1417,7 +1152,7 @@ app.post('/api/audit-logs', requireRoles('admin'), async (req, res) => {
   }
 });
 
-app.get('/api/vehicles/:id/maintenance', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.get('/api/vehicles/:id/maintenance', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   try {
     const result = await query(
       `SELECT * FROM maintenance_records WHERE vehicle_id = $1 ORDER BY completed_date DESC, id DESC`,
@@ -1430,7 +1165,7 @@ app.get('/api/vehicles/:id/maintenance', requireRoles('admin', 'dispatcher'), as
   }
 });
 
-app.post('/api/vehicles/:id/maintenance', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.post('/api/vehicles/:id/maintenance', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const {
     maintenanceType,
     scheduledDate,
@@ -1470,7 +1205,7 @@ app.post('/api/vehicles/:id/maintenance', requireRoles('admin', 'dispatcher'), a
   }
 });
 
-app.get('/api/vehicles/:id/mileage', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.get('/api/vehicles/:id/mileage', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   try {
     const result = await query(
       `SELECT * FROM mileage_records WHERE vehicle_id = $1 ORDER BY record_date DESC, id DESC`,
@@ -1483,7 +1218,7 @@ app.get('/api/vehicles/:id/mileage', requireRoles('admin', 'dispatcher'), async 
   }
 });
 
-app.post('/api/vehicles/:id/mileage', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.post('/api/vehicles/:id/mileage', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { recordDate, mileage, remark } = req.body || {};
 
   if (!recordDate || mileage === undefined || mileage === null) {
@@ -1509,7 +1244,7 @@ app.post('/api/vehicles/:id/mileage', requireRoles('admin', 'dispatcher'), async
   }
 });
 
-app.get('/api/vehicles/:id/incidents', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.get('/api/vehicles/:id/incidents', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   try {
     const result = await query(
       `SELECT * FROM incident_reports WHERE vehicle_id = $1 ORDER BY occurred_at DESC, id DESC`,
@@ -1522,7 +1257,7 @@ app.get('/api/vehicles/:id/incidents', requireRoles('admin', 'dispatcher'), asyn
   }
 });
 
-app.post('/api/vehicles/:id/incidents', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.post('/api/vehicles/:id/incidents', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const {
     incidentType,
     occurredAt,
@@ -1560,7 +1295,7 @@ app.post('/api/vehicles/:id/incidents', requireRoles('admin', 'dispatcher'), asy
   }
 });
 
-app.post('/api/requests/:id/dispatch', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.post('/api/requests/:id/dispatch', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const {
     vehicleId,
     driverPersonId,
@@ -1630,7 +1365,7 @@ app.post('/api/requests/:id/dispatch', requireRoles('admin', 'dispatcher'), asyn
   }
 });
 
-app.post('/api/dispatches/:id/cancel', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.post('/api/dispatches/:id/cancel', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { reason } = req.body || {};
 
   try {
@@ -1706,7 +1441,7 @@ app.post('/api/dispatches/:id/cancel', requireRoles('admin', 'dispatcher'), asyn
   }
 });
 
-app.patch('/api/dispatches/:id/reassign', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.patch('/api/dispatches/:id/reassign', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const {
     vehicleId,
     driverPersonId,
@@ -1812,7 +1547,7 @@ app.patch('/api/dispatches/:id/reassign', requireRoles('admin', 'dispatcher'), a
   }
 });
 
-app.patch('/api/dispatches/:id/status', requireRoles('admin', 'dispatcher'), async (req, res) => {
+app.patch('/api/dispatches/:id/status', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { dispatchStatus } = req.body || {};
 
   if (!dispatchStatus) {
@@ -1840,7 +1575,7 @@ app.patch('/api/dispatches/:id/status', requireRoles('admin', 'dispatcher'), asy
   }
 });
 
-app.post('/api/dispatches/:id/execute', requireRoles('admin', 'dispatcher', 'driver'), async (req, res) => {
+app.post('/api/dispatches/:id/execute', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   const { tripStatus, startMileage, endMileage, eventType = 'update', message } = req.body || {};
 
   if (!['in_progress', 'completed'].includes(tripStatus)) {
@@ -1854,7 +1589,7 @@ app.post('/api/dispatches/:id/execute', requireRoles('admin', 'dispatcher', 'dri
     }
 
     const current = dispatchLookup.rows[0];
-    if (req.authUser.roleCode === 'driver' && Number(current.driver_person_id) !== Number(req.authUser.personId)) {
+    if (hasRole(req.authUser, 'driver') && !hasRole(req.authUser, 'admin', 'administrative_admin', 'dispatcher') && Number(current.driver_person_id) !== Number(req.authUser.personId)) {
       return res.status(403).json({ message: 'dispatch is not assigned to this driver' });
     }
 
@@ -1924,7 +1659,7 @@ app.post('/api/dispatches/:id/execute', requireRoles('admin', 'dispatcher', 'dri
   }
 });
 
-app.patch('/api/requests/:id/paper-status', requireRoles('admin', 'dispatcher', 'unit_clerk'), async (req, res) => {
+app.patch('/api/requests/:id/paper-status', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
   const { paperStatus } = req.body || {};
 
   if (!paperStatus) {
@@ -1932,10 +1667,8 @@ app.patch('/api/requests/:id/paper-status', requireRoles('admin', 'dispatcher', 
   }
 
   try {
-    const unitScope = req.authUser.roleCode === 'unit_clerk' ? 'AND unit_id = $3' : '';
-    const params = req.authUser.roleCode === 'unit_clerk'
-      ? [paperStatus, req.params.id, req.authUser.unitId]
-      : [paperStatus, req.params.id];
+    const unitScope = '';
+    const params = [paperStatus, req.params.id];
     const result = await query(
       `UPDATE travel_requests
        SET paper_status = $1,
@@ -1955,7 +1688,7 @@ app.patch('/api/requests/:id/paper-status', requireRoles('admin', 'dispatcher', 
   }
 });
 
-app.get('/api/reports/dashboard', requireRoles('admin', 'dispatcher'), async (_req, res) => {
+app.get('/api/reports/dashboard', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (_req, res) => {
   try {
     const vehicleResult = await query(
       `SELECT

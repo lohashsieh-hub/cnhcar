@@ -43,6 +43,7 @@ export async function initDb() {
         WHEN '調度人員' THEN 'dispatcher'
         WHEN '駕駛' THEN 'driver'
         WHEN '系統管理者' THEN 'admin'
+        WHEN '系統管理員' THEN 'admin'
         ELSE 'custom_' || id::TEXT
       END
       WHERE code IS NULL
@@ -107,10 +108,29 @@ export async function initDb() {
     `);
 
     await safeCreate(`
+      CREATE TABLE IF NOT EXISTS account_roles (
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        role_id INTEGER NOT NULL REFERENCES roles(id),
+        created_at TIMESTAMP DEFAULT NOW(),
+        PRIMARY KEY (account_id, role_id)
+      );
+    `);
+    await client.query(`
+      INSERT INTO account_roles (account_id, role_id)
+      SELECT id, role_id FROM accounts WHERE role_id IS NOT NULL
+      ON CONFLICT DO NOTHING
+    `);
+    await client.query('ALTER TABLE accounts ALTER COLUMN role_id DROP NOT NULL');
+
+    await client.query('ALTER TABLE units ALTER COLUMN code DROP NOT NULL');
+    await client.query('ALTER TABLE units ALTER COLUMN unit_type DROP NOT NULL');
+    await client.query('ALTER TABLE persons ALTER COLUMN unit_id DROP NOT NULL');
+    await safeCreate(`
       CREATE TABLE IF NOT EXISTS travel_requests (
         id SERIAL PRIMARY KEY,
         request_no TEXT NOT NULL UNIQUE,
         created_by_person_id INTEGER REFERENCES persons(id),
+        requester_name TEXT,
         actual_driver_person_id INTEGER REFERENCES persons(id),
         unit_id INTEGER REFERENCES units(id),
         booking_type TEXT NOT NULL,
@@ -128,6 +148,11 @@ export async function initDb() {
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
       );
+    `);
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requester_name TEXT');
+    await client.query(`
+      UPDATE travel_requests r SET requester_name = p.name
+      FROM persons p WHERE r.created_by_person_id = p.id AND r.requester_name IS NULL
     `);
 
     await safeCreate(`
@@ -343,19 +368,21 @@ export async function initDb() {
       );
     `);
 
+
     const roleSeed = [
       ['申請人', 'applicant', '一般用車申請者'],
       ['單位承辦', 'unit_clerk', '單位內協調人員'],
       ['調度人員', 'dispatcher', '車輛與派車管理人員'],
       ['駕駛', 'driver', '受派駕駛'],
-      ['系統管理者', 'admin', '平台維運管理者'],
+      ['系統管理員', 'admin', '平台最高管理者'],
+      ['行政管理員', 'administrative_admin', '日常行政與派車管理人員'],
     ];
 
     for (const [name, code, description] of roleSeed) {
       await client.query(
         `INSERT INTO roles (name, code, description)
          VALUES ($1, $2, $3)
-         ON CONFLICT (name) DO UPDATE SET code = EXCLUDED.code, description = EXCLUDED.description`,
+         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, updated_at = NOW()`,
         [name, code, description],
       );
     }
