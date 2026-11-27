@@ -58,7 +58,7 @@ test('create and list audit log records for request and vehicle changes', async 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'AUD-5555',
     vehicleNo: 'V-7001',
-    vehicleType: 'car',
+    vehicleType: '\u96fb\u52d5\u8eca',
     seats: 5,
     ownerUnitId: unitRes.body.id,
     status: 'available',

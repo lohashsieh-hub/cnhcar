@@ -46,7 +46,7 @@ test('create maintenance, mileage and incident records for a vehicle', async () 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'OPQ-9090',
     vehicleNo: 'V-505',
-    vehicleType: 'car',
+    vehicleType: '\u96fb\u52d5\u8eca',
     seats: 5,
     ownerUnitId: unitRes.body.id,
     status: 'available',

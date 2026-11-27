@@ -40,8 +40,9 @@ import {
 } from './dispatchCalendar.js';
 const navigation = [
   { id: 'overview', label: '營運總覽', icon: LayoutDashboard },
-  { id: 'master-data', label: '基礎資料', icon: Building2 },
-  { id: 'requests', label: '預約案件', icon: CalendarDays },
+  { id: 'master-data', label: '基礎資料1', icon: Building2 },
+  { id: 'master-data-2', label: '基礎資料2', icon: Building2 },
+  { id: 'requests', label: '派車單', icon: CalendarDays },
   { id: 'dispatches', label: '派車安排', icon: Truck },
   { id: 'dispatch-history', label: '派車異動', icon: History },
   { id: 'trips', label: '行駛紀錄表', icon: Route },
@@ -66,45 +67,93 @@ const statusLabels = {
   cancelled: '已取消',
   rejected: '未派成',
 };
+const vehicleTypeOptions = ['復康巴士', '救護車', '電動車', '8人座', '1+12人座中巴', '2+8人座中巴', '機車'];
+const bookingCategories = [
+  ['emergency_outbound', '急診-去'],
+  ['emergency_return', '急診-回'],
+  ['outpatient', '門診'],
+  ['discharge', '出院'],
+  ['official_business', '公差'],
+  ['daycare', '日照'],
+];
+const bookingCategoryLabels = Object.fromEntries(bookingCategories);
+const medicalCategoryCodes = new Set(['emergency_outbound', 'emergency_return', 'outpatient', 'discharge']);
 const emptyBookingForm = {
   unitId: '',
   requesterName: '',
-  actualDriverPersonId: '',
-  bookingType: 'dispatch',
-  purpose: '',
+  selfDrive: 'no',
+  selfDriveDriverName: '',
+  hasInfectiousDisease: 'no',
+  useDate: '',
   startTime: '',
   endTime: '',
-  departureLocation: '',
+  requestedVehicleType: '',
+  tripType: 'single',
+  requestCategory: '',
+  residentName: '',
+  medicalInstitutionId: '',
+  paymentType: '',
   destination: '',
   passengerCount: '1',
-  contactPhone: '',
   notes: '',
 };
 const emptyUnitForm = { name: '' };
 const emptyPersonForm = { name: '' };
-const emptyVehicleForm = { plateNo: '', vehicleType: 'car', seats: '5', status: 'available' };
+const emptyVehicleForm = { plateNo: '', vehicleType: '', seats: '5', status: 'available' };
 const emptyDispatchForm = { vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '', notes: '' };
 function PublicBookingForm() {
-  const [options, setOptions] = useState({ units: [] });
-  const [values, setValues] = useState({ unitId: '', requesterName: '', purpose: '', contactPhone: '', notes: '' });
-  const [legs, setLegs] = useState([
-    { legType: 'outbound', startTime: '', endTime: '', departureLocation: '', destination: '', passengerCount: '1' },
-    { legType: 'return', startTime: '', endTime: '', departureLocation: '', destination: '', passengerCount: '1' },
-  ]);
+  const [options, setOptions] = useState({ units: [], medicalInstitutions: [], vehicleTypes: vehicleTypeOptions });
+  const [values, setValues] = useState(emptyBookingForm);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => { fetch('/api/public/booking-options').then(async (response) => { if (!response.ok) throw new Error('無法載入單位及申請人清單'); setOptions(await response.json()); }).catch((failure) => setError(failure.message)); }, []);
-  const updateLeg = (index, key, value) => setLegs((current) => current.map((leg, i) => i === index ? { ...leg, [key]: value } : leg));
+  useEffect(() => { fetch('/api/public/booking-options').then(async (response) => { if (!response.ok) throw new Error('無法載入派車單選項'); setOptions(await response.json()); }).catch((failure) => setError(failure.message)); }, []);
+  const medicalCategory = medicalCategoryCodes.has(values.requestCategory);
+  const locationCategory = ['official_business', 'daycare'].includes(values.requestCategory);
+  const updateValue = (event) => setValues((current) => ({ ...current, [event.target.name]: event.target.value }));
   async function submit(event) {
     event.preventDefault(); setSaving(true); setError(''); setMessage('');
     try {
-      const response = await fetch('/api/public/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...values, unitId: Number(values.unitId), requesterName: values.requesterName.trim(), legs: legs.map((leg) => ({ ...leg, passengerCount: Number(leg.passengerCount), startTime: leg.startTime.replace('T', ' '), endTime: leg.endTime.replace('T', ' ') })) }) });
+      const categoryLabel = bookingCategories.find(([code]) => code === values.requestCategory)?.[1] || '';
+      const response = await fetch('/api/public/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        unitId: Number(values.unitId), requesterName: values.requesterName.trim(),
+        bookingType: values.selfDrive === 'yes' ? 'self_drive' : 'dispatch', selfDriveDriverName: values.selfDriveDriverName.trim(),
+        hasInfectiousDisease: values.hasInfectiousDisease === 'yes', useDate: values.useDate,
+        startTime: `${values.useDate} ${values.startTime}:00`, endTime: `${values.useDate} ${values.endTime}:00`,
+        requestedVehicleType: values.requestedVehicleType, tripType: values.tripType, requestCategory: values.requestCategory,
+        purpose: categoryLabel, residentName: medicalCategory ? values.residentName.trim() : '',
+        medicalInstitutionId: medicalCategory ? Number(values.medicalInstitutionId) : null,
+        paymentType: medicalCategory ? values.paymentType : null,
+        destination: values.requestCategory === 'daycare' ? '市區' : values.destination.trim(),
+        passengerCount: Number(values.passengerCount), notes: values.notes.trim(),
+      }) });
       const result = await response.json(); if (!response.ok) throw new Error(result.message || '送出失敗');
-      setMessage(`預約已送出，案件編號：${result.requestNo}`);
+      setMessage(`派車單已建立，單號：${result.requestNo}`);
+      setValues(emptyBookingForm);
     } catch (failure) { setError(failure.message); } finally { setSaving(false); }
   }
-  return <main className="auth-shell"><section className="content-panel booking-panel" style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><p className="panel-kicker">TRAVEL REQUEST</p><h1>公務車預約填寫</h1><p>填妥去程與回程需求後送出，案件會進入後台待調度清單。</p>{message && <div className="success-bar" role="status">{message}</div>}{error && <div className="form-error" role="alert">{error}</div>}<form className="booking-form" onSubmit={submit}><div className="form-grid"><label className="form-field"><span className="field-label">申請單位</span><select className="form-select" value={values.unitId} onChange={(event) => setValues((v) => ({ ...v, unitId: event.target.value }))} required><option value="">請選擇</option>{options.units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label><label className="form-field"><span className="field-label">申請人姓名</span><input className="form-control" value={values.requesterName} onChange={(event) => setValues((v) => ({ ...v, requesterName: event.target.value }))} maxLength="80" required /></label><label className="form-field"><span className="field-label">用途</span><input className="form-control" value={values.purpose} onChange={(e) => setValues((v) => ({ ...v, purpose: e.target.value }))} required /></label><label className="form-field"><span className="field-label">聯絡電話</span><input className="form-control" type="tel" value={values.contactPhone} onChange={(e) => setValues((v) => ({ ...v, contactPhone: e.target.value }))} required /></label></div>{legs.map((leg, index) => <section className="content-panel" key={leg.legType} style={{ marginTop: 20, padding: 18 }}><h2>{index === 0 ? '去程' : '回程'}</h2><div className="form-grid">{[['startTime','出發時間','datetime-local'],['endTime','預計結束','datetime-local'],['departureLocation','出發地','text'],['destination','目的地','text'],['passengerCount','乘車人數','number']].map(([key,label,type]) => <label className="form-field" key={key}><span className="field-label">{label}</span><input className="form-control" type={type} min={type==='number' ? 1 : undefined} value={leg[key]} onChange={(e) => updateLeg(index,key,e.target.value)} required /></label>)}</div></section>)}<label className="form-field" style={{ marginTop: 16 }}><span className="field-label">備註</span><textarea className="form-control" value={values.notes} onChange={(e) => setValues((v) => ({ ...v, notes: e.target.value }))} /></label><button className="primary-action" type="submit" disabled={saving}>{saving ? '送出中…' : '送出預約'}</button></form></section></main>;
+  return <main className="auth-shell"><section className="content-panel booking-panel" style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><p className="panel-kicker">DISPATCH ORDER</p><h1>公務車預約填寫</h1><p>送出後會建立派車單並進入後台待調度清單。</p>{message && <div className="success-bar" role="status">{message}</div>}{error && <div className="form-error" role="alert">{error}</div>}<form className="booking-form" onSubmit={submit}><div className="form-grid">
+    <label className="form-field"><span className="field-label">單位 <b>*</b></span><select className="form-select" name="unitId" value={values.unitId} onChange={updateValue} required><option value="">請選擇單位</option>{options.units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
+    <label className="form-field"><span className="field-label">申請人 <b>*</b></span><input className="form-control" name="requesterName" value={values.requesterName} onChange={updateValue} maxLength="80" required /></label>
+    <label className="form-field"><span className="field-label">自駕 <b>*</b></span><select className="form-select" name="selfDrive" value={values.selfDrive} onChange={updateValue}><option value="no">否</option><option value="yes">是</option></select></label>
+    {values.selfDrive === 'yes' && <label className="form-field"><span className="field-label">駕駛人 <b>*</b></span><input className="form-control" name="selfDriveDriverName" value={values.selfDriveDriverName} onChange={updateValue} maxLength="80" required /></label>}
+    {!['official_business', 'daycare'].includes(values.requestCategory) && <label className="form-field"><span className="field-label">傳染病 <b>*</b></span><select className="form-select" name="hasInfectiousDisease" value={values.hasInfectiousDisease} onChange={updateValue}><option value="no">否</option><option value="yes">是</option></select></label>}
+    <label className="form-field"><span className="field-label">用車日期 <b>*</b></span><input className="form-control" type="date" name="useDate" value={values.useDate} onChange={updateValue} required /></label>
+    <label className="form-field"><span className="field-label">起始時間 <b>*</b></span><input className="form-control" type="time" name="startTime" value={values.startTime} onChange={updateValue} required /></label>
+    <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><input className="form-control" type="time" name="endTime" value={values.endTime} onChange={updateValue} required /></label>
+    <label className="form-field"><span className="field-label">車輛種類 <b>*</b></span><select className="form-select" name="requestedVehicleType" value={values.requestedVehicleType} onChange={updateValue} required><option value="">請選擇車種</option>{options.vehicleTypes.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
+    <label className="form-field"><span className="field-label">趟次 <b>*</b></span><select className="form-select" name="tripType" value={values.tripType} onChange={updateValue}><option value="single">單趟</option><option value="round_trip">來回</option></select></label>
+    <label className="form-field"><span className="field-label">類別 <b>*</b></span><select className="form-select" name="requestCategory" value={values.requestCategory} onChange={(event) => setValues((current) => ({ ...current, requestCategory: event.target.value, destination: event.target.value === 'daycare' ? '市區' : '', hasInfectiousDisease: 'no', residentName: '', medicalInstitutionId: '', paymentType: '' }))} required><option value="">請選擇類別</option>{bookingCategories.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
+    {medicalCategory && <>
+      <label className="form-field"><span className="field-label">住民姓名 <b>*</b></span><input className="form-control" name="residentName" value={values.residentName} onChange={updateValue} maxLength="80" required /></label>
+      <label className="form-field"><span className="field-label">醫療院所 <b>*</b></span><select className="form-select" name="medicalInstitutionId" value={values.medicalInstitutionId} onChange={updateValue} required><option value="">請選擇院所</option>{options.medicalInstitutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <label className="form-field"><span className="field-label">身分 <b>*</b></span><select className="form-select" name="paymentType" value={values.paymentType} onChange={updateValue} required><option value="">請選擇</option><option value="public">公費</option><option value="private">自費</option></select></label>
+    </>}
+    {locationCategory && <label className="form-field"><span className="field-label">地點 <b>*</b></span>{values.requestCategory === 'daycare' ? <input className="form-control" value="市區" readOnly /> : <input className="form-control" name="destination" value={values.destination} onChange={updateValue} maxLength="160" required />}</label>}
+    {values.requestCategory === 'daycare' && <input type="hidden" name="destination" value="市區" />}
+    <label className="form-field"><span className="field-label">乘車人數 <b>*</b></span><input className="form-control" type="number" name="passengerCount" value={values.passengerCount} onChange={updateValue} min="1" max="100" required /></label>
+    <label className="form-field form-field-wide"><span className="field-label">備註</span><textarea className="form-control" name="notes" value={values.notes} onChange={updateValue} rows="2" maxLength="500" /></label>
+    </div><button className="primary-action" type="submit" disabled={saving}>{saving ? '送出中…' : '送出並建立派車單'}</button></form></section></main>;
 }
 function formatDate(value, options = {}) {
   if (!value) return '未設定';
@@ -186,6 +235,7 @@ function App() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [vehicles, setVehicles] = useState([]);
   const [units, setUnits] = useState([]);
+  const [medicalInstitutions, setMedicalInstitutions] = useState([]);
   const [persons, setPersons] = useState([]);
   const [roles, setRoles] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -194,16 +244,13 @@ function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [showBookingForm, setShowBookingForm] = useState(false);
-  const [bookingForm, setBookingForm] = useState(emptyBookingForm);
-  const [bookingError, setBookingError] = useState('');
-  const [bookingSuccess, setBookingSuccess] = useState('');
-  const [savingBooking, setSavingBooking] = useState(false);
-  const [editingRequestId, setEditingRequestId] = useState(null);
   const [unitForm, setUnitForm] = useState(emptyUnitForm);
   const [personForm, setPersonForm] = useState(emptyPersonForm);
   const [unitMessage, setUnitMessage] = useState({ error: '', success: '' });
   const [personMessage, setPersonMessage] = useState({ error: '', success: '' });
+  const [institutionForm, setInstitutionForm] = useState({ name: '' });
+  const [institutionMessage, setInstitutionMessage] = useState({ error: '', success: '' });
+  const [savingInstitution, setSavingInstitution] = useState(false);
   const [savingUnit, setSavingUnit] = useState(false);
   const [savingPerson, setSavingPerson] = useState(false);
   const [vehicleForm, setVehicleForm] = useState(emptyVehicleForm);
@@ -260,6 +307,7 @@ function App() {
       const currentUser = sessionData.user;
       const currentRoleCodes = currentUser.roleCodes || (currentUser.roleCode ? [currentUser.roleCode] : []);
       const isAdmin = currentRoleCodes.includes('admin');
+      const canManageMasterData = currentRoleCodes.some((role) => ['admin', 'administrative_admin'].includes(role));
       const canOperateFleet = currentRoleCodes.some((role) => ['admin', 'administrative_admin', 'dispatcher'].includes(role));
       setAuthUser(currentUser);
       const endpoints = {
@@ -270,6 +318,7 @@ function App() {
         persons: fetch('/api/persons'),
         vehicles: fetch('/api/vehicles'),
       };
+      if (canManageMasterData) endpoints.medicalInstitutions = fetch('/api/medical-institutions');
       if (canOperateFleet) {
         endpoints.dashboard = fetch('/api/reports/dashboard');
         endpoints.auditLogs = fetch('/api/audit-logs');
@@ -299,6 +348,7 @@ function App() {
       setDriverOvertime(data.driverOvertime || []);
       setDispatches(data.dispatches || []);
       setUnits(data.units || []);
+      setMedicalInstitutions(data.medicalInstitutions || []);
       setPersons(data.persons || []);
       setVehicles(data.vehicles || []);
       setRoles(data.roles || []);
@@ -344,6 +394,7 @@ function App() {
     setRequests([]);
     setDispatches([]);
     setUnits([]);
+    setMedicalInstitutions([]);
     setPersons([]);
     setVehicles([]);
     setAccounts([]);
@@ -355,15 +406,6 @@ function App() {
     setEntityMessage({ error: '', success: '' });
     setActivePage('overview');
     setLoading(false);
-  }
-  function updateBookingField(event) {
-    const { name, value } = event.target;
-    setBookingForm((current) => ({
-      ...current,
-      [name]: value,
-    }));
-    setBookingError('');
-    setBookingSuccess('');
   }
   async function submitExecution(event) {
     event.preventDefault();
@@ -397,48 +439,6 @@ function App() {
     if (!response.ok) { setError(result.message || '審核失敗'); return; }
     await loadData({ quiet: true });
   }
-  async function submitBooking(event) {
-    event.preventDefault();
-    setBookingError('');
-    setBookingSuccess('');
-    if (new Date(bookingForm.endTime) <= new Date(bookingForm.startTime)) {
-      setBookingError('預計還車時間必須晚於出車時間。');
-      return;
-    }
-    setSavingBooking(true);
-    try {
-      const payload = {
-        requesterName: bookingForm.requesterName.trim(),
-        actualDriverPersonId: bookingForm.bookingType === 'self_drive' ? Number(bookingForm.actualDriverPersonId) : undefined,
-        unitId: Number(bookingForm.unitId),
-        bookingType: bookingForm.bookingType,
-        purpose: bookingForm.purpose.trim(),
-        startTime: `${bookingForm.startTime.replace('T', ' ')}:00`,
-        endTime: `${bookingForm.endTime.replace('T', ' ')}:00`,
-        departureLocation: bookingForm.departureLocation.trim(),
-        destination: bookingForm.destination.trim(),
-        passengerCount: Number(bookingForm.passengerCount),
-        contactPhone: bookingForm.contactPhone.trim(),
-        notes: bookingForm.notes.trim(),
-      };
-      const response = await fetch(editingRequestId ? `/api/requests/${editingRequestId}` : '/api/requests', {
-        method: editingRequestId ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.message || `送出失敗（${response.status}）`);
-      setBookingSuccess(editingRequestId ? `案件已補正並重新送出：${result.requestNo}` : `預約已送出，案件編號：${result.requestNo}`);
-      setBookingForm(emptyBookingForm);
-      setEditingRequestId(null);
-      setShowBookingForm(false);
-      await loadData({ quiet: true });
-    } catch (submitError) {
-      setBookingError(submitError.message || '預約送出失敗，請稍後再試。');
-    } finally {
-      setSavingBooking(false);
-    }
-  }
   async function requestAction(request, action, body) {
     const url = action === 'status' ? `/api/requests/${request.id}/status`
       : action === 'review' ? `/api/requests/${request.id}/cancellation-review`
@@ -449,16 +449,6 @@ function App() {
       if (!response.ok) throw new Error(result.message || '案件操作失敗');
       await loadData({ quiet: true });
     } catch (actionError) { setError(actionError.message); }
-  }
-  function editCorrection(request) {
-    setEditingRequestId(request.id);
-    setBookingForm({
-      unitId: String(request.unitId || request.unit_id || ''), requesterName: request.requester_name || request.created_by_name || '', actualDriverPersonId: String(request.actual_driver_person_id || ''),
-      bookingType: request.bookingType || request.booking_type, purpose: request.purpose || '', startTime: toDateTimeInput(request.startTime || request.start_time), endTime: toDateTimeInput(request.endTime || request.end_time),
-      departureLocation: request.departureLocation || request.departure_location || '', destination: request.destination || '', passengerCount: String(request.passengerCount || request.passenger_count || 1), contactPhone: request.contactPhone || request.contact_phone || '', notes: request.notes || '',
-    });
-    setShowBookingForm(true);
-    setActivePage('requests');
   }
   async function submitUnit(event) {
     event.preventDefault();
@@ -534,6 +524,38 @@ function App() {
     } finally {
       setSavingVehicle(false);
     }
+  }
+  async function submitInstitution(event) {
+    event.preventDefault();
+    setInstitutionMessage({ error: '', success: '' });
+    setSavingInstitution(true);
+    try {
+      const response = await fetch('/api/medical-institutions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: institutionForm.name.trim() }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '新增醫療院所失敗');
+      setInstitutionForm({ name: '' });
+      setInstitutionMessage({ error: '', success: `已新增醫療院所：${result.name}` });
+      await loadData({ quiet: true });
+    } catch (submitError) {
+      setInstitutionMessage({ error: submitError.message || '新增醫療院所失敗', success: '' });
+    } finally { setSavingInstitution(false); }
+  }
+  async function toggleInstitutionStatus(institution) {
+    const nextStatus = institution.status === 'disabled' ? 'active' : 'disabled';
+    const action = nextStatus === 'active' ? '啟用' : '停用';
+    if (!window.confirm(`確定要${action}醫療院所「${institution.name}」嗎？歷史派車單會保留原資料。`)) return;
+    try {
+      const response = await fetch(`/api/medical-institutions/${institution.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: nextStatus }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `${action}失敗`);
+      setInstitutionMessage({ error: '', success: `已${action}醫療院所：${institution.name}` });
+      await loadData({ quiet: true });
+    } catch (statusError) { setInstitutionMessage({ error: statusError.message || `${action}失敗`, success: '' }); }
   }
   function openDispatchForm(request) {
     setAssigningRequestId(request.id);
@@ -616,8 +638,10 @@ function App() {
       setEntityForm({ name: record.name || '' });
     } else if (type === 'person') {
       setEntityForm({ name: record.name || '' });
+    } else if (type === 'medical-institution') {
+      setEntityForm({ name: record.name || '' });
     } else if (type === 'vehicle') {
-      setEntityForm({ plateNo: record.plate_no || '', vehicleType: record.vehicle_type || 'car', seats: String(record.seats || '') });
+      setEntityForm({ plateNo: record.plate_no || '', vehicleType: vehicleTypeOptions.includes(record.vehicle_type) ? record.vehicle_type : '', seats: String(record.seats || '') });
     } else {
       setEntityForm({ username: record.username || '', email: record.email || '', password: '', roleIds: (record.role_ids || []).map(String), personId: record.person_id ? String(record.person_id) : '' });
     }
@@ -657,7 +681,7 @@ function App() {
   async function toggleEntityStatus(type, record) {
     const isDisabled = record.status === 'disabled';
     const nextStatus = isDisabled ? (type === 'vehicle' ? 'available' : 'active') : 'disabled';
-    const labels = { unit: '單位', person: '人員', vehicle: '車輛', account: '帳號' };
+    const labels = { unit: '單位', person: '人員', vehicle: '車輛', account: '帳號', 'medical-institution': '醫療院所' };
     const label = type === 'vehicle' ? record.plate_no : type === 'account' ? record.username : record.name;
     const action = isDisabled ? '重新啟用' : '停用';
     if (!window.confirm(`確定要${action}${labels[type]}「${label}」嗎？${isDisabled ? '' : '歷史紀錄會保留。'}`)) return;
@@ -791,9 +815,8 @@ function App() {
   const hasRole = (...codes) => codes.some((code) => roleCodes.includes(code));
   const isAdmin = hasRole('admin');
   const canOperateFleet = hasRole('admin', 'administrative_admin', 'dispatcher');
-  const canCreateRequest = canOperateFleet;
   const canExecuteTrips = hasRole('admin', 'administrative_admin', 'dispatcher', 'driver');
-  const rolePages = { admin: navigation.map((item) => item.id), administrative_admin: ['overview','master-data','requests','dispatches','dispatch-history','trips','driver-records','reports'], dispatcher: ['overview','requests','dispatches','dispatch-history','trips','driver-records','reports'], driver: ['overview','dispatches','trips','driver-records'] };
+  const rolePages = { admin: navigation.map((item) => item.id), administrative_admin: ['overview','master-data','master-data-2','requests','dispatches','dispatch-history','trips','driver-records','reports'], dispatcher: ['overview','requests','dispatches','dispatch-history','trips','driver-records','reports'], driver: ['overview','dispatches','trips','driver-records'] };
   const visiblePageIds = new Set(roleCodes.flatMap((role) => rolePages[role] || []));
   const visibleNavigation = navigation.filter((item) => visiblePageIds.has(item.id));
   const canManageMasterData = hasRole('admin', 'administrative_admin');
@@ -806,6 +829,7 @@ function App() {
   const filteredUnits = units.filter((unit) => `${unit.name}`.toLowerCase().includes(search.toLowerCase()));
   const filteredPersons = persons.filter((person) => `${person.name}`.toLowerCase().includes(search.toLowerCase()));
   const filteredVehicles = vehicles.filter((vehicle) => `${vehicle.plate_no} ${vehicle.vehicle_type}`.toLowerCase().includes(search.toLowerCase()));
+  const filteredInstitutions = medicalInstitutions.filter((item) => item.name.toLowerCase().includes(search.toLowerCase()));
   const waitingRequests = requests.filter((request) => ['submitted', 'pending', 'needs_correction', 'pending_correction', 'cancellation_requested'].includes(request.status));
   const activeTrips = dispatches.filter((dispatch) => ['assigned', 'in_progress'].includes(dispatch.tripStatus || dispatch.dispatchStatus));
   const completedTrips = dispatches.filter((dispatch) => (dispatch.tripStatus || dispatch.dispatchStatus) === 'completed');
@@ -955,18 +979,14 @@ function App() {
                 {activePage === 'overview'
                   ? '掌握今日用車需求與車隊執行情況。'
                   : activePage === 'master-data'
-                    ? '維護預約與車輛派遣所需的單位、人員及車籍資料。'
+                    ? '維護派車單與車輛派遣所需的單位、人員及車籍資料。'
+                    : activePage === 'master-data-2'
+                      ? '維護 BOOK 表單使用的常用醫療院所。'
                     : '檢視並追蹤公務車預約派遣流程。'}
               </p>
             </div>
             {activePage !== 'overview' && (
               <div className="heading-actions">
-                {activePage === 'requests' && canCreateRequest && (
-                  <button className="primary-action" type="button" onClick={() => { setShowBookingForm((shown) => !shown); setBookingError(''); setBookingSuccess(''); }}>
-                    {showBookingForm ? <X size={16} /> : <Plus size={16} />}
-                    {showBookingForm ? '關閉表單' : '新增預約'}
-                  </button>
-                )}
                 {activePage === 'trips' && (
                   <button className="icon-button print-action" type="button" title="列印行駛紀錄表" aria-label="列印行駛紀錄表" onClick={() => window.print()}>
                     <Printer size={17} />
@@ -974,7 +994,7 @@ function App() {
                 )}
                 <label className="search-box">
                   <Search size={17} />
-                  <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={activePage === 'master-data' ? '搜尋單位、人員或車輛' : activePage === 'dispatch-history' ? '搜尋派車編號、異動或操作人員' : '搜尋案件、單位或車輛'} />
+                  <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={activePage === 'master-data' ? '搜尋單位、人員或車輛' : activePage === 'master-data-2' ? '搜尋醫療院所' : activePage === 'dispatch-history' ? '搜尋派車單號、異動或操作人員' : '搜尋派車單號、單位或車輛'} />
                 </label>
               </div>
             )}
@@ -989,15 +1009,15 @@ function App() {
           {activePage === 'overview' && (
             <>
               <section className="metric-grid" aria-label="車隊摘要">
-                <Metric label="全部預約" value={loading ? '—' : dashboard?.requestSummary?.total ?? requests.length} note="累計案件" icon={CalendarDays} tone="tone-coral" />
-                <Metric label="待處理需求" value={loading ? '—' : waitingRequests.length} note="等待調度安排" icon={Clock3} tone="tone-yellow" trend={waitingRequests.length ? '需要留意' : ''} />
+                <Metric label="全部派車單" value={loading ? '—' : dashboard?.requestSummary?.total ?? requests.length} note="累計派車單" icon={CalendarDays} tone="tone-coral" />
+                <Metric label="待處理派車單" value={loading ? '—' : waitingRequests.length} note="等待調度安排" icon={Clock3} tone="tone-yellow" trend={waitingRequests.length ? '需要留意' : ''} />
                 <Metric label="執行中派車" value={loading ? '—' : activeTrips.length} note="已派車或行程中" icon={Truck} tone="tone-green" />
                 <Metric label="可用車輛" value={loading ? '—' : dashboard?.availableVehicles ?? 0} note={`車輛總數 ${dashboard?.totalVehicles ?? 0} 輛`} icon={CarFront} tone="tone-blue" />
               </section>
               <section className="overview-grid">
                 <div className="content-panel request-panel">
                   <div className="panel-heading">
-                    <div><p className="panel-kicker">REQUEST QUEUE</p><h2>待處理預約</h2></div>
+                    <div><p className="panel-kicker">DISPATCH ORDER QUEUE</p><h2>待處理派車單</h2></div>
                     <button className="text-action" type="button" onClick={() => setActivePage('requests')}>查看全部 <ArrowUpRight size={15} /></button>
                   </div>
                   {loading ? <div className="loading-lines"><span /><span /><span /></div> : waitingRequests.length ? (
@@ -1088,8 +1108,8 @@ function App() {
                   </label>
                   <label className="form-field">
                     <span className="field-label">{'\u8eca\u7a2e'} <b>*</b></span>
-                    <select className="form-select" value={vehicleForm.vehicleType} onChange={(event) => setVehicleForm((current) => ({ ...current, vehicleType: event.target.value }))}>
-                      <option value="car">{'\u8f4e\u8eca'}</option><option value="van">{'\u5ec2\u578b\u8eca'}</option><option value="minibus">{'\u5c0f\u578b\u5df4\u58eb'}</option><option value="bus">{'\u5927\u578b\u5df4\u58eb'}</option><option value="other">{'\u5176\u4ed6'}</option>
+                    <select className="form-select" value={vehicleForm.vehicleType} onChange={(event) => setVehicleForm((current) => ({ ...current, vehicleType: event.target.value }))} required>
+                      <option value="">請選擇車種</option>{vehicleTypeOptions.map((type) => <option key={type} value={type}>{type}</option>)}
                     </select>
                   </label>
                   <label className="form-field">
@@ -1100,13 +1120,14 @@ function App() {
                   {vehicleMessage.success && <div className="success-bar" role="status"><Check size={16} />{vehicleMessage.success}</div>}
                   <button className="primary-action" type="submit" disabled={savingVehicle}><Plus size={15} />{savingVehicle ? '\u5132\u5b58\u4e2d\u2026' : '\u65b0\u589e\u8eca\u8f1b'}</button>
                 </form>
+                {vehicles.some((vehicle) => !vehicleTypeOptions.includes(vehicle.vehicle_type)) && <div className="form-notice">有既有車輛尚未分類到新車種，請逐筆編輯車輛並選擇七種車種之一。</div>}
                 <div className="master-table-wrap">
                   {filteredVehicles.length ? (
                     <div className="table-responsive"><table className="data-table full-table">
                       <thead><tr><th>{'\u8eca\u724c\u865f\u78bc'}</th><th>{'\u8eca\u7a2e'}</th><th>{'\u5ea7\u4f4d\u6578'}</th><th>{'\u72c0\u614b'}</th><th>{'\u64cd\u4f5c'}</th></tr></thead>
                       <tbody>{filteredVehicles.map((vehicle) => <tr key={vehicle.id}>
                         <td><strong className="primary-cell">{vehicle.plate_no}</strong></td>
-                        <td>{{ car: '轎車', van: '廂型車', minibus: '小型巴士', bus: '大型巴士', other: '其他' }[vehicle.vehicle_type] || vehicle.vehicle_type}</td>
+                        <td>{vehicleTypeOptions.includes(vehicle.vehicle_type) ? vehicle.vehicle_type : '待重新分類'}</td>
                         <td>{vehicle.seats} 人</td>
                         <td><StatusBadge status={vehicle.status} /></td>
                         <td className="master-actions">
@@ -1194,6 +1215,20 @@ function App() {
                 </div>
               </section>}
             </div>
+            </>
+          )}
+          {activePage === 'master-data-2' && canManageMasterData && (
+            <>
+              {institutionMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{institutionMessage.error}</div>}
+              {institutionMessage.success && <div className="success-bar" role="status"><Check size={16} />{institutionMessage.success}</div>}
+              <section className="content-panel master-panel">
+                <div className="panel-heading"><div><p className="panel-kicker">MEDICAL INSTITUTIONS</p><h2>常用醫療院所 <span className="heading-count">{filteredInstitutions.length}</span></h2></div><span className="panel-icon"><Building2 size={18} /></span></div>
+                <form className="master-form" onSubmit={submitInstitution}>
+                  <label className="form-field"><span className="field-label">院所名稱 <b>*</b></span><input className="form-control" value={institutionForm.name} onChange={(event) => { setInstitutionForm({ name: event.target.value }); setInstitutionMessage({ error: '', success: '' }); }} maxLength="120" required /></label>
+                  <button className="primary-action" type="submit" disabled={savingInstitution}><Plus size={15} />{savingInstitution ? '儲存中…' : '新增醫療院所'}</button>
+                </form>
+                <div className="master-table-wrap">{filteredInstitutions.length ? <div className="table-responsive"><table className="data-table full-table"><thead><tr><th>院所名稱</th><th>狀態</th><th>操作</th></tr></thead><tbody>{filteredInstitutions.map((institution) => <tr key={institution.id}><td><strong className="primary-cell">{institution.name}</strong></td><td><StatusBadge status={institution.status === 'active' ? 'available' : 'disabled'} /></td><td className="master-actions"><button className="master-action-button" type="button" aria-label={`編輯醫療院所 ${institution.name}`} onClick={() => openEntityEditor('medical-institution', institution)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" aria-label={`${institution.status === 'disabled' ? '啟用' : '停用'}醫療院所 ${institution.name}`} onClick={() => toggleInstitutionStatus(institution)}><Power size={14} /><span>{institution.status === 'disabled' ? '啟用' : '停用'}</span></button></td></tr>)}</tbody></table></div> : <EmptyState title={search ? '找不到醫療院所' : '尚無醫療院所'} message="新增院所後，申請人即可在 BOOK 表單中選取。" />}</div>
+              </section>
             </>
           )}
           {activePage === 'driver-records' && (
@@ -1315,95 +1350,26 @@ function App() {
           )}
           {activePage === 'requests' && (
             <>
-              {bookingSuccess && <div className="success-bar" role="status"><Check size={17} />{bookingSuccess}</div>}
-              {showBookingForm && (
-                <section className="content-panel booking-panel">
-                  <div className="panel-heading"><div><p className="panel-kicker">NEW REQUEST</p><h2>填寫用車需求</h2></div></div>
-                  {bookingError && <div className="form-error" role="alert"><CircleAlert size={16} />{bookingError}</div>}
-                  {(!units.length || !persons.length) && !loading && (
-                    <div className="form-notice">目前沒有可選的單位或人員資料，請先由管理者建立基本資料。</div>
-                  )}
-                  <form className="booking-form" onSubmit={submitBooking}>
-                    <div className="booking-type-row">
-                      <span className="field-label">用車方式</span>
-                      <div className="booking-type-control" role="group" aria-label="用車方式">
-                        <button className={bookingForm.bookingType === 'dispatch' ? 'selected' : ''} type="button" onClick={() => setBookingForm((current) => ({ ...current, bookingType: 'dispatch' }))}>機關派駕</button>
-                        <button className={bookingForm.bookingType === 'self_drive' ? 'selected' : ''} type="button" onClick={() => setBookingForm((current) => ({ ...current, bookingType: 'self_drive' }))}>自駕</button>
-                      </div>
-                    </div>
-                    <div className="form-grid">
-                      <label className="form-field">
-                        <span className="field-label">申請單位 <b>*</b></span>
-                        <select className="form-select" name="unitId" value={bookingForm.unitId} onChange={updateBookingField} required >
-                          <option value="">請選擇單位</option>
-                          {bookingUnits.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
-                        </select>
-                      </label>
-                      <label className="form-field"><span className="field-label">申請人姓名 <b>*</b></span><input className="form-control" name="requesterName" value={bookingForm.requesterName} onChange={updateBookingField} maxLength="80" required /></label>{bookingForm.bookingType === 'self_drive' && <label className="form-field"><span className="field-label">自駕人員 <b>*</b></span><select className="form-select" name="actualDriverPersonId" value={bookingForm.actualDriverPersonId} onChange={updateBookingField} required><option value="">請選擇人員</option>{activePersons.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>}
-                      <label className="form-field">
-                        <span className="field-label">出車時間 <b>*</b></span>
-                        <input className="form-control" type="datetime-local" name="startTime" value={bookingForm.startTime} onChange={updateBookingField} required />
-                      </label>
-                      <label className="form-field">
-                        <span className="field-label">預計還車時間 <b>*</b></span>
-                        <input className="form-control" type="datetime-local" name="endTime" value={bookingForm.endTime} onChange={updateBookingField} min={bookingForm.startTime || undefined} required />
-                      </label>
-                      <label className="form-field">
-                        <span className="field-label">出發地 <b>*</b></span>
-                        <input className="form-control" name="departureLocation" value={bookingForm.departureLocation} onChange={updateBookingField} placeholder="例如：機關大門" maxLength="120" required />
-                      </label>
-                      <label className="form-field">
-                        <span className="field-label">目的地 <b>*</b></span>
-                        <input className="form-control" name="destination" value={bookingForm.destination} onChange={updateBookingField} placeholder="請填寫目的地" maxLength="120" required />
-                      </label>
-                      <label className="form-field">
-                        <span className="field-label">用車事由 <b>*</b></span>
-                        <input className="form-control" name="purpose" value={bookingForm.purpose} onChange={updateBookingField} placeholder="例如：業務會議" maxLength="160" required />
-                      </label>
-                      <label className="form-field">
-                        <span className="field-label">乘車人數 <b>*</b></span>
-                        <input className="form-control" type="number" name="passengerCount" value={bookingForm.passengerCount} onChange={updateBookingField} min="1" max="100" required />
-                      </label>
-                      <label className="form-field">
-                        <span className="field-label">聯絡電話 <b>*</b></span>
-                        <input className="form-control" type="tel" name="contactPhone" value={bookingForm.contactPhone} onChange={updateBookingField} placeholder="請填寫聯絡電話" maxLength="30" required />
-                      </label>
-                      <label className="form-field form-field-wide">
-                        <span className="field-label">備註</span>
-                        <textarea className="form-control" name="notes" value={bookingForm.notes} onChange={updateBookingField} placeholder="其他行程需求（選填）" rows="2" maxLength="500" />
-                      </label>
-                    </div>
-                    {bookingForm.bookingType === 'self_drive' && <p className="eligibility-note">自駕申請人必須具備系統登錄的自駕資格。</p>}
-                    <div className="form-footer">
-                      <span>送出後案件會進入待處理清單。</span>
-                      <button className="primary-action" type="submit" disabled={savingBooking || loading || !units.length || !persons.length}>
-                        <Send size={15} />{savingBooking ? '送出中…' : '送出預約'}
-                      </button>
-                    </div>
-                  </form>
-                </section>
-              )}
               <section className="content-panel full-panel request-list-panel">
-                <div className="panel-heading"><div><p className="panel-kicker">ALL REQUESTS</p><h2>預約案件 <span className="heading-count">{filteredRequests.length}</span></h2></div></div>
+                <div className="panel-heading"><div><p className="panel-kicker">DISPATCH ORDERS</p><h2>派車單 <span className="heading-count">{filteredRequests.length}</span></h2></div></div>
                 {loading ? <div className="loading-lines"><span /><span /><span /></div> : filteredRequests.length ? (
                   <div className="table-responsive"><table className="data-table full-table">
-                    <thead><tr><th>案件編號 / 單位</th><th>用車人</th><th>用車時間</th><th>行程</th><th>方式</th><th>狀態</th><th>操作</th></tr></thead>
+                    <thead><tr><th>派車單號 / 單位</th><th>申請人</th><th>用車時間</th><th>類別 / 目的地</th><th>車種與趟次</th><th>狀態</th><th>操作</th></tr></thead>
                     <tbody>{filteredRequests.map((request) => <tr key={request.id}>
                       <td><strong className="primary-cell">{request.requestNo}</strong><span className="secondary-cell">{request.correctionReason || request.correction_reason || request.cancellation_reason || request.unit_name || request.unitName || '未提供單位'}</span></td>
-                      <td>{request.created_by_name || '—'}</td>
-                      <td>{formatDate(request.startTime)}</td>
-                      <td className="route-cell">{request.departureLocation} <ChevronRight size={13} /> {request.destination}</td>
-                      <td>{request.bookingType === 'self_drive' ? '自駕' : '派駕'}</td>
+                      <td>{request.created_by_name || '—'}{request.bookingType === 'self_drive' && <span className="secondary-cell">駕駛：{request.selfDriveDriverName || request.self_drive_driver_name}</span>}</td>
+                      <td>{formatDate(request.startTime)}<span className="secondary-cell">至 {formatDate(request.endTime)}</span></td>
+                      <td>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose || '—'}<span className="secondary-cell">{request.destination || '—'}{request.residentName || request.resident_name ? ` · ${request.residentName || request.resident_name}` : ''}{request.paymentType || request.payment_type ? ` · ${({ public: '公費', private: '自費' })[request.paymentType || request.payment_type]}` : ''}{request.hasInfectiousDisease || request.has_infectious_disease ? ' · 傳染病' : ''}</span></td>
+                      <td>{request.requestedVehicleType || request.requested_vehicle_type || '—'}<span className="secondary-cell">{request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'} · {request.bookingType === 'self_drive' ? '自駕' : '派駕'} · {request.passengerCount || request.passenger_count || 1}人</span></td>
                       <td><StatusBadge status={request.status} /></td>
                       <td><div className="dispatch-inline-actions">
                         {canOperateFleet && ['submitted', 'pending'].includes(request.status) && <button className="trip-action-button" type="button" onClick={() => { const reason = window.prompt('請填寫退回補正原因'); if (reason?.trim()) requestAction(request, 'status', { status: 'pending_correction', correctionReason: reason }); }}>退回補正</button>}
-                        {false && request.status === 'pending_correction' && <button className="trip-action-button" type="button" onClick={() => editCorrection(request)}>修改並重送</button>}
                         {false && ['submitted', 'pending', 'pending_correction', 'approved', 'assigned'].includes(request.status) && <button className="trip-action-button return-action" type="button" onClick={() => { const reason = window.prompt('請填寫取消原因'); if (reason?.trim()) requestAction(request, 'cancel', { reason }); }}>取消</button>}
                         {request.status === 'cancellation_requested' && canOperateFleet && <><button className="trip-action-button" type="button" onClick={() => { const reason = window.prompt('審核說明（同意）'); if (reason?.trim()) requestAction(request, 'review', { decision: 'approve', reason }); }}>同意取消</button><button className="trip-action-button return-action" type="button" onClick={() => { const reason = window.prompt('請填寫不同意原因'); if (reason?.trim()) requestAction(request, 'review', { decision: 'reject', reason }); }}>不同意</button></>}
                       </div></td>
                     </tr>)}</tbody>
                   </table></div>
-                ) : <EmptyState title="找不到預約案件" message={search ? '試試其他搜尋文字。' : '目前尚無預約資料。'} />}
+                ) : <EmptyState title="找不到派車單" message={search ? '試試其他搜尋文字。' : '目前尚無派車單；申請人可透過 BOOK 表單送出。'} />}
               </section>
             </>
           )}
@@ -1423,15 +1389,19 @@ function App() {
                     {filteredPendingDispatchRequests.map((request) => {
                       const isExpanded = assigningRequestId === request.id;
                       const isSelfDrive = request.bookingType === 'self_drive';
+                      const requestedVehicleType = request.requestedVehicleType || request.requested_vehicle_type;
+                      const requestVehicles = requestedVehicleType ? availableVehicles.filter((vehicle) => vehicle.vehicle_type === requestedVehicleType) : availableVehicles;
                       return (
                         <article className="dispatch-request-item" key={request.id}>
                           <div className="dispatch-request-summary">
                             <div className="dispatch-request-info">
                               <strong>{request.requestNo}</strong>
-                              <span>{request.unit_name || '未提供單位'} · {request.created_by_name || '申請人'} · {isSelfDrive ? '自駕' : '機關派駕'}</span>
+                              <span>{request.unit_name || '未提供單位'} · {request.created_by_name || '申請人'} · {isSelfDrive ? `自駕（${request.selfDriveDriverName || request.self_drive_driver_name || '駕駛未填'}）` : '機關派駕'}</span>
+                              <span>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose} · {request.requestedVehicleType || request.requested_vehicle_type || '車種未指定'} · {request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'}{request.hasInfectiousDisease || request.has_infectious_disease ? ' · 傳染病' : ''}</span>
+                              {(request.residentName || request.resident_name) && <span>{request.medicalInstitutionName || request.medical_institution_name || request.destination} · {request.residentName || request.resident_name} · {({ public: '公費', private: '自費' })[request.paymentType || request.payment_type] || ''}</span>}
                               <span>{formatDate(request.startTime)} 至 {formatDate(request.endTime)}</span>
                             </div>
-                            <div className="dispatch-request-route"><span>{request.departureLocation}</span><ChevronRight size={14} /><strong>{request.destination}</strong></div>
+                            <div className="dispatch-request-route"><strong>{request.destination || '目的地未提供'}</strong></div>
                             <StatusBadge status={request.status} />
                             <button className="primary-action" type="button" onClick={() => isExpanded ? setAssigningRequestId(null) : openDispatchForm(request)}>
                               {isExpanded ? <X size={15} /> : <Truck size={15} />}{isExpanded ? '取消' : '安排派車'}
@@ -1440,23 +1410,23 @@ function App() {
                           {isExpanded && (
                             <form className="dispatch-assignment-form" onSubmit={(event) => submitDispatch(event, request)}>
                               {dispatchError && <div className="form-error" role="alert"><CircleAlert size={16} />{dispatchError}</div>}
-                              {(!availableVehicles.length || (!isSelfDrive && !activeDrivers.length)) && (
+                              {(!requestVehicles.length || (!isSelfDrive && !activeDrivers.length)) && (
                                 <div className="form-notice">
-                                  {!availableVehicles.length ? '目前沒有可用車輛，請先到基礎資料登錄或確認車輛狀態。' : '目前沒有可派駕駛，請先到基礎資料建立具駕駛身分的人員。'}
+                                  {!requestVehicles.length ? `目前沒有可用的${requestedVehicleType || ''}，請確認車輛資料及狀態。` : '目前沒有可派駕駛，請先到基礎資料建立駕駛人員。'}
                                 </div>
                               )}
                               <div className="dispatch-form-grid">
                                 <label className="form-field">
                                   <span className="field-label">指派車輛 <b>*</b></span>
-                                  <select className="form-select" value={dispatchForm.vehicleId} onChange={(event) => setDispatchForm((current) => ({ ...current, vehicleId: event.target.value }))} required disabled={!availableVehicles.length}>
+                                  <select className="form-select" value={dispatchForm.vehicleId} onChange={(event) => setDispatchForm((current) => ({ ...current, vehicleId: event.target.value }))} required disabled={!requestVehicles.length}>
                                     <option value="">請選擇可用車輛</option>
-                                    {availableVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no} · {vehicle.seats} 人座</option>)}
+                                    {requestVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no} · {vehicle.seats} 人座</option>)}
                                   </select>
                                 </label>
                                 {isSelfDrive ? (
                                   <div className="form-field">
                                     <span className="field-label">駕駛</span>
-                                    <div className="assignment-driver-note">自駕申請人：{request.created_by_name || '申請人'}</div>
+                                    <div className="assignment-driver-note">自駕駕駛：{request.selfDriveDriverName || request.self_drive_driver_name || request.created_by_name || '申請人'}</div>
                                   </div>
                                 ) : (
                                   <label className="form-field">
@@ -1482,7 +1452,7 @@ function App() {
                               </div>
                               <div className="dispatch-form-footer">
                                 <span>系統會檢查車輛與駕駛的時段衝突。</span>
-                                <button className="primary-action" type="submit" disabled={savingDispatch || !availableVehicles.length || (!isSelfDrive && !activeDrivers.length)}>
+                                <button className="primary-action" type="submit" disabled={savingDispatch || !requestVehicles.length || (!isSelfDrive && !activeDrivers.length)}>
                                   <Check size={15} />{savingDispatch ? '派車中…' : '確認派車'}
                                 </button>
                               </div>
@@ -1741,7 +1711,7 @@ function App() {
         <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingRecord(null); }}>
           <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="edit-dialog-title">
             <div className="panel-heading">
-              <div><p className="panel-kicker">MASTER DATA</p><h2 id="edit-dialog-title">編輯{({ unit: '單位', person: '人員', vehicle: '車輛', account: '帳號' })[editingRecord.type]}</h2></div>
+              <div><p className="panel-kicker">MASTER DATA</p><h2 id="edit-dialog-title">編輯{({ unit: '單位', person: '人員', vehicle: '車輛', account: '帳號', 'medical-institution': '醫療院所' })[editingRecord.type]}</h2></div>
               <button className="icon-button" type="button" title="關閉" aria-label="關閉編輯視窗" onClick={() => setEditingRecord(null)}><X size={16} /></button>
             </div>
             {entityMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{entityMessage.error}</div>}
@@ -1749,9 +1719,10 @@ function App() {
               <div className="edit-form-grid">
                 {editingRecord.type === 'unit' && <label className="form-field"><span className="field-label">單位名稱 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="100" required /></label>}
                 {editingRecord.type === 'person' && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="80" required /></label>}
+                {editingRecord.type === 'medical-institution' && <label className="form-field"><span className="field-label">院所名稱 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="120" required /></label>}
                 {editingRecord.type === 'vehicle' && <>
                   <label className="form-field"><span className="field-label">車牌號碼 <b>*</b></span><input className="form-control" value={entityForm.plateNo || ''} onChange={(event) => setEntityForm((current) => ({ ...current, plateNo: event.target.value }))} maxLength="20" required /></label>
-                  <label className="form-field"><span className="field-label">車種 <b>*</b></span><select className="form-select" value={entityForm.vehicleType || 'car'} onChange={(event) => setEntityForm((current) => ({ ...current, vehicleType: event.target.value }))}><option value="car">轎車</option><option value="van">廂型車</option><option value="minibus">小型巴士</option><option value="bus">大型巴士</option><option value="other">其他</option></select></label>
+                  <label className="form-field"><span className="field-label">車種 <b>*</b></span><select className="form-select" value={entityForm.vehicleType || ''} onChange={(event) => setEntityForm((current) => ({ ...current, vehicleType: event.target.value }))} required><option value="">請重新分類車種</option>{vehicleTypeOptions.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
                   <label className="form-field"><span className="field-label">座位數 <b>*</b></span><input className="form-control" type="number" min="1" max="100" value={entityForm.seats || ''} onChange={(event) => setEntityForm((current) => ({ ...current, seats: event.target.value }))} required /></label>
                 </>}
                 {editingRecord.type === 'account' && <>

@@ -64,7 +64,7 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'ABC-1234',
     vehicleNo: 'V-101',
-    vehicleType: 'sedan',
+    vehicleType: '8\u4eba\u5ea7',
     seats: 5,
     ownerUnitId: unitRes.body.id,
     status: 'available',
@@ -124,7 +124,7 @@ test('reject dispatch when the same vehicle or driver is already assigned in an 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'XYZ-5678',
     vehicleNo: 'V-202',
-    vehicleType: 'van',
+    vehicleType: '\u5fa9\u5eb7\u5df4\u58eb',
     seats: 9,
     ownerUnitId: unitRes.body.id,
     status: 'available',
@@ -219,7 +219,7 @@ test('cancel a dispatch and reassign it to a new vehicle and driver', async () =
   const originalVehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'CANCEL-001',
     vehicleNo: 'V-301',
-    vehicleType: 'car',
+    vehicleType: '\u96fb\u52d5\u8eca',
     seats: 5,
     ownerUnitId: unitRes.body.id,
     status: 'available',
@@ -228,7 +228,7 @@ test('cancel a dispatch and reassign it to a new vehicle and driver', async () =
   const replacementVehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'CANCEL-002',
     vehicleNo: 'V-302',
-    vehicleType: 'van',
+    vehicleType: '\u5fa9\u5eb7\u5df4\u58eb',
     seats: 9,
     ownerUnitId: unitRes.body.id,
     status: 'available',

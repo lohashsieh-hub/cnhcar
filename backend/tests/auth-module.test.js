@@ -188,7 +188,7 @@ test('admin can edit unit data but cannot deactivate a unit with active resource
   );
   await query(
     `INSERT INTO vehicles (plate_no, vehicle_type, seats, owner_unit_id, status)
-     VALUES ($1, 'car', 5, $2, 'available')`,
+     VALUES ($1, '\u96fb\u52d5\u8eca', 5, $2, 'available')`,
     [managementVehiclePlate, unitResult.rows[0].id],
   );
   const applicantRole = await query("SELECT id FROM roles WHERE code = 'applicant'");

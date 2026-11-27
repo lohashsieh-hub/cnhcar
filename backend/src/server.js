@@ -121,6 +121,12 @@ function requireRoles(...roleCodes) {
 }
 
 const hasRole = (user, ...roleCodes) => roleCodes.some((code) => user?.roleCodes?.includes(code) || user?.roleCode === code);
+const vehicleTypeOptions = ['復康巴士', '救護車', '電動車', '8人座', '1+12人座中巴', '2+8人座中巴', '機車'];
+const bookingCategoryLabels = new Map([
+  ['emergency_outbound', '急診-去'], ['emergency_return', '急診-回'], ['outpatient', '門診'],
+  ['discharge', '出院'], ['official_business', '公差'], ['daycare', '日照'],
+]);
+const medicalBookingCategories = new Set(['emergency_outbound', 'emergency_return', 'outpatient', 'discharge']);
 
 function getProvidedFields(body, fieldMap) {
   return Object.fromEntries(
@@ -177,6 +183,15 @@ function normalizeRequest(record) {
     actualDriverPersonId: record.actual_driver_person_id !== undefined ? record.actual_driver_person_id : record.actualDriverPersonId,
     unitId: record.unit_id ?? record.unitId,
     bookingType: record.booking_type ?? record.bookingType,
+    requestCategory: record.request_category ?? record.requestCategory,
+    tripType: record.trip_type ?? record.tripType,
+    hasInfectiousDisease: record.has_infectious_disease ?? record.hasInfectiousDisease,
+    selfDriveDriverName: record.self_drive_driver_name ?? record.selfDriveDriverName,
+    requestedVehicleType: record.requested_vehicle_type ?? record.requestedVehicleType,
+    residentName: record.resident_name ?? record.residentName,
+    medicalInstitutionId: record.medical_institution_id ?? record.medicalInstitutionId,
+    medicalInstitutionName: record.medical_institution_name ?? record.medicalInstitutionName,
+    paymentType: record.payment_type ?? record.paymentType,
     startTime: record.start_time ?? record.startTime,
     endTime: record.end_time ?? record.endTime,
     departureLocation: record.departure_location ?? record.departureLocation,
@@ -199,7 +214,8 @@ function normalizeDispatch(record) {
     ...record,
     requestId: record.request_id ?? record.requestId,
     vehicleId: record.vehicle_id ?? record.vehicleId,
-    driverPersonId: record.driver_person_id ?? record.driverPersonId,
+    driverPersonId: record.driver_person_id !== undefined ? record.driver_person_id : record.driverPersonId,
+    driverName: record.assigned_driver_name ?? record.driverName ?? record.driver_name,
     dispatchStatus: record.dispatch_status ?? record.dispatchStatus,
     tripStatus: record.trip_status ?? record.tripStatus,
     scheduledStartTime: record.scheduled_start_time ?? record.scheduledStartTime,
@@ -309,7 +325,7 @@ function validateRequestLegs(legs, fallback) {
     const passengerCount = Number(leg?.passengerCount ?? leg?.passenger_count ?? fallback?.passengerCount);
     if (!['outbound', 'return'].includes(legType) || seen.has(legType)) throw new Error('request legs must include unique outbound or return types');
     if (!startTime || !endTime || new Date(endTime) <= new Date(startTime)) throw new Error(`a valid ${legType} startTime and endTime are required`);
-    if (!departureLocation || !destination || !Number.isInteger(passengerCount) || passengerCount < 1) throw new Error(`valid route and passengerCount are required for ${legType}`);
+    if (!destination || !Number.isInteger(passengerCount) || passengerCount < 1) throw new Error(`valid destination and passengerCount are required for ${legType}`);
     seen.add(legType);
     return { legType, startTime, endTime, departureLocation, destination, passengerCount };
   });
@@ -327,12 +343,17 @@ async function createTravelRequestRecord(requestFields, legs) {
     const created = await client.query(
       `INSERT INTO travel_requests (
         request_no, created_by_person_id, requester_name, actual_driver_person_id, unit_id, booking_type, purpose,
-        start_time, end_time, departure_location, destination, passenger_count, contact_phone, notes, paper_status, status
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'not_submitted','submitted') RETURNING *`,
+        start_time, end_time, departure_location, destination, passenger_count, contact_phone, notes, paper_status, status,
+        request_category, trip_type, has_infectious_disease, self_drive_driver_name, requested_vehicle_type,
+        resident_name, medical_institution_id, medical_institution_name, payment_type
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'not_submitted','submitted',$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
       [requestNo, requestFields.createdByPersonId || null, requestFields.requesterName, requestFields.actualDriverPersonId || null, requestFields.unitId,
         requestFields.bookingType || 'dispatch', requestFields.purpose, legs[0].startTime, legs[0].endTime,
         legs[0].departureLocation, legs[0].destination, legs[0].passengerCount,
-        requestFields.contactPhone, requestFields.notes || ''],
+        requestFields.contactPhone || null, requestFields.notes || '', requestFields.requestCategory || null,
+        requestFields.tripType || 'single', Boolean(requestFields.hasInfectiousDisease), requestFields.selfDriveDriverName || null,
+        requestFields.requestedVehicleType || null, requestFields.residentName || null,
+        requestFields.medicalInstitutionId || null, requestFields.medicalInstitutionName || null, requestFields.paymentType || null],
     );
     for (const leg of legs) {
       await client.query(
@@ -435,19 +456,68 @@ app.get('/api/auth/me', requireAuthentication, (req, res) => {
 app.get('/api/public/booking-options', async (_req, res) => {
   try {
     const units = await query("SELECT id,name FROM units WHERE status='active' ORDER BY name");
-    res.json({ units: units.rows });
+    const medicalInstitutions = await query("SELECT id,name FROM medical_institutions WHERE status='active' ORDER BY name");
+    res.json({ units: units.rows, medicalInstitutions: medicalInstitutions.rows, vehicleTypes: vehicleTypeOptions });
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
 app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
   try {
-    const { unitId, requesterName, bookingType = 'dispatch', purpose, contactPhone, notes } = req.body || {};
-    if (!unitId || !String(requesterName || '').trim() || !purpose?.trim() || !contactPhone?.trim()) return res.status(400).json({ message: 'unitId, requesterName, purpose and contactPhone are required' });
+    const {
+      unitId, requesterName, bookingType = 'dispatch', selfDriveDriverName, hasInfectiousDisease = false,
+      requestedVehicleType, tripType = 'single', requestCategory, residentName, medicalInstitutionId,
+      paymentType, useDate, startTime, endTime, destination, passengerCount, notes,
+    } = req.body || {};
+    if (!unitId || !String(requesterName || '').trim() || !useDate || !startTime || !endTime || !requestedVehicleType || !requestCategory || !passengerCount) {
+      return res.status(400).json({ message: 'unit, requester, date/time, vehicle type, category and passenger count are required' });
+    }
+    if (!['dispatch', 'self_drive'].includes(bookingType)) return res.status(400).json({ message: 'booking type is invalid' });
+    if (bookingType === 'self_drive' && !String(selfDriveDriverName || '').trim()) return res.status(400).json({ message: 'self-drive driver name is required' });
+    if (!vehicleTypeOptions.includes(requestedVehicleType)) return res.status(400).json({ message: 'vehicle type is invalid' });
+    if (!['single', 'round_trip'].includes(tripType)) return res.status(400).json({ message: 'trip type is invalid' });
+    if (!bookingCategoryLabels.has(requestCategory)) return res.status(400).json({ message: 'request category is invalid' });
+    if (!Number.isInteger(Number(passengerCount)) || Number(passengerCount) < 1 || Number(passengerCount) > 100) return res.status(400).json({ message: 'passenger count is invalid' });
+    const normalizedStart = String(startTime).replace('T', ' ');
+    const normalizedEnd = String(endTime).replace('T', ' ');
+    if (normalizedStart.slice(0, 10) !== String(useDate) || normalizedEnd.slice(0, 10) !== String(useDate)) return res.status(400).json({ message: 'start and end must use the selected date' });
+    if (Number.isNaN(new Date(normalizedStart).getTime()) || Number.isNaN(new Date(normalizedEnd).getTime()) || new Date(normalizedEnd) <= new Date(normalizedStart)) {
+      return res.status(400).json({ message: 'end time must be after start time' });
+    }
     const unit = await query("SELECT id FROM units WHERE id=$1 AND status='active'", [Number(unitId)]);
     if (!unit.rows[0]) return res.status(400).json({ message: 'an active unit is required' });
-    const legs = validateRequestLegs(req.body.legs, null);
-    if (!legs.some((leg) => leg.legType === 'outbound') || !legs.some((leg) => leg.legType === 'return')) return res.status(400).json({ message: 'outbound and return legs are required' });
-    const created = await createTravelRequestRecord({ requesterName: String(requesterName).trim(), unitId: Number(unitId), bookingType, purpose: purpose.trim(), contactPhone: contactPhone.trim(), notes }, legs);
+    let resolvedDestination = String(destination || '').trim();
+    let institutionId = null;
+    let institutionName = null;
+    let normalizedResidentName = null;
+    let normalizedPaymentType = null;
+    if (medicalBookingCategories.has(requestCategory)) {
+      normalizedResidentName = String(residentName || '').trim();
+      normalizedPaymentType = paymentType;
+      if (!normalizedResidentName || !medicalInstitutionId || !['public', 'private'].includes(normalizedPaymentType)) {
+        return res.status(400).json({ message: 'resident, medical institution and payment type are required for medical trips' });
+      }
+      const institution = await query("SELECT id,name FROM medical_institutions WHERE id=$1 AND status='active'", [Number(medicalInstitutionId)]);
+      if (!institution.rows[0]) return res.status(400).json({ message: 'an active medical institution is required' });
+      institutionId = Number(medicalInstitutionId);
+      institutionName = institution.rows[0].name;
+      resolvedDestination = institutionName;
+    } else if (requestCategory === 'daycare') {
+      resolvedDestination = '市區';
+    } else if (!resolvedDestination) {
+      return res.status(400).json({ message: 'destination is required for this category' });
+    }
+    const legs = validateRequestLegs([{
+      legType: 'outbound', startTime: normalizedStart, endTime: normalizedEnd,
+      departureLocation: '', destination: resolvedDestination, passengerCount: Number(passengerCount),
+    }], null);
+    const created = await createTravelRequestRecord({
+      requesterName: String(requesterName).trim(), unitId: Number(unitId), bookingType,
+      purpose: bookingCategoryLabels.get(requestCategory), requestCategory, tripType,
+      hasInfectiousDisease: ['official_business', 'daycare'].includes(requestCategory) ? false : Boolean(hasInfectiousDisease),
+      selfDriveDriverName: bookingType === 'self_drive' ? String(selfDriveDriverName).trim() : null,
+      requestedVehicleType, residentName: normalizedResidentName, medicalInstitutionId: institutionId,
+      medicalInstitutionName: institutionName, paymentType: normalizedPaymentType, notes,
+    }, legs);
     res.status(201).json(normalizeRequest(created));
   } catch (error) { res.status(400).json({ message: error.message }); }
 });
@@ -574,6 +644,43 @@ app.patch('/api/units/:id', requireRoles('admin', 'administrative_admin'), async
     await writeMasterDataAudit(req, 'unit', req.params.id, updates.status ? (updates.status === 'disabled' ? 'deactivate' : 'reactivate') : 'update', current, updated);
     res.json(updated);
   } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.get('/api/medical-institutions', requireRoles('admin', 'administrative_admin'), async (_req, res) => {
+  try {
+    const result = await query('SELECT id,name,status,created_at,updated_at FROM medical_institutions ORDER BY name,id');
+    res.json(result.rows);
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.post('/api/medical-institutions', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ message: 'name is required' });
+  try {
+    const created = await query('INSERT INTO medical_institutions (name) VALUES ($1) RETURNING *', [name]);
+    res.status(201).json(created.rows[0]);
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'medical institution already exists' });
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.patch('/api/medical-institutions/:id', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const updates = getProvidedFields(req.body || {}, {
+    name: ['name', (value) => String(value).trim()],
+    status: ['status'],
+  });
+  if (!Object.keys(updates).length) return res.status(400).json({ message: 'no medical institution fields provided' });
+  if (updates.name === '') return res.status(400).json({ message: 'name cannot be empty' });
+  if (updates.status && !['active', 'disabled'].includes(updates.status)) return res.status(400).json({ message: 'status must be active or disabled' });
+  try {
+    const result = await updateRecord('medical_institutions', req.params.id, updates);
+    if (!result) return res.status(404).json({ message: 'medical institution not found' });
+    res.json(result);
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'medical institution already exists' });
+    res.status(500).json({ message: error.message });
+  }
 });
 
 app.get('/api/persons', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
@@ -756,7 +863,7 @@ app.post('/api/vehicles', requireRoles('admin', 'administrative_admin'), async (
     status = 'available',
   } = req.body || {};
 
-  if (!plateNo || !vehicleType || !seats) {
+  if (!plateNo || !vehicleTypeOptions.includes(vehicleType) || !seats) {
     return res.status(400).json({ message: 'plateNo, vehicleType and seats are required' });
   }
 
@@ -790,6 +897,7 @@ app.patch('/api/vehicles/:id', requireRoles('admin', 'administrative_admin'), as
   if (updates.plate_no === '' || updates.seats !== undefined && (!Number.isInteger(updates.seats) || updates.seats < 1)) {
     return res.status(400).json({ message: 'plateNo and seats must be valid' });
   }
+  if (updates.vehicle_type !== undefined && !vehicleTypeOptions.includes(updates.vehicle_type)) return res.status(400).json({ message: 'vehicleType is invalid' });
   if (Object.hasOwn(updates, 'status') && !['available', 'in_use', 'maintenance', 'disabled'].includes(updates.status)) {
     return res.status(400).json({ message: 'status is invalid' });
   }
@@ -856,12 +964,13 @@ app.get('/api/requests', requireRoles('admin', 'administrative_admin', 'dispatch
   try {
     const scope = requestScope(req);
     const result = await query(
-      `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
+      `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, COALESCE(r.self_drive_driver_name,d.name) AS actual_driver_name, u.name AS unit_name, COALESCE(r.medical_institution_name,mi.name) AS medical_institution_name,
         COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination, 'passengerCount', l.passenger_count) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
        LEFT JOIN persons d ON d.id = r.actual_driver_person_id
        LEFT JOIN units u ON u.id = r.unit_id
+       LEFT JOIN medical_institutions mi ON mi.id = r.medical_institution_id
        ${scope.clause ? `WHERE ${scope.clause}` : ''}
        ORDER BY r.id ASC`,
       scope.params,
@@ -876,12 +985,13 @@ app.get('/api/requests/:id', requireRoles('admin', 'administrative_admin', 'disp
   try {
     const scope = requestScope(req, 'r', 1);
     const result = await query(
-      `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, d.name AS actual_driver_name, u.name AS unit_name,
+      `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, COALESCE(r.self_drive_driver_name,d.name) AS actual_driver_name, u.name AS unit_name, COALESCE(r.medical_institution_name,mi.name) AS medical_institution_name,
         COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination, 'passengerCount', l.passenger_count) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
        LEFT JOIN persons d ON d.id = r.actual_driver_person_id
        LEFT JOIN units u ON u.id = r.unit_id
+       LEFT JOIN medical_institutions mi ON mi.id = r.medical_institution_id
       WHERE r.id = $1 ${scope.clause ? `AND ${scope.clause}` : ''}`,
           [req.params.id, ...scope.params],
     );
@@ -1035,7 +1145,7 @@ app.get('/api/dispatches', requireRoles('admin', 'administrative_admin', 'dispat
       params = [req.authUser.personId];
     }
     const result = await query(
-      `SELECT d.*, r.request_no, v.plate_no, p.name AS driver_name,
+      `SELECT d.*, r.request_no, v.plate_no, COALESCE(d.assigned_driver_name,p.name) AS driver_name,
         COALESCE((SELECT json_agg(json_build_object('id',dl.id,'legType',dl.leg_type,'scheduledStartTime',dl.scheduled_start_time,'scheduledEndTime',dl.scheduled_end_time,'departureLocation',dl.departure_location,'destination',dl.destination,'requests',(SELECT json_agg(json_build_object('id',tr.id,'requestNo',tr.request_no,'passengerCount',trl.passenger_count,'createdByName',COALESCE(tr.requester_name,person.name))) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id LEFT JOIN persons person ON person.id=tr.created_by_person_id WHERE x.dispatch_leg_id=dl.id)) ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM dispatch_legs dl WHERE dl.dispatch_id=d.id), '[]'::json) AS legs
        FROM dispatches d
        LEFT JOIN travel_requests r ON r.id = d.request_id
@@ -1305,9 +1415,9 @@ app.post('/api/requests/:id/dispatch', requireRoles('admin', 'administrative_adm
     notes,
   } = req.body || {};
 
-  if (!vehicleId || !driverPersonId || !scheduledStartTime || !scheduledEndTime) {
+  if (!vehicleId || !scheduledStartTime || !scheduledEndTime) {
     return res.status(400).json({
-      message: 'vehicleId, driverPersonId, scheduledStartTime, scheduledEndTime are required',
+      message: 'vehicleId, scheduledStartTime and scheduledEndTime are required',
     });
   }
 
@@ -1316,18 +1426,33 @@ app.post('/api/requests/:id/dispatch', requireRoles('admin', 'administrative_adm
     if (requestResult.rows.length === 0) {
       return res.status(404).json({ message: 'request not found' });
     }
+    const requestRecord = requestResult.rows[0];
+    const selectedVehicle = await query("SELECT id,vehicle_type,status FROM vehicles WHERE id=$1", [Number(vehicleId)]);
+    if (!selectedVehicle.rows[0] || selectedVehicle.rows[0].status !== 'available') return res.status(400).json({ message: 'an available vehicle is required' });
+    if (requestRecord.requested_vehicle_type && selectedVehicle.rows[0].vehicle_type !== requestRecord.requested_vehicle_type) {
+      return res.status(400).json({ message: 'selected vehicle does not match the requested vehicle type' });
+    }
+    const selfDrive = requestRecord.booking_type === 'self_drive';
+    const assignedDriverId = selfDrive ? null : Number(driverPersonId);
+    const assignedDriverName = selfDrive ? String(requestRecord.self_drive_driver_name || '').trim() : null;
+    if (selfDrive && !assignedDriverName) return res.status(400).json({ message: 'self-drive driver name is missing from the dispatch order' });
+    if (!selfDrive && !driverPersonId) return res.status(400).json({ message: 'driverPersonId is required for dispatched driving' });
+    if (!selfDrive) {
+      const driver = await query("SELECT id FROM persons WHERE id=$1 AND status='active'", [assignedDriverId]);
+      if (!driver.rows[0]) return res.status(400).json({ message: 'an active driver is required' });
+    }
 
     const conflict = await findDispatchConflict({
       vehicleId,
-      driverPersonId,
+      driverPersonId: assignedDriverId,
       scheduledStartTime,
       scheduledEndTime,
     });
 
     if (conflict) {
-      const conflictTarget = conflict.vehicle_id === vehicleId && conflict.driver_person_id === driverPersonId
+      const conflictTarget = conflict.vehicle_id === Number(vehicleId) && assignedDriverId && Number(conflict.driver_person_id) === assignedDriverId
         ? '車輛與駕駛'
-        : conflict.vehicle_id === vehicleId
+        : Number(conflict.vehicle_id) === Number(vehicleId)
           ? '車輛'
           : '駕駛';
 
@@ -1341,13 +1466,14 @@ app.post('/api/requests/:id/dispatch', requireRoles('admin', 'administrative_adm
         request_id,
         vehicle_id,
         driver_person_id,
+        assigned_driver_name,
         dispatch_status,
         scheduled_start_time,
         scheduled_end_time,
         notes
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
-      [req.params.id, vehicleId, driverPersonId, dispatchStatus, scheduledStartTime, scheduledEndTime, notes || ''],
+      [req.params.id, vehicleId, assignedDriverId, assignedDriverName, dispatchStatus, scheduledStartTime, scheduledEndTime, notes || ''],
     );
 
     await query(
@@ -1356,7 +1482,7 @@ app.post('/api/requests/:id/dispatch', requireRoles('admin', 'administrative_adm
            status = 'approved',
            updated_at = NOW()
        WHERE id = $2`,
-      [driverPersonId, req.params.id],
+      [assignedDriverId, req.params.id],
     );
 
     res.status(201).json(normalizeDispatch(result.rows[0]));
@@ -1370,7 +1496,7 @@ app.post('/api/dispatches/:id/cancel', requireRoles('admin', 'administrative_adm
 
   try {
     const dispatchLookup = await query(
-      `SELECT d.*, v.plate_no, p.name AS driver_name
+      `SELECT d.*, v.plate_no, COALESCE(d.assigned_driver_name,p.name) AS driver_name
        FROM dispatches d
        LEFT JOIN vehicles v ON v.id = d.vehicle_id
        LEFT JOIN persons p ON p.id = d.driver_person_id
@@ -1458,7 +1584,7 @@ app.patch('/api/dispatches/:id/reassign', requireRoles('admin', 'administrative_
 
   try {
     const dispatchLookup = await query(
-      `SELECT d.*, v.plate_no, p.name AS driver_name
+      `SELECT d.*, v.plate_no, COALESCE(d.assigned_driver_name,p.name) AS driver_name
        FROM dispatches d
        LEFT JOIN vehicles v ON v.id = d.vehicle_id
        LEFT JOIN persons p ON p.id = d.driver_person_id

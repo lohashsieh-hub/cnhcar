@@ -50,7 +50,7 @@ test('update trip status and create notification when trip starts and ends', asy
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'LMN-7777',
     vehicleNo: 'V-303',
-    vehicleType: 'car',
+    vehicleType: '\u96fb\u52d5\u8eca',
     seats: 5,
     ownerUnitId: unitRes.body.id,
     status: 'available',

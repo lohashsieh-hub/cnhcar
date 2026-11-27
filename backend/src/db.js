@@ -94,6 +94,16 @@ export async function initDb() {
     `);
 
     await safeCreate(`
+      CREATE TABLE IF NOT EXISTS medical_institutions (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    await safeCreate(`
       CREATE TABLE IF NOT EXISTS accounts (
         id SERIAL PRIMARY KEY,
         username TEXT NOT NULL UNIQUE,
@@ -150,6 +160,18 @@ export async function initDb() {
       );
     `);
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requester_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS request_category TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS trip_type TEXT NOT NULL DEFAULT \'single\'');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS has_infectious_disease BOOLEAN NOT NULL DEFAULT FALSE');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS self_drive_driver_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requested_vehicle_type TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS resident_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS medical_institution_id INTEGER REFERENCES medical_institutions(id)');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS medical_institution_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS payment_type TEXT');
+    await client.query('ALTER TABLE travel_requests ALTER COLUMN departure_location DROP NOT NULL');
+    await client.query('ALTER TABLE travel_requests ALTER COLUMN contact_phone DROP NOT NULL');
+    await client.query(`UPDATE travel_requests SET request_category = purpose WHERE request_category IS NULL`);
     await client.query(`
       UPDATE travel_requests r SET requester_name = p.name
       FROM persons p WHERE r.created_by_person_id = p.id AND r.requester_name IS NULL
@@ -185,6 +207,8 @@ export async function initDb() {
         updated_at TIMESTAMP DEFAULT NOW()
       );
     `);
+    await client.query('ALTER TABLE dispatches ALTER COLUMN driver_person_id DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS assigned_driver_name TEXT');
 
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS dispatch_legs (
@@ -216,6 +240,7 @@ export async function initDb() {
       FROM travel_requests r
       WHERE NOT EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id = r.id AND l.leg_type = 'outbound')
     `);
+    await client.query(`UPDATE travel_requests r SET trip_type='round_trip' WHERE trip_type='single' AND EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id=r.id AND l.leg_type='return')`);
 
     await client.query(`
       INSERT INTO dispatch_legs (dispatch_id, leg_type, scheduled_start_time, scheduled_end_time, departure_location, destination)
