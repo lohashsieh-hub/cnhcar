@@ -43,6 +43,7 @@ export async function initDb() {
         WHEN '調度人員' THEN 'dispatcher'
         WHEN '駕駛' THEN 'driver'
         WHEN '系統管理者' THEN 'admin'
+        WHEN '系統管理員' THEN 'admin'
         ELSE 'custom_' || id::TEXT
       END
       WHERE code IS NULL
@@ -93,6 +94,16 @@ export async function initDb() {
     `);
 
     await safeCreate(`
+      CREATE TABLE IF NOT EXISTS medical_institutions (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    await safeCreate(`
       CREATE TABLE IF NOT EXISTS accounts (
         id SERIAL PRIMARY KEY,
         username TEXT NOT NULL UNIQUE,
@@ -107,10 +118,29 @@ export async function initDb() {
     `);
 
     await safeCreate(`
+      CREATE TABLE IF NOT EXISTS account_roles (
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        role_id INTEGER NOT NULL REFERENCES roles(id),
+        created_at TIMESTAMP DEFAULT NOW(),
+        PRIMARY KEY (account_id, role_id)
+      );
+    `);
+    await client.query(`
+      INSERT INTO account_roles (account_id, role_id)
+      SELECT id, role_id FROM accounts WHERE role_id IS NOT NULL
+      ON CONFLICT DO NOTHING
+    `);
+    await client.query('ALTER TABLE accounts ALTER COLUMN role_id DROP NOT NULL');
+
+    await client.query('ALTER TABLE units ALTER COLUMN code DROP NOT NULL');
+    await client.query('ALTER TABLE units ALTER COLUMN unit_type DROP NOT NULL');
+    await client.query('ALTER TABLE persons ALTER COLUMN unit_id DROP NOT NULL');
+    await safeCreate(`
       CREATE TABLE IF NOT EXISTS travel_requests (
         id SERIAL PRIMARY KEY,
         request_no TEXT NOT NULL UNIQUE,
         created_by_person_id INTEGER REFERENCES persons(id),
+        requester_name TEXT,
         actual_driver_person_id INTEGER REFERENCES persons(id),
         unit_id INTEGER REFERENCES units(id),
         booking_type TEXT NOT NULL,
@@ -129,6 +159,39 @@ export async function initDb() {
         updated_at TIMESTAMP DEFAULT NOW()
       );
     `);
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requester_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS request_category TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS trip_type TEXT NOT NULL DEFAULT \'single\'');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS has_infectious_disease BOOLEAN NOT NULL DEFAULT FALSE');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS self_drive_driver_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requested_vehicle_type TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS resident_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS medical_institution_id INTEGER REFERENCES medical_institutions(id)');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS medical_institution_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS payment_type TEXT');
+    await client.query('ALTER TABLE travel_requests ALTER COLUMN departure_location DROP NOT NULL');
+    await client.query('ALTER TABLE travel_requests ALTER COLUMN contact_phone DROP NOT NULL');
+    await client.query(`UPDATE travel_requests SET request_category = purpose WHERE request_category IS NULL`);
+    await client.query(`
+      UPDATE travel_requests r SET requester_name = p.name
+      FROM persons p WHERE r.created_by_person_id = p.id AND r.requester_name IS NULL
+    `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS travel_request_legs (
+        id SERIAL PRIMARY KEY,
+        request_id INTEGER NOT NULL REFERENCES travel_requests(id) ON DELETE CASCADE,
+        leg_type TEXT NOT NULL CHECK (leg_type IN ('outbound', 'return')),
+        start_time TIMESTAMP NOT NULL,
+        end_time TIMESTAMP NOT NULL,
+        departure_location TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        passenger_count INTEGER NOT NULL CHECK (passenger_count > 0),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE (request_id, leg_type)
+      );
+    `);
 
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS dispatches (
@@ -144,6 +207,98 @@ export async function initDb() {
         updated_at TIMESTAMP DEFAULT NOW()
       );
     `);
+    await client.query('ALTER TABLE dispatches ALTER COLUMN driver_person_id DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS assigned_driver_name TEXT');
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS dispatch_legs (
+        id SERIAL PRIMARY KEY,
+        dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
+        leg_type TEXT NOT NULL CHECK (leg_type IN ('outbound', 'return')),
+        scheduled_start_time TIMESTAMP NOT NULL,
+        scheduled_end_time TIMESTAMP NOT NULL,
+        departure_location TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE (dispatch_id, leg_type)
+      );
+    `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS dispatch_leg_requests (
+        dispatch_leg_id INTEGER NOT NULL REFERENCES dispatch_legs(id) ON DELETE CASCADE,
+        travel_request_leg_id INTEGER NOT NULL UNIQUE REFERENCES travel_request_legs(id) ON DELETE CASCADE,
+        created_at TIMESTAMP DEFAULT NOW(),
+        PRIMARY KEY (dispatch_leg_id, travel_request_leg_id)
+      );
+    `);
+
+    await client.query(`
+      INSERT INTO travel_request_legs (request_id, leg_type, start_time, end_time, departure_location, destination, passenger_count)
+      SELECT r.id, 'outbound', r.start_time, r.end_time, r.departure_location, r.destination, r.passenger_count
+      FROM travel_requests r
+      WHERE NOT EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id = r.id AND l.leg_type = 'outbound')
+    `);
+    await client.query(`UPDATE travel_requests r SET trip_type='round_trip' WHERE trip_type='single' AND EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id=r.id AND l.leg_type='return')`);
+
+    await client.query(`
+      INSERT INTO dispatch_legs (dispatch_id, leg_type, scheduled_start_time, scheduled_end_time, departure_location, destination)
+      SELECT d.id, 'outbound', d.scheduled_start_time, d.scheduled_end_time, r.departure_location, r.destination
+      FROM dispatches d JOIN travel_requests r ON r.id = d.request_id
+      WHERE NOT EXISTS (SELECT 1 FROM dispatch_legs l WHERE l.dispatch_id = d.id AND l.leg_type = 'outbound')
+    `);
+    await client.query(`
+      INSERT INTO dispatch_leg_requests (dispatch_leg_id, travel_request_leg_id)
+      SELECT dl.id, trl.id
+      FROM dispatch_legs dl
+      JOIN dispatches d ON d.id = dl.dispatch_id
+      JOIN travel_request_legs trl ON trl.request_id = d.request_id AND trl.leg_type = dl.leg_type
+      ON CONFLICT DO NOTHING
+    `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS driver_leave_requests (
+        id SERIAL PRIMARY KEY,
+        driver_person_id INTEGER NOT NULL REFERENCES persons(id),
+        start_date DATE NOT NULL,
+        end_date DATE NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+        created_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_at TIMESTAMP,
+        review_reason TEXT,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        CHECK (end_date >= start_date)
+      );
+    `);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS driver_overtime_records (
+        id SERIAL PRIMARY KEY,
+        driver_person_id INTEGER NOT NULL REFERENCES persons(id),
+        dispatch_id INTEGER REFERENCES dispatches(id),
+        work_date DATE NOT NULL,
+        start_time TIMESTAMP NOT NULL,
+        end_time TIMESTAMP NOT NULL,
+        hours NUMERIC(6,2) NOT NULL CHECK (hours > 0),
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+        created_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_by_account_id INTEGER REFERENCES accounts(id),
+        reviewed_at TIMESTAMP,
+        review_reason TEXT,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        CHECK (end_time > start_time)
+      );
+    `);
+
+    await client.query(`ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS cancellation_reason TEXT`);
+    await client.query(`ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS cancellation_requested_at TIMESTAMP`);
+    await client.query(`UPDATE travel_requests SET status = 'pending_correction' WHERE status = 'needs_correction'`);
 
     await client.query(`
       ALTER TABLE dispatches
@@ -158,6 +313,16 @@ export async function initDb() {
     await client.query(`
       ALTER TABLE dispatches
       ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP;
+    `);
+
+    await client.query(`
+      ALTER TABLE dispatches
+      ADD COLUMN IF NOT EXISTS start_mileage INTEGER;
+    `);
+
+    await client.query(`
+      ALTER TABLE dispatches
+      ADD COLUMN IF NOT EXISTS end_mileage INTEGER;
     `);
 
     await client.query(`
@@ -228,19 +393,21 @@ export async function initDb() {
       );
     `);
 
+
     const roleSeed = [
       ['申請人', 'applicant', '一般用車申請者'],
       ['單位承辦', 'unit_clerk', '單位內協調人員'],
       ['調度人員', 'dispatcher', '車輛與派車管理人員'],
       ['駕駛', 'driver', '受派駕駛'],
-      ['系統管理者', 'admin', '平台維運管理者'],
+      ['系統管理員', 'admin', '平台最高管理者'],
+      ['行政管理員', 'administrative_admin', '日常行政與派車管理人員'],
     ];
 
     for (const [name, code, description] of roleSeed) {
       await client.query(
         `INSERT INTO roles (name, code, description)
          VALUES ($1, $2, $3)
-         ON CONFLICT (name) DO UPDATE SET code = EXCLUDED.code, description = EXCLUDED.description`,
+         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, updated_at = NOW()`,
         [name, code, description],
       );
     }

@@ -60,7 +60,7 @@ The integration tests clear test tables. Do not run test suites concurrently aga
 
 ## Current Setup
 
-- Local branch: `main`
+- Default branch: `main`; create a focused feature branch for each task
 - Remote: none
-- Initial commit: not created
+- Initial baseline and feature commits exist
 - LINE/Google authentication and production Git hosting: not configured

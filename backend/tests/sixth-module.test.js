@@ -56,7 +56,7 @@ test('return fleet dashboard summary with request, maintenance and incident metr
   const vehicleARes = await request(app).post('/api/vehicles').send({
     plateNo: 'RPT-1001',
     vehicleNo: 'V-9001',
-    vehicleType: 'car',
+    vehicleType: '\u96fb\u52d5\u8eca',
     seats: 5,
     ownerUnitId: unitRes.body.id,
     status: 'available',
@@ -65,7 +65,7 @@ test('return fleet dashboard summary with request, maintenance and incident metr
   const vehicleBRes = await request(app).post('/api/vehicles').send({
     plateNo: 'RPT-1002',
     vehicleNo: 'V-9002',
-    vehicleType: 'van',
+    vehicleType: '\u5fa9\u5eb7\u5df4\u58eb',
     seats: 9,
     ownerUnitId: unitRes.body.id,
     status: 'available',

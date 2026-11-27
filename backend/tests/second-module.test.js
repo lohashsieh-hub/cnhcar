@@ -66,7 +66,7 @@ test('create self-drive request when driver is eligible', async () => {
   assert.equal(res.body.status, 'submitted');
 });
 
-test('reject self-drive request when driver is not eligible', async () => {
+test('allow self-drive request without a personnel eligibility flag', async () => {
   const unitRes = await request(app).post('/api/units').send({
     code: 'R-002',
     name: '行政二課',
@@ -99,8 +99,8 @@ test('reject self-drive request when driver is not eligible', async () => {
     notes: '未核可',
   });
 
-  assert.equal(res.status, 400);
-  assert.match(res.body.message, /self-driving|自駕/i);
+  assert.equal(res.status, 201);
+  assert.equal(res.body.bookingType, 'self_drive');
 });
 
 test('update paper status and correction status', async () => {
