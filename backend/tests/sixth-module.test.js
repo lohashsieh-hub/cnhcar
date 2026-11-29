@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTestAdminSession, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
+import { createTestAdminSession, grantTestDriverRole, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
 import { app } from '../src/server.js';
 import { initDb, closePool, query } from '../src/db.js';
 
@@ -52,6 +52,7 @@ test('return fleet dashboard summary with request, maintenance and incident metr
     selfDrivingEligible: false,
     status: 'active',
   });
+  await grantTestDriverRole(driverRes.body.id);
 
   const vehicleARes = await request(app).post('/api/vehicles').send({
     plateNo: 'RPT-1001',

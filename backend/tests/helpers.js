@@ -45,3 +45,14 @@ export async function logoutTestAdminSession(app) {
   await agent.post('/api/auth/logout');
   agents.delete(app);
 }
+
+export async function grantTestDriverRole(personId) {
+  const suffix = `${personId}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const roleResult = await query("SELECT id FROM roles WHERE code = 'driver'");
+  const passwordHash = await bcrypt.hash('test-driver-password', 4);
+  await query(
+    `INSERT INTO accounts (username, email, password_hash, role_id, person_id, status)
+     VALUES ($1, $2, $3, $4, $5, 'active')`,
+    [`test-driver-${suffix}`, `test-driver-${suffix}@example.test`, passwordHash, roleResult.rows[0].id, personId],
+  );
+}

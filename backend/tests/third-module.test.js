@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTestAdminSession, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
+import { createTestAdminSession, grantTestDriverRole, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
 import { app } from '../src/server.js';
 import { initDb, closePool, query } from '../src/db.js';
 
@@ -60,6 +60,7 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
     selfDrivingEligible: false,
     status: 'active',
   });
+  await grantTestDriverRole(driverRes.body.id);
 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'ABC-1234',
@@ -120,6 +121,7 @@ test('reject dispatch when the same vehicle or driver is already assigned in an 
     selfDrivingEligible: false,
     status: 'active',
   });
+  await grantTestDriverRole(driverRes.body.id);
 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'XYZ-5678',
@@ -205,6 +207,7 @@ test('cancel a dispatch and reassign it to a new vehicle and driver', async () =
     selfDrivingEligible: false,
     status: 'active',
   });
+  await grantTestDriverRole(originalDriverRes.body.id);
 
   const replacementDriverRes = await request(app).post('/api/persons').send({
     name: '李替代駕駛',
@@ -215,6 +218,7 @@ test('cancel a dispatch and reassign it to a new vehicle and driver', async () =
     selfDrivingEligible: false,
     status: 'active',
   });
+  await grantTestDriverRole(replacementDriverRes.body.id);
 
   const originalVehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'CANCEL-001',

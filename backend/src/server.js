@@ -588,13 +588,13 @@ app.post('/api/admin/reset-test-data', requireRoles('admin'), async (req, res) =
 
 const canManageDriverRecords = (req) => hasRole(req.authUser, 'admin', 'administrative_admin');
 const driverRecordScope = (req) => canManageDriverRecords(req) ? { clause: '', params: [] } : { clause: 'driver_person_id = $1', params: [req.authUser.personId] };
-const driverEligibilitySql = `(p.is_driver=TRUE OR EXISTS (
+const driverEligibilitySql = `EXISTS (
   SELECT 1 FROM accounts a WHERE a.person_id=p.id AND a.status='active' AND (
     EXISTS (SELECT 1 FROM account_roles ar JOIN roles r ON r.id=ar.role_id WHERE ar.account_id=a.id AND r.code='driver')
     OR (a.role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles ar WHERE ar.account_id=a.id)
       AND EXISTS (SELECT 1 FROM roles r WHERE r.id=a.role_id AND r.code='driver'))
   )
-))`;
+)`;
 
 const driverLeaveTypes = new Set(['特休', '補休', '事假', '病假', '公假', '婚假', '喪假', '其他']);
 const driverOvertimeTypes = new Set(['平日加班', '假日加班']);
@@ -862,7 +862,7 @@ app.patch('/api/medical-institutions/:id', requireRoles('admin', 'administrative
 
 app.get('/api/persons', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
-    const result = await query(`SELECT p.id, p.name, p.status, p.is_driver,
+    const result = await query(`SELECT p.id, p.name, p.status,
       ${driverEligibilitySql} AS is_eligible_driver,
       p.self_driving_eligible, p.created_at, p.updated_at FROM persons p ORDER BY p.id ASC`);
     res.json(result.rows);
@@ -873,8 +873,8 @@ app.post('/api/persons', requireRoles('admin', 'administrative_admin'), async (r
   const name = String(req.body?.name || '').trim();
   if (!name) return res.status(400).json({ message: 'name is required' });
   try {
-    const result = await query(`INSERT INTO persons (name,unit_id,phone,email,is_driver,self_driving_eligible,status)
-      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [name,req.body?.unitId || null,req.body?.phone || null,req.body?.email || null,Boolean(req.body?.isDriver),Boolean(req.body?.selfDrivingEligible),req.body?.status || 'active']);
+    const result = await query(`INSERT INTO persons (name,unit_id,phone,email,self_driving_eligible,status)
+      VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [name,req.body?.unitId || null,req.body?.phone || null,req.body?.email || null,Boolean(req.body?.selfDrivingEligible),req.body?.status || 'active']);
     res.status(201).json(result.rows[0]);
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
@@ -1466,7 +1466,7 @@ app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispa
         const driver = await client.query(`SELECT p.id,p.name,p.status,${driverEligibilitySql} AS is_eligible_driver FROM persons p WHERE p.id=$1`, [selectedDriverId]);
         if (!driver.rows[0]) throw new Error('找不到所選駕駛的人員資料，請重新選擇駕駛。');
         if (driver.rows[0].status !== 'active') throw new Error(`駕駛「${driver.rows[0].name}」目前已停用，請重新選擇有效駕駛。`);
-        if (driver.rows[0].is_eligible_driver !== true) throw new Error(`人員「${driver.rows[0].name}」尚未設定為駕駛，請重新選擇有效駕駛。`);
+        if (driver.rows[0].is_eligible_driver !== true) throw new Error(`人員「${driver.rows[0].name}」尚未關聯啟用中的駕駛角色帳號，請重新選擇有效駕駛。`);
         const leave = await client.query("SELECT 1 FROM driver_leave_requests WHERE driver_person_id=$1 AND status='approved' AND start_date <= $3::date AND end_date >= $2::date LIMIT 1", [selectedDriverId,leg.scheduledStartTime,leg.scheduledEndTime]);
         if (leave.rows.length) throw new Error(`駕駛「${driver.rows[0].name}」於執行時間已有核准假別，請重新安排。`);
       }
@@ -1542,7 +1542,7 @@ app.put('/api/executions/:id', requireRoles('admin','administrative_admin','disp
         const driver=await client.query(`SELECT p.id,p.name,p.status,${driverEligibilitySql} AS is_eligible_driver FROM persons p WHERE p.id=$1`,[Number(next.driverPersonId)]);
         if (!driver.rows[0]) throw new Error('找不到所選駕駛的人員資料，請重新選擇駕駛。');
         if (driver.rows[0].status!=='active') throw new Error(`駕駛「${driver.rows[0].name}」目前已停用，請重新選擇有效駕駛。`);
-        if (driver.rows[0].is_eligible_driver!==true) throw new Error(`人員「${driver.rows[0].name}」尚未設定為駕駛，請重新選擇有效駕駛。`);
+        if (driver.rows[0].is_eligible_driver!==true) throw new Error(`人員「${driver.rows[0].name}」尚未關聯啟用中的駕駛角色帳號，請重新選擇有效駕駛。`);
         const leave=await client.query("SELECT 1 FROM driver_leave_requests WHERE driver_person_id=$1 AND status='approved' AND start_date <= $3::date AND end_date >= $2::date LIMIT 1",[Number(next.driverPersonId),next.scheduledStartTime,next.scheduledEndTime]);
         if (leave.rows.length) throw new Error(`駕駛「${driver.rows[0].name}」於執行時間已有核准假別，請重新安排。`);
       }

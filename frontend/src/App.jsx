@@ -128,7 +128,7 @@ const emptyBookingForm = {
   notes: '',
 };
 const emptyUnitForm = { name: '' };
-const emptyPersonForm = { name: '', isDriver: false };
+const emptyPersonForm = { name: '' };
 const emptyVehicleForm = { plateNo: '', vehicleType: '', seats: '5', status: 'available' };
 const emptyDispatchForm = { vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '', notes: '' };
 const emptyExecutionSegment = () => ({ dispatchLegIds: [], vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '' });
@@ -765,7 +765,6 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: personForm.name.trim(),
-          isDriver: personForm.isDriver,
         }),
       });
       const result = await response.json().catch(() => ({}));
@@ -920,7 +919,7 @@ function App() {
     if (type === 'unit') {
       setEntityForm({ name: record.name || '' });
     } else if (type === 'person') {
-      setEntityForm({ name: record.name || '', isDriver: Boolean(record.is_driver) });
+      setEntityForm({ name: record.name || '' });
     } else if (type === 'medical-institution') {
       setEntityForm({ name: record.name || '' });
     } else if (type === 'vehicle') {
@@ -1147,7 +1146,7 @@ function App() {
   const bookingUnits = activeUnits;
   const activePersons = persons.filter((person) => person.status === 'active');
   const availableVehicles = vehicles.filter((vehicle) => vehicle.status === 'available');
-  const isDriver = (person) => Boolean(person?.is_driver || person?.is_eligible_driver);
+  const isDriver = (person) => Boolean(person?.is_eligible_driver);
   const activeDrivers = activePersons.filter(isDriver);
   const filteredUnits = units.filter((unit) => `${unit.name}`.toLowerCase().includes(search.toLowerCase()));
   const filteredPersons = persons.filter((person) => `${person.name}`.toLowerCase().includes(search.toLowerCase()));
@@ -1508,7 +1507,6 @@ function App() {
                 <div className="panel-heading"><div><p className="panel-kicker">PEOPLE</p><h2>人員資料 <span className="heading-count">{filteredPersons.length}</span></h2></div><span className="panel-icon"><UserRound size={18} /></span></div>
                 <form className="master-form" onSubmit={submitPerson}>
                   <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={personForm.name} onChange={(event) => { setPersonForm((current) => ({ ...current, name: event.target.value })); setPersonMessage({ error: '', success: '' }); }} maxLength="80" required /></label>
-                  <label className="check-option person-driver-option"><input type="checkbox" checked={personForm.isDriver} onChange={(event) => setPersonForm((current) => ({ ...current, isDriver: event.target.checked }))} /><span>駕駛</span></label>
                   {personMessage.error && <div className="form-error" role="alert">{personMessage.error}</div>}{personMessage.success && <div className="success-bar" role="status">{personMessage.success}</div>}
                   <button className="primary-action" type="submit" disabled={savingPerson}><Plus size={15} />{savingPerson ? '儲存中…' : '新增人員'}</button>
                 </form>
@@ -2168,7 +2166,7 @@ function App() {
       {masterListDetail && <MasterListDialog title={masterListTitles[masterListDetail]} search={search} onSearch={(event) => setSearch(event.target.value)} onClose={() => setMasterListDetail('')}>
         {!masterListCounts[masterListDetail] ? <EmptyState title="沒有符合的資料" message="請調整搜尋文字或返回基礎資料。" /> : <>
           {masterListDetail === 'units' && filteredUnits.map((unit) => <article className="master-detail-item" key={unit.id}><div><strong>{unit.name}</strong><span>{unit.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('unit', unit)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('unit', unit)}><Power size={14} /><span>{unit.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
-          {masterListDetail === 'persons' && filteredPersons.map((person) => <article className="master-detail-item" key={person.id}><div><strong>{person.name}</strong><span>{isDriver(person) ? '駕駛' : '一般人員'} · {person.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('person', person)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('person', person)}><Power size={14} /><span>{person.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
+          {masterListDetail === 'persons' && filteredPersons.map((person) => <article className="master-detail-item" key={person.id}><div><strong>{person.name}</strong><span>{isDriver(person) ? '駕駛角色' : '一般人員'} · {person.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('person', person)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('person', person)}><Power size={14} /><span>{person.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
           {masterListDetail === 'vehicles' && filteredVehicles.map((vehicle) => <article className="master-detail-item" key={vehicle.id}><div><strong>{vehicle.plate_no}</strong><span>{vehicleTypeOptions.includes(vehicle.vehicle_type) ? vehicle.vehicle_type : '待重新分類'} · {vehicle.seats} 人 · {statusLabels[vehicle.status] || vehicle.status}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('vehicle', vehicle)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('vehicle', vehicle)}><Power size={14} /><span>{vehicle.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
           {masterListDetail === 'institutions' && filteredInstitutions.map((institution) => <article className="master-detail-item" key={institution.id}><div><strong>{institution.name}</strong><span>{institution.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('medical-institution', institution)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleInstitutionStatus(institution)}><Power size={14} /><span>{institution.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
           {masterListDetail === 'roles' && filteredRoles.map((role) => <article className="master-detail-item" key={role.id}><div><strong>{role.name}</strong><span>{role.description || role.code}</span></div></article>)}
@@ -2188,7 +2186,6 @@ function App() {
                 {editingRecord.type === 'unit' && <label className="form-field"><span className="field-label">單位名稱 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="100" required /></label>}
                 {editingRecord.type === 'person' && <>
                   <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="80" required /></label>
-                  <label className="form-field check-option person-driver-option"><input type="checkbox" checked={Boolean(entityForm.isDriver)} onChange={(event) => setEntityForm((current) => ({ ...current, isDriver: event.target.checked }))} /><span>駕駛</span></label>
                 </>}
                 {editingRecord.type === 'medical-institution' && <label className="form-field"><span className="field-label">院所名稱 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="120" required /></label>}
                 {editingRecord.type === 'vehicle' && <>

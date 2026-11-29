@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTestAdminSession, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
+import { createTestAdminSession, grantTestDriverRole, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
 import { app } from '../src/server.js';
 import { initDb, closePool, query } from '../src/db.js';
 
@@ -46,6 +46,7 @@ test('update trip status and create notification when trip starts and ends', asy
     selfDrivingEligible: false,
     status: 'active',
   });
+  await grantTestDriverRole(driverRes.body.id);
 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'LMN-7777',

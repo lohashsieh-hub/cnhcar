@@ -132,6 +132,11 @@ test('accounts combine roles and deprecated login roles have no permissions', as
     personId: applicantPersonId,
   });
   assert.equal(created.status, 201);
+  const people = await admin.get('/api/persons');
+  assert.equal(people.status, 200);
+  assert.equal(people.body.find((person) => person.id === applicantPersonId).is_eligible_driver, true);
+  assert.equal(people.body.find((person) => person.id === otherPersonId).is_eligible_driver, false);
+  assert.equal(Object.hasOwn(people.body.find((person) => person.id === otherPersonId), 'is_driver'), false);
   assert.equal(Object.hasOwn(created.body, 'password_hash'), false);
   const login = request.agent(app);
   const signedIn = await login.post('/api/auth/login').send({ username: createdUsername, password: 'New-user-password-123' });

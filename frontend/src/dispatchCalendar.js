@@ -77,7 +77,7 @@ export function buildCalendarResources(mode, vehicles, persons, dispatches) {
       detail: vehicle.owner_unit_name || vehicle.vehicle_type || '',
       status: vehicle.status,
     }))
-    : persons.filter((person) => person.is_driver).map((person) => ({
+    : persons.filter((person) => person.is_eligible_driver).map((person) => ({
       id: String(person.id),
       name: person.name || `駕駛 #${person.id}`,
       detail: person.unit_name || '',
