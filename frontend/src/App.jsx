@@ -82,6 +82,35 @@ function formatClock(value) {
   const match = text.match(/(?:T| )(\d{2}:\d{2})/);
   return match?.[1] || text.slice(0, 5);
 }
+const dispatchScheduleTimes = Array.from({ length: 23 }, (_, index) => {
+  const minutes = 7 * 60 + index * 30;
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+});
+function TimeSelect({ value = '', onChange, mode = 'schedule', minValue = '' }) {
+  const [hour = '', minute = ''] = value.split(':');
+  const hours = mode === 'schedule' ? [...new Set(dispatchScheduleTimes.map((time) => time.slice(0, 2)))] : Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'));
+  const minutes = mode === 'schedule' ? ['00', '30'] : Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'));
+  const publish = (nextHour, nextMinute) => onChange(nextHour && nextMinute ? `${nextHour}:${nextMinute}` : '');
+  const allowedTimes = mode === 'schedule' ? dispatchScheduleTimes : null;
+  const minimumMinutes = minValue ? Number(minValue.slice(0, 2)) * 60 + Number(minValue.slice(3, 5)) : -1;
+  return <div className="time-select-pair">
+    <select className="form-select" aria-label={'\u5c0f\u6642'} value={hour} onChange={(event) => publish(event.target.value, mode === 'schedule' && event.target.value === '18' ? '00' : (minute || '00'))} required>
+      <option value="">{'\u6642'}</option>{hours.map((item) => <option key={item} value={item} disabled={mode === 'schedule' && allowedTimes.filter((time) => time.startsWith(`${item}:`)).every((time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3)) < minimumMinutes)}>{item}</option>)}
+    </select>
+    <select className="form-select" aria-label={'\u5206\u9418'} value={minute} onChange={(event) => publish(hour, event.target.value)} required>
+      <option value="">{'\u5206'}</option>{minutes.map((item) => { const candidate = `${hour}:${item}`; return <option key={item} value={item} disabled={mode === 'schedule' && (!allowedTimes.includes(candidate) || (hour && Number(hour) * 60 + Number(item) < minimumMinutes))}>{item}</option>; })}
+    </select>
+  </div>;
+}
+function DateTimeSelect({ value = '', onChange, mode = 'schedule', minValue = '', readOnly = false }) {
+  const [date = '', time = ''] = (value || '').split('T');
+  const [minDate = '', minTime = ''] = (minValue || '').split('T');
+  const publish = (nextDate, nextTime) => onChange(nextDate || nextTime ? `${nextDate}T${nextTime}` : '');
+  if (readOnly) return <input className="form-control" value={value ? value.replace('T', ' ') : ''} readOnly />;
+  return <div className="date-time-select"><input className="form-control" type="date" value={date} onChange={(event) => publish(event.target.value, time)} required />
+    <TimeSelect value={time} mode={mode} minValue={date === minDate ? minTime : ''} onChange={(nextTime) => publish(date, nextTime)} />
+  </div>;
+}
 function getTaipeiDocumentDateTime(value) {
   if (!value) return { date: '', time: '' };
   const text = String(value);
@@ -198,7 +227,7 @@ function PublicBookingForm() {
         hasInfectiousDisease: values.hasInfectiousDisease === 'yes', useDate: values.useDate,
         startTime: `${values.useDate} ${values.startTime}:00`, endTime: `${values.useDate} ${values.endTime}:00`,
         requestedVehicleType: values.requestedVehicleType, tripType: values.tripType, requestCategory: values.requestCategory,
-        caseNo: values.requestCategory === 'official_business' ? '' : values.caseNo.trim(),
+        caseNo: ['official_business', 'daycare'].includes(values.requestCategory) ? '' : values.caseNo.trim(),
         purpose: categoryLabel, residentName: medicalCategory ? values.residentName.trim() : '',
         medicalInstitutionId: medicalCategory ? Number(values.medicalInstitutionId) : null,
         paymentType: medicalCategory ? values.paymentType : null,
@@ -256,12 +285,12 @@ function PublicBookingForm() {
     {values.selfDrive === 'yes' && <label className="form-field"><span className="field-label">駕駛人 <b>*</b></span><input className="form-control" name="selfDriveDriverName" value={values.selfDriveDriverName} onChange={updateValue} maxLength="80" required /></label>}
     {!['official_business', 'daycare'].includes(values.requestCategory) && <label className="form-field"><span className="field-label">傳染病 <b>*</b></span><select className="form-select" name="hasInfectiousDisease" value={values.hasInfectiousDisease} onChange={updateValue}><option value="no">否</option><option value="yes">是</option></select></label>}
     <label className="form-field"><span className="field-label">用車日期 <b>*</b></span><input className="form-control" type="date" name="useDate" value={values.useDate} onChange={updateValue} required /></label>
-    <label className="form-field"><span className="field-label">起始時間 <b>*</b></span><input className="form-control" type="time" name="startTime" value={values.startTime} onChange={updateValue} required /></label>
-    <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><input className="form-control" type="time" name="endTime" value={values.endTime} onChange={updateValue} required /></label>
+    <label className="form-field"><span className="field-label">起始時間 <b>*</b></span><TimeSelect value={values.startTime} onChange={(startTime) => setValues((current) => ({ ...current, startTime, endTime: current.endTime && current.endTime < startTime ? '' : current.endTime }))} /></label>
+    <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeSelect value={values.endTime} onChange={(endTime) => setValues((current) => ({ ...current, endTime }))} minValue={values.startTime} /></label>
     <label className="form-field"><span className="field-label">車輛種類 <b>*</b></span><select className="form-select" name="requestedVehicleType" value={values.requestedVehicleType} onChange={updateValue} required><option value="">請選擇車種</option>{options.vehicleTypes.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
     <label className="form-field"><span className="field-label">趟次 <b>*</b></span><select className="form-select" name="tripType" value={values.tripType} onChange={updateValue}><option value="single">單趟</option><option value="round_trip">來回</option></select></label>
-    <label className="form-field"><span className="field-label">類別 <b>*</b></span><select className="form-select" name="requestCategory" value={values.requestCategory} onChange={(event) => setValues((current) => ({ ...current, requestCategory: event.target.value, destination: event.target.value === 'daycare' ? '市區' : '', hasInfectiousDisease: 'no', residentName: '', medicalInstitutionId: '', paymentType: '' }))} required><option value="">請選擇類別</option>{bookingCategories.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
-    {values.requestCategory && values.requestCategory !== 'official_business' && <label className="form-field"><span className="field-label">案號 <b>*</b></span><input className="form-control" name="caseNo" value={values.caseNo} onChange={updateValue} maxLength="80" required /></label>}
+    <label className="form-field"><span className="field-label">類別 <b>*</b></span><select className="form-select" name="requestCategory" value={values.requestCategory} onChange={(event) => setValues((current) => ({ ...current, requestCategory: event.target.value, caseNo: ['official_business', 'daycare'].includes(event.target.value) ? '' : current.caseNo, destination: event.target.value === 'daycare' ? '市區' : '', hasInfectiousDisease: 'no', residentName: '', medicalInstitutionId: '', paymentType: '' }))} required><option value="">請選擇類別</option>{bookingCategories.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
+    {values.requestCategory && !['official_business', 'daycare'].includes(values.requestCategory) && <label className="form-field"><span className="field-label">案號 <b>*</b></span><input className="form-control" name="caseNo" value={values.caseNo} onChange={updateValue} maxLength="80" required /></label>}
     {medicalCategory && <>
       <label className="form-field"><span className="field-label">住民姓名 <b>*</b></span><input className="form-control" name="residentName" value={values.residentName} onChange={updateValue} maxLength="80" required /></label>
       <label className="form-field"><span className="field-label">醫療院所 <b>*</b></span><select className="form-select" name="medicalInstitutionId" value={values.medicalInstitutionId} onChange={updateValue} required><option value="">請選擇院所</option>{options.medicalInstitutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -332,11 +361,11 @@ function ExecutionPaperEntry({ leg, onSaved }) {
     } catch (error) { setMessage(error.message); } finally { setSaving(false); }
   }
   return <details className="paper-record-entry"><summary>登載紙本行駛、交通費及加班資料</summary><form className="form-grid" onSubmit={save}>
-    <label className="form-field"><span className="field-label">實際執行時間</span><input className="form-control" value={values.actualTime} onChange={(event) => setValues((current) => ({ ...current, actualTime: event.target.value }))} maxLength="120" /></label>
+    <label className="form-field"><span className="field-label">實際執行時間</span><input className="form-control" value={values.actualTime} placeholder={'\u4f8b\u5982\uff1a08:15\u201309:40'} onChange={(event) => setValues((current) => ({ ...current, actualTime: event.target.value }))} maxLength="120" /></label>
     <label className="form-field"><span className="field-label">加油（公升）</span><input className="form-control" type="number" min="0" step="0.01" value={values.fuelLiters} onChange={(event) => setValues((current) => ({ ...current, fuelLiters: event.target.value }))} /></label>
     <label className="form-field"><span className="field-label">交通費（元）</span><input className="form-control" type="number" min="0" step="1" value={values.transportFee} onChange={(event) => setValues((current) => ({ ...current, transportFee: event.target.value }))} /></label>
     <label className="form-field"><span className="field-label">駕駛加班時數</span><input className="form-control" type="number" min="0" step="0.25" value={values.overtimeHours} onChange={(event) => setValues((current) => ({ ...current, overtimeHours: event.target.value }))} /></label>
-    <label className="form-field"><span className="field-label">加班時間</span><input className="form-control" value={values.overtimeTime} onChange={(event) => setValues((current) => ({ ...current, overtimeTime: event.target.value }))} maxLength="120" /></label>
+    <label className="form-field"><span className="field-label">加班時間</span><input className="form-control" value={values.overtimeTime} placeholder={'\u4f8b\u5982\uff1a18:30\u201319:15'} onChange={(event) => setValues((current) => ({ ...current, overtimeTime: event.target.value }))} maxLength="120" /></label>
     <label className="form-field form-field-wide"><span className="field-label">共乘人</span><input className="form-control" value={values.coPassengers} onChange={(event) => setValues((current) => ({ ...current, coPassengers: event.target.value }))} maxLength="500" /></label>
     <div className="form-field form-field-wide inline-form-actions">{message && <span>{message}</span>}<button className="primary-action" type="submit" disabled={saving}>{saving ? '儲存中…' : '儲存紙本紀錄'}</button></div>
   </form></details>;
@@ -1283,6 +1312,14 @@ function App() {
       </main>
     );
   }
+  const renderPendingDispatchSummary = (request) => (
+    <article className="pending-request-summary" key={request.id}>
+      <div className="pending-request-primary"><strong>{request.requestNo}</strong><span>{request.unit_name || request.unitName || '\u672a\u63d0\u4f9b\u55ae\u4f4d'} / {request.created_by_name || '\u672a\u63d0\u4f9b\u7533\u8acb\u4eba'}</span></div>
+      <div className="pending-request-time"><strong>{request.destination || '\u672a\u63d0\u4f9b\u76ee\u7684\u5730'}</strong><span>{formatDate(request.startTime)} {formatClock(request.startTime)} - {formatDate(request.endTime)} {formatClock(request.endTime)}</span></div>
+      <div className="pending-request-details"><span>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose || '\u672a\u63d0\u4f9b\u985e\u5225'}</span><span>{request.requestedVehicleType || request.requested_vehicle_type || '\u672a\u6307\u5b9a\u8eca\u7a2e'} / {request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '\u4f86\u56de' : '\u55ae\u8d9f'} / {request.passengerCount || request.passenger_count || 1} {'\u4eba'}</span></div>
+      <StatusBadge status="pending_assignment" />
+    </article>
+  );
   const renderPendingDispatchRequest = (request) => {
                       const isExpanded = assigningRequestId === request.id;
                       const isSelfDrive = request.bookingType === 'self_drive';
@@ -1338,11 +1375,11 @@ function App() {
                                 )}
                                 <label className="form-field">
                                   <span className="field-label">預定出車 <b>*</b></span>
-                                  <input className="form-control" type="datetime-local" value={dispatchForm.scheduledStartTime} onChange={(event) => setDispatchForm((current) => ({ ...current, scheduledStartTime: event.target.value }))} required />
+                                  <DateTimeSelect value={dispatchForm.scheduledStartTime} onChange={(scheduledStartTime) => setDispatchForm((current) => ({ ...current, scheduledStartTime, scheduledEndTime: current.scheduledEndTime && current.scheduledEndTime < scheduledStartTime ? '' : current.scheduledEndTime }))} />
                                 </label>
                                 <label className="form-field">
                                   <span className="field-label">預計還車 <b>*</b></span>
-                                  <input className="form-control" type="datetime-local" value={dispatchForm.scheduledEndTime} min={dispatchForm.scheduledStartTime || undefined} onChange={(event) => setDispatchForm((current) => ({ ...current, scheduledEndTime: event.target.value }))} required />
+                                  <DateTimeSelect value={dispatchForm.scheduledEndTime} minValue={dispatchForm.scheduledStartTime} onChange={(scheduledEndTime) => setDispatchForm((current) => ({ ...current, scheduledEndTime }))} />
                                 </label>
                                 <label className="form-field dispatch-notes-field">
                                   <span className="field-label">調度備註</span>
@@ -1709,8 +1746,8 @@ function App() {
                 {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverLeaveForm.driverPersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
                 <label className="form-field"><span className="field-label">假別 <b>*</b></span><select className="form-select" value={driverLeaveForm.leaveType} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveType: event.target.value }))} required>{['特休','補休','事假','病假','公假','婚假','喪假','其他'].map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
                 <label className="form-field"><span className="field-label">請假日期 <b>*</b></span><input className="form-control" type="date" value={driverLeaveForm.leaveDate} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveDate: event.target.value }))} required /></label>
-                <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><input className="form-control" type="time" value={driverLeaveForm.startTime} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, startTime: event.target.value }))} required /></label>
-                <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><input className="form-control" type="time" value={driverLeaveForm.endTime} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, endTime: event.target.value }))} required /></label>
+                <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><TimeSelect mode="minute" value={driverLeaveForm.startTime} onChange={(startTime) => setDriverLeaveForm((current) => ({ ...current, startTime }))} /></label>
+                <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeSelect mode="minute" value={driverLeaveForm.endTime} onChange={(endTime) => setDriverLeaveForm((current) => ({ ...current, endTime }))} /></label>
                 <label className="form-field"><span className="field-label">請假時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverLeaveForm.leaveHours} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveHours: event.target.value }))} required /></label>
                 <label className="form-field"><span className="field-label">代理人</span><select className="form-select" value={driverLeaveForm.substitutePersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, substitutePersonId: event.target.value }))}><option value="">未指定</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>
               </div><button className="primary-action" type="submit">送出請假申請</button></form>
@@ -1724,8 +1761,8 @@ function App() {
                 {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverOvertimeForm.driverPersonId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
                 <label className="form-field"><span className="field-label">加班類別 <b>*</b></span><select className="form-select" value={driverOvertimeForm.overtimeType} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, overtimeType: event.target.value }))} required><option value="平日加班">平日加班</option><option value="假日加班">假日加班</option></select></label>
                 <label className="form-field"><span className="field-label">加班日期 <b>*</b></span><input className="form-control" type="date" value={driverOvertimeForm.workDate} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, workDate: event.target.value }))} required /></label>
-                <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><input className="form-control" type="time" value={driverOvertimeForm.startTime} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, startTime: event.target.value }))} required /></label>
-                <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><input className="form-control" type="time" value={driverOvertimeForm.endTime} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, endTime: event.target.value }))} required /></label>
+                <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><TimeSelect mode="minute" value={driverOvertimeForm.startTime} onChange={(startTime) => setDriverOvertimeForm((current) => ({ ...current, startTime }))} /></label>
+                <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeSelect mode="minute" value={driverOvertimeForm.endTime} onChange={(endTime) => setDriverOvertimeForm((current) => ({ ...current, endTime }))} /></label>
                 <label className="form-field"><span className="field-label">加班時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverOvertimeForm.hours} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, hours: event.target.value }))} required /></label>
                 <label className="form-field form-field-wide"><span className="field-label">加班事由 <b>*</b></span><input className="form-control" value={driverOvertimeForm.reason} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, reason: event.target.value }))} maxLength="500" required /></label>
               </div><button className="primary-action" type="submit">送出加班紀錄</button></form>
@@ -1850,10 +1887,10 @@ function App() {
                 <div className="panel-heading"><div><p className="panel-kicker">DISPATCH ORDERS</p><h2>派車單 <span className="heading-count">{filteredRequests.length}</span></h2></div></div>
                 {loading ? <div className="loading-lines"><span /><span /><span /></div> : filteredRequests.length ? (
                   <div className="table-responsive"><table className="data-table full-table">
-                    <thead><tr><th>派車單號 / 單位</th><th>申請人</th><th>用車時間</th><th>類別 / 目的地</th><th>車種與趟次</th><th>狀態</th><th>操作</th></tr></thead>
+                    <thead><tr><th>{'\u6d3e\u8eca\u55ae\u865f'}</th><th>{'\u7533\u8acb\u4eba\uff0f\u55ae\u4f4d'}</th><th>用車時間</th><th>類別 / 目的地</th><th>車種與趟次</th><th>狀態</th><th>操作</th></tr></thead>
                     <tbody>{filteredRequests.map((request) => <tr key={request.id}>
-                      <td><strong className="primary-cell">{request.requestNo}</strong><span className="secondary-cell">{request.correctionReason || request.correction_reason || request.cancellation_reason || request.unit_name || request.unitName || '未提供單位'}</span></td>
-                      <td>{request.created_by_name || '—'}{request.bookingType === 'self_drive' && <span className="secondary-cell">駕駛：{request.selfDriveDriverName || request.self_drive_driver_name}</span>}</td>
+                      <td><strong className="primary-cell">{request.requestNo}</strong></td>
+                      <td>{request.created_by_name || '?'}<span className="secondary-cell">{request.unit_name || request.unitName || '\u672a\u63d0\u4f9b\u55ae\u4f4d'}</span>{(request.correctionReason || request.correction_reason || request.cancellation_reason) && <span className="secondary-cell">{request.correctionReason || request.correction_reason || request.cancellation_reason}</span>}</td>
                       <td>{formatDate(request.startTime)}<span className="secondary-cell">至 {formatDate(request.endTime)}</span></td>
                       <td>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose || '—'}<span className="secondary-cell">{request.destination || '—'}{request.residentName || request.resident_name ? ` · ${request.residentName || request.resident_name}` : ''}{request.paymentType || request.payment_type ? ` · ${({ public: '公費', private: '自費' })[request.paymentType || request.payment_type]}` : ''}{request.hasInfectiousDisease || request.has_infectious_disease ? ' · 傳染病' : ''}</span></td>
                       <td>{request.requestedVehicleType || request.requested_vehicle_type || '—'}<span className="secondary-cell">{request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'} · {request.bookingType === 'self_drive' ? '自駕' : '派駕'} · {request.passengerCount || request.passenger_count || 1}人</span></td>
@@ -1883,11 +1920,8 @@ function App() {
                 </div>
                 {loading ? <div className="loading-lines"><span /><span /><span /></div> : filteredPendingDispatchRequests.length ? (
                   <>
-                    <div className="dispatch-request-columns" aria-hidden="true"><span>派車單／單位與申請人</span><span>用車時間與目的地</span><span>狀態</span><span>操作</span></div>
-                    <div className="dispatch-request-list">
-                      {filteredPendingDispatchRequests.slice(0, 2).map(renderPendingDispatchRequest)}
-                    </div>
-                    {filteredPendingDispatchRequests.length > 2 && <button className="master-more-button pending-queue-more" type="button" onClick={() => setPendingQueueOpen(true)}>{'\u66f4\u591a'}{'\uFF08'}{filteredPendingDispatchRequests.length - 2}{'\uFF09'}</button>}
+                    <div className="pending-request-list">{filteredPendingDispatchRequests.slice(0, 3).map(renderPendingDispatchSummary)}</div>
+                    <button className="primary-action pending-full-list-button" type="button" onClick={() => setPendingQueueOpen(true)}>{'\u5b8c\u6574\u6e05\u55ae'}</button>
                   </>
                 ) : <EmptyState title={search ? '\u627e\u4e0d\u5230\u5f85\u5b89\u6392\u6848\u4ef6' : '\u76ee\u524d\u6c92\u6709\u5f85\u5b89\u6392\u6848\u4ef6'} message={search ? '\u8acb\u63db\u4e00\u7d44\u641c\u5c0b\u6587\u5b57\u3002' : '\u65b0\u7684\u9810\u7d04\u9001\u51fa\u5f8c\u6703\u51fa\u73fe\u5728\u9019\u88e1\u3002'} />}
               </section>
@@ -2013,11 +2047,11 @@ function App() {
                                     </label>
                                     <label className="form-field">
                                       <span className="field-label">重排出車 <b>*</b></span>
-                                      <input className="form-control" type="datetime-local" value={reassignmentForm.scheduledStartTime} onChange={(event) => setReassignmentForm((current) => ({ ...current, scheduledStartTime: event.target.value }))} required />
+                                      <DateTimeSelect value={reassignmentForm.scheduledStartTime} onChange={(scheduledStartTime) => setReassignmentForm((current) => ({ ...current, scheduledStartTime, scheduledEndTime: current.scheduledEndTime && current.scheduledEndTime < scheduledStartTime ? '' : current.scheduledEndTime }))} />
                                     </label>
                                     <label className="form-field">
                                       <span className="field-label">重排還車 <b>*</b></span>
-                                      <input className="form-control" type="datetime-local" value={reassignmentForm.scheduledEndTime} min={reassignmentForm.scheduledStartTime || undefined} onChange={(event) => setReassignmentForm((current) => ({ ...current, scheduledEndTime: event.target.value }))} required />
+                                      <DateTimeSelect value={reassignmentForm.scheduledEndTime} minValue={reassignmentForm.scheduledStartTime} onChange={(scheduledEndTime) => setReassignmentForm((current) => ({ ...current, scheduledEndTime }))} />
                                     </label>
                                     <label className="form-field dispatch-notes-field">
                                       <span className="field-label">調度備註</span>
@@ -2060,7 +2094,7 @@ function App() {
                       const options=executionCandidates.filter((item)=>item.legType===executionForm.legType&&leg.dispatchLegIds.includes(String(item.id)));
                       const update=(changes)=>setExecutionForm((current)=>({...current,leg:{...current.leg,...changes}}));
                       return <fieldset className="form-field form-field-wide"><legend>已關聯派車單</legend><div className="master-options">{options.map((option)=><label className="check-option" key={option.id}><input type="checkbox" disabled checked={leg.dispatchLegIds.includes(String(option.id))}/><span>{option.requestNo||`派車單 #${option.dispatchId}`} · {option.departureLocation||'中心'} → {option.destination}</span></label>)}</div>
-                        <div className="form-grid"><label className="form-field"><span className="field-label">車輛</span><select className="form-select" value={leg.vehicleId} onChange={(event)=>update({vehicleId:event.target.value})} required><option value="">選擇車輛</option>{availableVehicles.map((vehicle)=><option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no}（{vehicle.seats} 人）</option>)}</select></label><label className="form-field"><span className="field-label">駕駛</span><select className="form-select" value={leg.driverPersonId} onChange={(event)=>update({driverPersonId:event.target.value})}><option value="">使用派車安排的駕駛</option>{activeDrivers.map((driver)=><option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label><label className="form-field"><span className="field-label">執行開始時間</span><input className="form-control" type="datetime-local" value={leg.scheduledStartTime} readOnly required/></label><label className="form-field"><span className="field-label">執行結束時間</span><input className="form-control" type="datetime-local" min={leg.scheduledStartTime||undefined} value={leg.scheduledEndTime} onChange={(event)=>update({scheduledEndTime:event.target.value})} required/></label></div>
+                        <div className="form-grid"><label className="form-field"><span className="field-label">車輛</span><select className="form-select" value={leg.vehicleId} onChange={(event)=>update({vehicleId:event.target.value})} required><option value="">選擇車輛</option>{availableVehicles.map((vehicle)=><option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no}（{vehicle.seats} 人）</option>)}</select></label><label className="form-field"><span className="field-label">駕駛</span><select className="form-select" value={leg.driverPersonId} onChange={(event)=>update({driverPersonId:event.target.value})}><option value="">使用派車安排的駕駛</option>{activeDrivers.map((driver)=><option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label><label className="form-field"><span className="field-label">執行開始時間</span><DateTimeSelect value={leg.scheduledStartTime} mode="minute" readOnly /></label><label className="form-field"><span className="field-label">執行結束時間</span><DateTimeSelect value={leg.scheduledEndTime} mode="minute" minValue={leg.scheduledStartTime} onChange={(scheduledEndTime)=>update({scheduledEndTime})} /></label></div>
                       </fieldset>;
                     })()}
                     <label className="form-field form-field-wide"><span className="field-label">備註</span><input className="form-control" value={executionForm.notes} onChange={(event)=>setExecutionForm((current)=>({...current,notes:event.target.value}))} maxLength="500"/></label>

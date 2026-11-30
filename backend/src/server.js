@@ -500,7 +500,7 @@ app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
     if (!vehicleTypeOptions.includes(requestedVehicleType)) return res.status(400).json({ message: 'vehicle type is invalid' });
     if (!['single', 'round_trip'].includes(tripType)) return res.status(400).json({ message: 'trip type is invalid' });
     if (!bookingCategoryLabels.has(requestCategory)) return res.status(400).json({ message: 'request category is invalid' });
-    if (requestCategory !== 'official_business' && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，案號為必填欄位' });
+    if (!['official_business', 'daycare'].includes(requestCategory) && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，案號為必填欄位' });
     if (!Number.isInteger(Number(passengerCount)) || Number(passengerCount) < 1 || Number(passengerCount) > 100) return res.status(400).json({ message: 'passenger count is invalid' });
     const normalizedStart = String(startTime).replace('T', ' ');
     const normalizedEnd = String(endTime).replace('T', ' ');
@@ -631,8 +631,8 @@ app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
     medicalInstitutionId=Number(body.medicalInstitutionId); medicalInstitutionName=institution.rows[0].name; destination=medicalInstitutionName;
   } else if (requestCategory==='daycare') destination='日照';
   else if (!destination) return res.status(400).json({message:'請填寫目的地。'});
-  const caseNo=requestCategory==='official_business'?'':String(body.caseNo||'').trim().slice(0,80);
-  if (requestCategory!=='official_business'&&!caseNo) return res.status(400).json({message:'請填寫個案編號。'});
+  const caseNo=['official_business','daycare'].includes(requestCategory)?'':String(body.caseNo||'').trim().slice(0,80);
+  if (!['official_business','daycare'].includes(requestCategory)&&!caseNo) return res.status(400).json({message:'請填寫個案編號。'});
   const legs=validateRequestLegs([{legType:'outbound',startTime,endTime,departureLocation:'',destination,passengerCount}],null);
   const client=await pool.connect();
   try {
@@ -1325,7 +1325,7 @@ app.get('/api/requests/:id', requireRoles('admin', 'administrative_admin', 'disp
 app.post('/api/requests', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
   const { requesterName, createdByPersonId, actualDriverPersonId, unitId, bookingType='dispatch', purpose, contactPhone, notes, caseNo, requestCategory, legs: requestLegs, startTime, endTime, departureLocation, destination, passengerCount } = req.body || {};
   if ((!String(requesterName || '').trim() && !createdByPersonId) || !unitId || !purpose?.trim() || !contactPhone?.trim()) return res.status(400).json({ message: 'requester name, unitId, purpose and contactPhone are required' });
-  if (requestCategory !== 'official_business' && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，案號為必填欄位' });
+  if (!['official_business', 'daycare'].includes(requestCategory) && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，案號為必填欄位' });
   try {
     const unit = await query("SELECT id FROM units WHERE id=$1 AND status='active'", [Number(unitId)]);
     if (!unit.rows[0]) return res.status(400).json({ message: 'an active unit is required' });
