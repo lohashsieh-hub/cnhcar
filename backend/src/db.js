@@ -2,8 +2,16 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
+const connectionString = process.env.NODE_ENV === 'test'
+  ? (process.env.TEST_DATABASE_URL || 'postgresql://postgres:postgres@localhost:5433/cnhcar_test')
+  : (process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/cnhcar');
+
+if (process.env.NODE_ENV === 'test' && new URL(connectionString).pathname !== '/cnhcar_test') {
+  throw new Error('Backend tests must use the isolated cnhcar_test database.');
+}
+
 export const pool = new Pool({
-  connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/cnhcar',
+  connectionString,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
@@ -209,6 +217,9 @@ export async function initDb() {
       );
     `);
     await client.query('ALTER TABLE dispatches ALTER COLUMN driver_person_id DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ALTER COLUMN vehicle_id DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ALTER COLUMN scheduled_start_time DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ALTER COLUMN scheduled_end_time DROP NOT NULL');
     await client.query('ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS assigned_driver_name TEXT');
 
     await safeCreate(`
@@ -242,6 +253,14 @@ export async function initDb() {
       WHERE NOT EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id = r.id AND l.leg_type = 'outbound')
     `);
     await client.query(`UPDATE travel_requests r SET trip_type='round_trip' WHERE trip_type='single' AND EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id=r.id AND l.leg_type='return')`);
+
+    await client.query(`
+      INSERT INTO dispatches (request_id,dispatch_status,notes)
+      SELECT r.id,'pending_assignment',''
+      FROM travel_requests r
+      WHERE r.status IN ('submitted','pending')
+        AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.request_id=r.id)
+    `);
 
     await client.query(`
       INSERT INTO dispatch_legs (dispatch_id, leg_type, scheduled_start_time, scheduled_end_time, departure_location, destination)
@@ -280,6 +299,12 @@ export async function initDb() {
     await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS start_time TIME');
     await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS end_time TIME');
     await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS substitute_person_id INTEGER REFERENCES persons(id)');
+    // Older installations may already have this table from before review
+    // metadata was part of its schema. Keep the review endpoint usable there.
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS reviewed_by_account_id INTEGER REFERENCES accounts(id)');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS review_reason TEXT');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()');
 
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS driver_overtime_records (
@@ -322,6 +347,7 @@ export async function initDb() {
       ALTER TABLE dispatches
       ADD COLUMN IF NOT EXISTS trip_status TEXT NOT NULL DEFAULT 'assigned';
     `);
+    await client.query("UPDATE dispatches SET trip_status='pending_assignment' WHERE dispatch_status='pending_assignment'");
 
     await client.query(`
       ALTER TABLE dispatches

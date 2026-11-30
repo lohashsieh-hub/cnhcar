@@ -16,6 +16,9 @@ test.after(async () => {
   await logoutTestAdminSession(app);
   await query('DELETE FROM travel_requests');
   await query("DELETE FROM medical_institutions WHERE name IN ('Public booking test hospital','Public booking renamed hospital')");
+  await query('DELETE FROM driver_leave_requests');
+  await query('DELETE FROM driver_overtime_records');
+  await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
