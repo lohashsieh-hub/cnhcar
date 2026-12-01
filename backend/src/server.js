@@ -500,7 +500,7 @@ app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
     if (!vehicleTypeOptions.includes(requestedVehicleType)) return res.status(400).json({ message: 'vehicle type is invalid' });
     if (!['single', 'round_trip'].includes(tripType)) return res.status(400).json({ message: 'trip type is invalid' });
     if (!bookingCategoryLabels.has(requestCategory)) return res.status(400).json({ message: 'request category is invalid' });
-    if (!['official_business', 'daycare'].includes(requestCategory) && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，案號為必填欄位' });
+    if (!['official_business', 'daycare'].includes(requestCategory) && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，住民案號為必填欄位' });
     if (!Number.isInteger(Number(passengerCount)) || Number(passengerCount) < 1 || Number(passengerCount) > 100) return res.status(400).json({ message: 'passenger count is invalid' });
     const normalizedStart = String(startTime).replace('T', ' ');
     const normalizedEnd = String(endTime).replace('T', ' ');
@@ -632,7 +632,7 @@ app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
   } else if (requestCategory==='daycare') destination='日照';
   else if (!destination) return res.status(400).json({message:'請填寫目的地。'});
   const caseNo=['official_business','daycare'].includes(requestCategory)?'':String(body.caseNo||'').trim().slice(0,80);
-  if (!['official_business','daycare'].includes(requestCategory)&&!caseNo) return res.status(400).json({message:'請填寫個案編號。'});
+  if (!['official_business','daycare'].includes(requestCategory)&&!caseNo) return res.status(400).json({message:'請填寫住民案號。'});
   const legs=validateRequestLegs([{legType:'outbound',startTime,endTime,departureLocation:'',destination,passengerCount}],null);
   const client=await pool.connect();
   try {
@@ -1325,7 +1325,7 @@ app.get('/api/requests/:id', requireRoles('admin', 'administrative_admin', 'disp
 app.post('/api/requests', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
   const { requesterName, createdByPersonId, actualDriverPersonId, unitId, bookingType='dispatch', purpose, contactPhone, notes, caseNo, requestCategory, legs: requestLegs, startTime, endTime, departureLocation, destination, passengerCount } = req.body || {};
   if ((!String(requesterName || '').trim() && !createdByPersonId) || !unitId || !purpose?.trim() || !contactPhone?.trim()) return res.status(400).json({ message: 'requester name, unitId, purpose and contactPhone are required' });
-  if (!['official_business', 'daycare'].includes(requestCategory) && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，案號為必填欄位' });
+  if (!['official_business', 'daycare'].includes(requestCategory) && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，住民案號為必填欄位' });
   try {
     const unit = await query("SELECT id FROM units WHERE id=$1 AND status='active'", [Number(unitId)]);
     if (!unit.rows[0]) return res.status(400).json({ message: 'an active unit is required' });
@@ -1570,6 +1570,79 @@ app.put('/api/execution-legs/:id/paper-record', requireRoles('admin','administra
     const record = await getExecutionRecord((await query('SELECT execution_id FROM execution_legs WHERE id=$1',[req.params.id])).rows[0].execution_id);
     res.json(record);
   } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
+  const { action = 'draft', legs = [] } = req.body || {};
+  if (!['draft','complete'].includes(action) || !Array.isArray(legs)) return res.status(400).json({ message: 'Invalid paper record action or leg list.' });
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const executionResult=await client.query('SELECT * FROM executions WHERE id=$1 FOR UPDATE',[req.params.id]);
+    const execution=executionResult.rows[0];
+    if (!execution) { await client.query('ROLLBACK'); return res.status(404).json({message:'Execution not found.'}); }
+    if (execution.status==='cancelled') { await client.query('ROLLBACK'); return res.status(409).json({message:'Cancelled executions cannot be updated.'}); }
+    if (action==='complete' && !['assigned','in_progress'].includes(execution.status)) { await client.query('ROLLBACK'); return res.status(409).json({message:'Only an open execution can be completed.'}); }
+    const existing=(await client.query('SELECT * FROM execution_legs WHERE execution_id=$1 ORDER BY scheduled_start_time,id FOR UPDATE',[execution.id])).rows;
+    const submittedIds=legs.map((leg)=>Number(leg.id));
+    if (!existing.length || submittedIds.length!==existing.length || new Set(submittedIds).size!==existing.length || existing.some((leg)=>!submittedIds.includes(Number(leg.id)))) {
+      await client.query('ROLLBACK'); return res.status(400).json({message:'Submit each execution leg exactly once.'});
+    }
+    const valuesById=new Map(legs.map((leg)=>[Number(leg.id),leg]));
+    const normalized=new Map();
+    for (const leg of existing) {
+      const values=valuesById.get(Number(leg.id));
+      const numbers=['startMileage','endMileage','fuelLiters','transportFee','overtimeHours'].map((key)=>{
+        const value=values[key]; return value==='' || value==null ? null : Number(value);
+      });
+      if (numbers.some((value)=>value!==null && (!Number.isFinite(value)||value<0))) { await client.query('ROLLBACK'); return res.status(400).json({message:'Mileage, fuel, fee, and overtime values must be non-negative numbers.'}); }
+      const [startMileage,endMileage,fuelLiters,transportFee,overtimeHours]=numbers;
+      if ((startMileage!==null && !Number.isSafeInteger(startMileage)) || (endMileage!==null && !Number.isSafeInteger(endMileage))) { await client.query('ROLLBACK'); return res.status(400).json({message:'Mileage must be a whole number.'}); }
+      const actualTime=String(values.actualTime||'').trim(); const overtimeTime=String(values.overtimeTime||'').trim(); const coPassengers=String(values.coPassengers||'').trim();
+      if (actualTime.length>120 || overtimeTime.length>120 || coPassengers.length>500) { await client.query('ROLLBACK'); return res.status(400).json({message:'A paper record field exceeds its maximum length.'}); }
+      if (action==='complete' && (startMileage===null || endMileage===null || endMileage<startMileage)) { await client.query('ROLLBACK'); return res.status(400).json({message:'Every leg needs valid departure and return mileage before completion.'}); }
+      normalized.set(Number(leg.id),{startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers});
+    }
+    const linkedDispatchIds=(await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[execution.id])).rows.map((row)=>Number(row.dispatch_id));
+    if (action==='complete') {
+      const latestByVehicle=new Map();
+      for (const leg of existing) {
+        const entry=normalized.get(Number(leg.id));
+        if (!latestByVehicle.has(Number(leg.vehicle_id))) {
+          const latest=await client.query(`SELECT GREATEST(
+            COALESCE((SELECT MAX(GREATEST(COALESCE(el.start_mileage,0),COALESCE(el.end_mileage,0))) FROM execution_legs el JOIN executions e ON e.id=el.execution_id WHERE el.vehicle_id=$1 AND el.execution_id<>$2 AND e.status IN ('in_progress','completed')),0),
+            COALESCE((SELECT MAX(GREATEST(COALESCE(d.start_mileage,0),COALESCE(d.end_mileage,0))) FROM dispatches d WHERE d.vehicle_id=$1 AND d.id<>ALL($3::int[])),0),
+            COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id=$1),0))::int AS mileage`,[leg.vehicle_id,execution.id,linkedDispatchIds]);
+          latestByVehicle.set(Number(leg.vehicle_id),Number(latest.rows[0].mileage));
+        }
+        const prior=latestByVehicle.get(Number(leg.vehicle_id));
+        if (entry.startMileage<prior) { await client.query('ROLLBACK'); return res.status(409).json({message:`Departure mileage cannot be below the vehicle's latest recorded mileage (${prior}).`}); }
+        latestByVehicle.set(Number(leg.vehicle_id),entry.endMileage);
+      }
+    }
+    for (const leg of existing) {
+      const value=normalized.get(Number(leg.id));
+      await client.query(`UPDATE execution_legs SET start_mileage=$1,end_mileage=$2,fuel_liters=$3,transport_fee=$4,overtime_hours=$5,overtime_time=$6,co_passengers=$7,actual_time=$8,updated_at=NOW() WHERE id=$9`,[value.startMileage,value.endMileage,value.fuelLiters,value.transportFee,value.overtimeHours,value.overtimeTime||null,value.coPassengers||null,value.actualTime||null,leg.id]);
+    }
+    if (action==='complete') {
+      const single=existing.length===1 ? normalized.get(Number(existing[0].id)) : null;
+      await client.query(`UPDATE executions SET status='completed',started_at=COALESCE(started_at,NOW()),completed_at=NOW(),start_mileage=$1,end_mileage=$2,updated_at=NOW() WHERE id=$3`,[single?.startMileage ?? null,single?.endMileage ?? null,execution.id]);
+      const touched=(await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[execution.id])).rows;
+      for (const row of touched) {
+        const state=(await client.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE e.status='completed')::int AS completed,BOOL_OR(e.status='in_progress') AS in_progress,COUNT(*) FILTER (WHERE e.status='cancelled')::int AS cancelled FROM dispatch_legs dl LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE dl.dispatch_id=$1`,[row.dispatch_id])).rows[0];
+        const dispatchStatus=state.total>0&&state.completed===state.total?'completed':state.in_progress?'in_progress':state.cancelled===state.total?'cancelled':'assigned';
+        await client.query('UPDATE dispatches SET dispatch_status=$1,trip_status=$1,completed_at=CASE WHEN $1=\'completed\' THEN NOW() ELSE completed_at END,updated_at=NOW() WHERE id=$2',[dispatchStatus,row.dispatch_id]);
+      }
+      const requestRows=(await client.query('SELECT DISTINCT trl.request_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_leg_requests x ON x.dispatch_leg_id=eld.dispatch_leg_id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE el.execution_id=$1',[execution.id])).rows;
+      for (const row of requestRows) {
+        const state=(await client.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE e.status='completed')::int AS completed FROM travel_request_legs trl LEFT JOIN dispatch_leg_requests x ON x.travel_request_leg_id=trl.id LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=x.dispatch_leg_id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE trl.request_id=$1`,[row.request_id])).rows[0];
+        if (state.total) await client.query("UPDATE travel_requests SET status=$1,updated_at=NOW() WHERE id=$2 AND status NOT IN ('cancelled','rejected')",[state.completed===state.total?'completed':'approved',row.request_id]);
+      }
+    }
+    await client.query('COMMIT');
+    res.json(await getExecutionRecord(execution.id));
+  } catch(error) { await client.query('ROLLBACK'); res.status(500).json({message:error.message}); }
+  finally { client.release(); }
 });
 
 app.get('/api/executions', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
@@ -1847,7 +1920,7 @@ app.post('/api/executions/:id/execute', requireRoles('admin','administrative_adm
       const prior=priorValue==null ? null : Number(priorValue);
       if (tripStatus==='completed' && (prior==null||!Number.isSafeInteger(prior)||reading<prior)) { await client.query('ROLLBACK'); return res.status(400).json({ message: `${direction}需先登錄起始里程，結束里程不可小於起始里程。` }); }
       const latest=await client.query(`SELECT GREATEST(
-        COALESCE((SELECT MAX(GREATEST(COALESCE(start_mileage,0),COALESCE(end_mileage,0))) FROM execution_legs WHERE vehicle_id=$1 AND execution_id<>$2),0),
+        COALESCE((SELECT MAX(GREATEST(COALESCE(start_mileage,0),COALESCE(end_mileage,0))) FROM execution_legs el JOIN executions e ON e.id=el.execution_id WHERE el.vehicle_id=$1 AND el.execution_id<>$2 AND e.status IN ('in_progress','completed')),0),
         COALESCE((SELECT MAX(GREATEST(COALESCE(start_mileage,0),COALESCE(end_mileage,0))) FROM dispatches WHERE vehicle_id=$1 AND id<>ALL($3::int[])),0),
         COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id=$1),0))::int AS mileage`,[segment.vehicle_id,req.params.id,linkedDispatchIds.rows.map((row)=>Number(row.dispatch_id))]);
       if (reading<Number(latest.rows[0].mileage)) { await client.query('ROLLBACK'); return res.status(409).json({message:`${direction}里程不可小於該車輛最近登錄的里程數（${latest.rows[0].mileage}）。`}); }
@@ -1867,7 +1940,6 @@ app.post('/api/executions/:id/execute', requireRoles('admin','administrative_adm
       const requestState=await client.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE e.status='completed')::int AS completed FROM travel_request_legs trl LEFT JOIN dispatch_leg_requests x ON x.travel_request_leg_id=trl.id LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=x.dispatch_leg_id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE trl.request_id=$1`,[row.request_id]);
       if (requestState.rows[0].total) await client.query("UPDATE travel_requests SET status=$1,updated_at=NOW() WHERE id=$2 AND status NOT IN ('cancelled','rejected')",[requestState.rows[0].completed===requestState.rows[0].total?'completed':'approved',row.request_id]);
     }
-    await client.query(`INSERT INTO notifications (dispatch_id,request_id,type,message,status) SELECT DISTINCT dl.dispatch_id,trl.request_id,$1,$2,'unread' FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id LEFT JOIN dispatch_leg_requests x ON x.dispatch_leg_id=dl.id LEFT JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE el.execution_id=$3`,[eventType,tripStatus==='in_progress'?'執行單已出車':'執行單已完成',req.params.id]);
     await client.query('COMMIT');
     res.json(await getExecutionRecord(updated.rows[0].id));
   } catch(error) { await client.query('ROLLBACK'); res.status(500).json({message:error.message}); }
