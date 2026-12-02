@@ -9,7 +9,8 @@ KEEP_BACKUPS=7
 
 fail() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
 compose() { docker compose --project-name cnhcar --env-file "$APP_ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
-require_config() { [[ -r "$APP_ENV_FILE" && -f "$COMPOSE_FILE" ]] || fail "主系統尚未完成首次設定。"; }
+require_env() { [[ -r "$APP_ENV_FILE" && -f "$APP_ENV_FILE" ]] || fail "主系統尚未完成首次設定。"; }
+require_config() { require_env; [[ -f "$COMPOSE_FILE" ]] || fail "主系統程式目錄缺少 deploy/compose.yml。"; }
 read_env() { awk -F= -v key="$1" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$APP_ENV_FILE"; }
 wait_healthy() {
   local url tries=60
@@ -54,6 +55,7 @@ install_release() {
   git -C "$APP_REPO_DIR" fetch --tags --prune origin
   validate_tag "$tag"
   git -C "$APP_REPO_DIR" checkout --detach "refs/tags/$tag"
+  [[ -f "$COMPOSE_FILE" ]] || fail "版本 $tag 缺少 deploy/compose.yml，無法安裝。"
   compose up -d --build || fail "主系統容器啟動失敗。"
   wait_healthy || fail "主系統健康檢查失敗。"
   printf '首次安裝版本 %s 已完成。\n' "$tag"
@@ -87,7 +89,7 @@ show_logs() {
 command="${1:-help}"
 case "$command" in
   install)
-    require_config
+    require_env
     [[ $# -eq 2 ]] || fail "用法：manage.sh install <tag>"
     install_release "$2"
     ;;
