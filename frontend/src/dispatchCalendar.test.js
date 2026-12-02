@@ -65,9 +65,9 @@ test('resource lanes include active resources, resources with visible events, an
     { id: 12, plate_no: 'OLD-2', status: 'disabled' },
   ];
   const persons = [
-    { id: 20, name: '在職駕駛', is_driver: true, status: 'active' },
-    { id: 21, name: '已停用駕駛', is_driver: true, status: 'disabled' },
-    { id: 22, name: '未參與駕駛', is_driver: true, status: 'disabled' },
+    { id: 20, name: '在職駕駛', is_eligible_driver: true, status: 'active' },
+    { id: 21, name: '已停用駕駛', is_eligible_driver: true, status: 'disabled' },
+    { id: 22, name: '未參與駕駛', is_eligible_driver: true, status: 'disabled' },
   ];
   assert.deepEqual(buildCalendarResources('vehicle', vehicles, persons, events).map((item) => item.id), ['10', '11']);
   assert.deepEqual(buildCalendarResources('driver', vehicles, persons, events).map((item) => item.id), ['20', '21']);

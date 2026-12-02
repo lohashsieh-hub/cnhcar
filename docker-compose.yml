@@ -18,6 +18,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+  db-test:
+    profiles: ["test"]
+    image: postgres:16-alpine
+    container_name: cnhcar-test-db
+    environment:
+      POSTGRES_DB: cnhcar_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5433:5432'
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cnhcar_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   pgdata:

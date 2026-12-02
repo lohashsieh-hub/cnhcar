@@ -3,12 +3,14 @@
 
 # Build and test output
 **/dist/
+**/dist-manager/
 **/coverage/
 
 # Local configuration and secrets
 .env
 .env.*
 !.env.example
+.deploy.env
 
 # Logs and temporary files
 *.log

@@ -16,6 +16,9 @@ test.after(async () => {
   await logoutTestAdminSession(app);
   await query('DELETE FROM travel_requests');
   await query("DELETE FROM medical_institutions WHERE name IN ('Public booking test hospital','Public booking renamed hospital')");
+  await query('DELETE FROM driver_leave_requests');
+  await query('DELETE FROM driver_overtime_records');
+  await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
@@ -94,6 +97,20 @@ test('can create unit, person, account and vehicle', async () => {
 });
 
 
+test('daycare booking does not require or store a case number', async () => {
+  const unitRes = await request(app).post('/api/units').send({ name: 'Daycare no case test unit' });
+  assert.equal(unitRes.status, 201);
+  const options = await request(app).get('/api/public/booking-options');
+  const response = await request(app).post('/api/public/requests').send({
+    unitId: unitRes.body.id, requesterName: 'Daycare Applicant', bookingType: 'dispatch', useDate: '2099-01-01',
+    startTime: '2099-01-01T07:00:00', endTime: '2099-01-01T07:30:00', requestedVehicleType: options.body.vehicleTypes[0],
+    tripType: 'single', requestCategory: 'daycare', passengerCount: 1,
+  });
+  assert.equal(response.status, 201);
+  assert.equal(response.body.destination, '\u5e02\u5340');
+  assert.equal(response.body.case_no, null);
+});
+
 test('public booking stores applicant details on the request without a personnel record', async () => {
   const unitRes = await request(app).post('/api/units').send({ name: 'Public booking unit' });
   assert.equal(unitRes.status, 201);
@@ -114,6 +131,7 @@ test('public booking stores applicant details on the request without a personnel
     requestedVehicleType: '復康巴士',
     tripType: 'round_trip',
     requestCategory: 'outpatient',
+    caseNo: 'PB-001',
     residentName: 'Test Resident',
     medicalInstitutionId: institution.body.id,
     paymentType: 'public',
@@ -158,4 +176,5 @@ test('public booking stores applicant details on the request without a personnel
   assert.equal(daycare.status, 201);
   assert.equal(daycare.body.destination, '市區');
   assert.equal(daycare.body.has_infectious_disease, false);
+  assert.equal(daycare.body.case_no, null);
 });

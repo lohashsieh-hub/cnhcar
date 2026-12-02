@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   CircleAlert,
   Clock3,
+  Database,
   History,
   LayoutDashboard,
   List,
@@ -38,18 +39,24 @@ import {
   getResourceDayEvents,
   selectCalendarDispatches,
 } from './dispatchCalendar.js';
+import dispatchPrintLayout from './dispatch-template-layout.json';
 const navigation = [
   { id: 'overview', label: '營運總覽', icon: LayoutDashboard },
-  { id: 'master-data', label: '基礎資料1', icon: Building2 },
-  { id: 'master-data-2', label: '基礎資料2', icon: Building2 },
   { id: 'requests', label: '派車單', icon: CalendarDays },
   { id: 'dispatches', label: '派車安排', icon: Truck },
+  { id: 'executions', label: '執行單', icon: Route },
   { id: 'dispatch-history', label: '派車異動', icon: History },
   { id: 'trips', label: '行駛紀錄表', icon: Route },
-  { id: 'driver-records', label: '駕駛請假／加班', icon: CalendarDays },
+  { id: 'driver-leave', label: '駕駛請假', icon: CalendarDays },
+  { id: 'driver-overtime', label: '駕駛加班', icon: Clock3 },
+  { id: 'driver-attendance', label: '駕駛差勤', icon: Activity },
   { id: 'reports', label: '營運報表', icon: Activity },
+  { id: 'master-data', label: '基礎資料設定1', icon: Building2 },
+  { id: 'master-data-2', label: '基礎資料設定2', icon: Building2 },
+  { id: 'system-admin', label: '系統管理', icon: Database },
 ];
 const statusLabels = {
+  pending_assignment: '\u5f85\u5b89\u6392\u6d3e\u8eca',
   submitted: '待處理',
   pending: '待處理',
   available: '啟用',
@@ -65,8 +72,60 @@ const statusLabels = {
   in_progress: '行程中',
   completed: '已完成',
   cancelled: '已取消',
+  voided: '已作廢',
   rejected: '未派成',
 };
+const driverRecordStatusLabels = { pending: '待審核', approved: '已核准', rejected: '已退回', cancelled: '已取消' };
+function formatClock(value) {
+  if (!value) return '—';
+  const text = String(value);
+  const match = text.match(/(?:T| )(\d{2}:\d{2})/);
+  return match?.[1] || text.slice(0, 5);
+}
+const dispatchScheduleTimes = Array.from({ length: 23 }, (_, index) => {
+  const minutes = 7 * 60 + index * 30;
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+});
+function TimeSelect({ value = '', onChange, mode = 'schedule', minValue = '' }) {
+  const [hour = '', minute = ''] = value.split(':');
+  const hours = mode === 'schedule' ? [...new Set(dispatchScheduleTimes.map((time) => time.slice(0, 2)))] : Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'));
+  const minutes = mode === 'schedule' ? ['00', '30'] : Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'));
+  const publish = (nextHour, nextMinute) => onChange(nextHour && nextMinute ? `${nextHour}:${nextMinute}` : '');
+  const allowedTimes = mode === 'schedule' ? dispatchScheduleTimes : null;
+  const minimumMinutes = minValue ? Number(minValue.slice(0, 2)) * 60 + Number(minValue.slice(3, 5)) : -1;
+  return <div className="time-select-pair">
+    <select className="form-select" aria-label={'\u5c0f\u6642'} value={hour} onChange={(event) => publish(event.target.value, mode === 'schedule' && event.target.value === '18' ? '00' : (minute || '00'))} required>
+      <option value="">{'\u6642'}</option>{hours.map((item) => <option key={item} value={item} disabled={mode === 'schedule' && allowedTimes.filter((time) => time.startsWith(`${item}:`)).every((time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3)) < minimumMinutes)}>{item}</option>)}
+    </select>
+    <select className="form-select" aria-label={'\u5206\u9418'} value={minute} onChange={(event) => publish(hour, event.target.value)} required>
+      <option value="">{'\u5206'}</option>{minutes.map((item) => { const candidate = `${hour}:${item}`; return <option key={item} value={item} disabled={mode === 'schedule' && (!allowedTimes.includes(candidate) || (hour && Number(hour) * 60 + Number(item) < minimumMinutes))}>{item}</option>; })}
+    </select>
+  </div>;
+}
+function DateTimeSelect({ value = '', onChange, mode = 'schedule', minValue = '', readOnly = false }) {
+  const [date = '', time = ''] = (value || '').split('T');
+  const [minDate = '', minTime = ''] = (minValue || '').split('T');
+  const publish = (nextDate, nextTime) => onChange(nextDate || nextTime ? `${nextDate}T${nextTime}` : '');
+  if (readOnly) return <input className="form-control" value={value ? value.replace('T', ' ') : ''} readOnly />;
+  return <div className="date-time-select"><input className="form-control" type="date" value={date} onChange={(event) => publish(event.target.value, time)} required />
+    <TimeSelect value={time} mode={mode} minValue={date === minDate ? minTime : ''} onChange={(nextTime) => publish(date, nextTime)} />
+  </div>;
+}
+function getTaipeiDocumentDateTime(value) {
+  if (!value) return { date: '', time: '' };
+  const text = String(value);
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+  if (!hasTimezone) {
+    const match = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+    return match ? { date: match[1], time: match[2] } : { date: text.slice(0, 10), time: formatClock(text) };
+  }
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return { date: text.slice(0, 10), time: text.slice(11, 16) };
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(parsed);
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  return { date: `${part('year')}-${part('month')}-${part('day')}`, time: `${part('hour')}:${part('minute')}` };
+}
+
 const vehicleTypeOptions = ['復康巴士', '救護車', '電動車', '8人座', '1+12人座中巴', '2+8人座中巴', '機車'];
 const bookingCategories = [
   ['emergency_outbound', '急診-去'],
@@ -90,6 +149,7 @@ const emptyBookingForm = {
   requestedVehicleType: '',
   tripType: 'single',
   requestCategory: '',
+  caseNo: '',
   residentName: '',
   medicalInstitutionId: '',
   paymentType: '',
@@ -101,49 +161,136 @@ const emptyUnitForm = { name: '' };
 const emptyPersonForm = { name: '' };
 const emptyVehicleForm = { plateNo: '', vehicleType: '', seats: '5', status: 'available' };
 const emptyDispatchForm = { vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '', notes: '' };
+const emptyExecutionSegment = () => ({ dispatchLegIds: [], vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '' });
+const emptyExecutionForm = () => ({ legType: 'outbound', leg: emptyExecutionSegment(), notes: '' });
+const emptyExecutionCreateForm = () => ({ dispatchId: '', sharedDispatchLegIds: { outbound: [], return: [] } });
+const emptyDriverLeaveForm = () => ({ driverPersonId: '', leaveType: '特休', leaveDate: '', leaveHours: '', startTime: '', endTime: '', substitutePersonId: '' });
+const emptyDriverOvertimeForm = () => ({ driverPersonId: '', overtimeType: '平日加班', workDate: '', hours: '', startTime: '', endTime: '', reason: '' });
 function PublicBookingForm() {
-  const [options, setOptions] = useState({ units: [], medicalInstitutions: [], vehicleTypes: vehicleTypeOptions });
+  const [options, setOptions] = useState({ units: [], medicalInstitutions: [], vehicles: [], vehicleTypes: vehicleTypeOptions });
   const [values, setValues] = useState(emptyBookingForm);
+  const [pageMode, setPageMode] = useState('home');
+  const [lookupMode, setLookupMode] = useState(false);
+  const [lookupForm, setLookupForm] = useState({ requestNo: '', requestDate: '', unitId: '', requesterName: '' });
+  const [lookupRequests, setLookupRequests] = useState([]);
+  const [lookupError, setLookupError] = useState('');
+  const [correctionRequest, setCorrectionRequest] = useState(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [submittedRequest, setSubmittedRequest] = useState(null);
   useEffect(() => { fetch('/api/public/booking-options').then(async (response) => { if (!response.ok) throw new Error('無法載入派車單選項'); setOptions(await response.json()); }).catch((failure) => setError(failure.message)); }, []);
   const medicalCategory = medicalCategoryCodes.has(values.requestCategory);
   const locationCategory = ['official_business', 'daycare'].includes(values.requestCategory);
   const updateValue = (event) => setValues((current) => ({ ...current, [event.target.name]: event.target.value }));
+  async function lookupRequestsByFields(event) {
+    event.preventDefault(); setLookupError(''); setLookupRequests([]);
+    const params = new URLSearchParams();
+    if (lookupForm.requestNo.trim()) params.set('requestNo', lookupForm.requestNo.trim());
+    else { params.set('requestDate', lookupForm.requestDate); params.set('unitId', lookupForm.unitId); params.set('requesterName', lookupForm.requesterName.trim()); }
+    try {
+      const response = await fetch(`/api/public/requests/lookup?${params.toString()}`);
+      const result = await response.json().catch(() => []);
+      if (!response.ok) throw new Error(result.message || '查詢失敗，請稍後再試。');
+      setLookupRequests(result);
+      if (!result.length) setLookupError('找不到符合的派車單，請確認輸入資料。');
+    } catch (failure) { setLookupError(failure.message || '查詢失敗，請稍後再試。'); }
+  }
+  async function openCorrectionRecord(request) {
+    setLookupError('');
+    try {
+      const response = await fetch(`/api/public/requests/${encodeURIComponent(request.requestNo)}/correction`);
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '此派車單目前無法補件。');
+      const saved = result;
+      const outbound = (saved.legs || []).find((leg) => leg.legType === 'outbound') || saved;
+      const start = getTaipeiDocumentDateTime(outbound.startTime || saved.startTime);
+      const end = getTaipeiDocumentDateTime(outbound.endTime || saved.endTime);
+      setValues({
+        ...emptyBookingForm, unitId:String(saved.unitId || ''), requesterName:saved.requesterName || '',
+        selfDrive:saved.bookingType === 'self_drive' ? 'yes' : 'no', selfDriveDriverName:saved.selfDriveDriverName || '',
+        hasInfectiousDisease:saved.hasInfectiousDisease ? 'yes' : 'no', useDate:start.date, startTime:start.time, endTime:end.time,
+        requestedVehicleType:saved.requestedVehicleType || '', tripType:saved.tripType || 'single', requestCategory:saved.requestCategory || '',
+        caseNo:saved.caseNo || '', residentName:saved.residentName || '', medicalInstitutionId:String(saved.medicalInstitutionId || ''),
+        paymentType:saved.paymentType || '', destination:saved.destination || '', passengerCount:String(outbound.passengerCount || saved.passengerCount || 1), notes:saved.notes || '',
+      });
+      setCorrectionRequest(saved); setLookupMode(false);
+    } catch (failure) { setLookupError(failure.message || '無法開啟補件資料。'); }
+  }
   async function submit(event) {
     event.preventDefault(); setSaving(true); setError(''); setMessage('');
     try {
       const categoryLabel = bookingCategories.find(([code]) => code === values.requestCategory)?.[1] || '';
-      const response = await fetch('/api/public/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      const bookingPayload = {
         unitId: Number(values.unitId), requesterName: values.requesterName.trim(),
         bookingType: values.selfDrive === 'yes' ? 'self_drive' : 'dispatch', selfDriveDriverName: values.selfDriveDriverName.trim(),
         hasInfectiousDisease: values.hasInfectiousDisease === 'yes', useDate: values.useDate,
         startTime: `${values.useDate} ${values.startTime}:00`, endTime: `${values.useDate} ${values.endTime}:00`,
         requestedVehicleType: values.requestedVehicleType, tripType: values.tripType, requestCategory: values.requestCategory,
+        caseNo: ['official_business', 'daycare'].includes(values.requestCategory) ? '' : values.caseNo.trim(),
         purpose: categoryLabel, residentName: medicalCategory ? values.residentName.trim() : '',
         medicalInstitutionId: medicalCategory ? Number(values.medicalInstitutionId) : null,
         paymentType: medicalCategory ? values.paymentType : null,
         destination: values.requestCategory === 'daycare' ? '市區' : values.destination.trim(),
         passengerCount: Number(values.passengerCount), notes: values.notes.trim(),
-      }) });
-      const result = await response.json(); if (!response.ok) throw new Error(result.message || '送出失敗');
-      setMessage(`派車單已建立，單號：${result.requestNo}`);
+      };
+      const response = await fetch(correctionRequest
+        ? `/api/public/requests/${encodeURIComponent(correctionRequest.requestNo)}/correction`
+        : '/api/public/requests', {
+        method: correctionRequest ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bookingPayload),
+      });
+      const responseText = await response.text();
+      let result = null;
+      if (responseText.trim()) {
+        try { result = JSON.parse(responseText); } catch { /* Handle empty or non-JSON responses below. */ }
+      }
+      if (!response.ok) {
+        const apiMessage = typeof result?.message === 'string' && result.message.trim() ? result.message : '';
+        const fallbackMessage = response.status === 429
+          ? '送出次數過多，請稍後再試。'
+          : `派車單送出失敗（HTTP ${response.status}），請稍後再試。`;
+        throw new Error(apiMessage || fallbackMessage);
+      }
+      if (!result || typeof result !== 'object' || !result.requestNo) {
+        throw new Error('伺服器未回傳派車單確認資料。請先聯絡調度室確認是否已建立，避免重複送出。');
+      }
+      setSubmittedRequest({ request: result, values: { ...values }, unitName: options.units.find((unit) => Number(unit.id) === Number(values.unitId))?.name || '', medicalInstitutionName: options.medicalInstitutions.find((item) => Number(item.id) === Number(values.medicalInstitutionId))?.name || '', vehicles: options.vehicles || [], corrected: Boolean(correctionRequest) });
+      setMessage(correctionRequest ? `補件已送出，派車單號：${result.requestNo}。` : `派車單已建立，單號：${result.requestNo}。可列印後進行紙本簽核。`);
       setValues(emptyBookingForm);
-    } catch (failure) { setError(failure.message); } finally { setSaving(false); }
+      setCorrectionRequest(null);
+    } catch (failure) {
+      setError(failure instanceof TypeError ? '目前無法連線至派車系統，請確認網路後再重試。' : failure.message);
+    } finally { setSaving(false); }
   }
-  return <main className="auth-shell"><section className="content-panel booking-panel" style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><p className="panel-kicker">DISPATCH ORDER</p><h1>公務車預約填寫</h1><p>送出後會建立派車單並進入後台待調度清單。</p>{message && <div className="success-bar" role="status">{message}</div>}{error && <div className="form-error" role="alert">{error}</div>}<form className="booking-form" onSubmit={submit}><div className="form-grid">
+  return <main className="auth-shell public-booking-screen"><section className={`content-panel booking-panel ${pageMode === 'home' ? 'booking-entry-screen' : ''}`} style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><p className="panel-kicker">DISPATCH ORDER</p><h1>{pageMode === 'home' ? '\u516c\u52d9\u8eca\u9810\u7d04' : submittedRequest ? (submittedRequest.corrected ? '\u88dc\u4ef6\u5b8c\u6210' : '\u6d3e\u8eca\u55ae\u7533\u8acb\u5b8c\u6210') : correctionRequest ? '\u88dc\u4ef6\u4fee\u6539' : lookupMode ? '\u67e5\u8a62\uff0f\u88dc\u4ef6' : '\u516c\u52d9\u8eca\u9810\u7d04\u586b\u5beb'}</h1><div className="booking-entry-actions"><button className="booking-entry-card" type="button" onClick={() => { setPageMode('new'); setLookupMode(false); }}><span className="booking-entry-icon"><Plus size={21} /></span><strong>{'\u65b0\u7533\u8acb'}</strong><span>{'\u586b\u5beb\u8cc7\u6599\u4e26\u5efa\u7acb\u6d3e\u8eca\u55ae'}</span></button><button className="booking-entry-card" type="button" onClick={() => { setPageMode('lookup'); setLookupMode(true); }}><span className="booking-entry-icon"><Search size={20} /></span><strong>{'\u67e5\u8a62\uff0f\u88dc\u4ef6'}</strong><span>{'\u67e5\u8a62\u6d3e\u8eca\u55ae\u9032\u5ea6\u6216\u4fee\u6539\u9000\u56de\u6848\u4ef6'}</span></button></div>{submittedRequest ? <div className="booking-confirmation"><p>{submittedRequest.corrected ? '補件已送出，管理人員會重新審核。' : '派車單已建立，請列印表單進行紙本簽核。'}</p><strong>{submittedRequest.request.requestNo}</strong><button className="primary-action public-print-button" type="button" onClick={() => window.print()}><Printer size={16} />列印派車單</button><button className="text-action" type="button" onClick={() => { setSubmittedRequest(null); setMessage(''); setError(''); setValues(emptyBookingForm); }}>新增另一張派車單</button></div> : lookupMode && !correctionRequest ? <div className="public-lookup-panel">
+    <p>{'\u53ef\u4ee5\u4f7f\u7528\u6d3e\u8eca\u55ae\u865f\u67e5\u8a62\uff1b\u82e5\u6c92\u6709\u55ae\u865f\uff0c\u8acb\u586b\u5beb\u7533\u8acb\u65e5\u671f\u3001\u55ae\u4f4d\u53ca\u7533\u8acb\u4eba\u59d3\u540d\u3002'}</p>
+    <form className="form-grid" onSubmit={lookupRequestsByFields}>
+      <label className="form-field form-field-wide"><span className="field-label">{'\u6d3e\u8eca\u55ae\u865f'}</span><input className="form-control" value={lookupForm.requestNo} onChange={(event)=>setLookupForm((current)=>({...current,requestNo:event.target.value}))} placeholder="A1151130-001" /></label>
+      <div className="form-field form-field-wide"><span className="field-label">{'\u6c92\u6709\u55ae\u865f\u6642\uff0c\u4f7f\u7528\u4e0b\u5217\u8cc7\u6599\u67e5\u8a62'}</span></div>
+      <label className="form-field"><span className="field-label">{'\u7533\u8acb\u65e5\u671f'}</span><input className="form-control" type="date" value={lookupForm.requestDate} onChange={(event)=>setLookupForm((current)=>({...current,requestDate:event.target.value}))} required={!lookupForm.requestNo.trim()} /></label>
+      <label className="form-field"><span className="field-label">{'\u55ae\u4f4d'}</span><select className="form-select" value={lookupForm.unitId} onChange={(event)=>setLookupForm((current)=>({...current,unitId:event.target.value}))} required={!lookupForm.requestNo.trim()}><option value="">{'\u9078\u64c7\u55ae\u4f4d'}</option>{options.units.map((unit)=><option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
+      <label className="form-field"><span className="field-label">{'\u7533\u8acb\u4eba\u59d3\u540d'}</span><input className="form-control" value={lookupForm.requesterName} onChange={(event)=>setLookupForm((current)=>({...current,requesterName:event.target.value}))} required={!lookupForm.requestNo.trim()} /></label>
+      <div className="form-field form-field-wide inline-form-actions"><button className="primary-action" type="submit">{'\u67e5\u8a62\u6d3e\u8eca\u55ae'}</button>{lookupError&&<span className="form-error" role="alert">{lookupError}</span>}</div>
+    </form>
+    {!!lookupRequests.length && <div className="public-lookup-results">{lookupRequests.map((request)=><article className="public-lookup-result" key={request.requestNo}>
+      <div><strong>{request.requestNo}</strong><span>{request.unitName} / {request.requesterName} / {formatDate(request.startTime,{year:'numeric'})}</span></div>
+      <StatusBadge status={request.status} />
+      <div>{request.status==='pending_correction' ? <><strong>{'\u9000\u56de\u539f\u56e0'}</strong><span>{request.correctionReason||'\u672a\u63d0\u4f9b\u539f\u56e0'}</span></> : <span>{'\u76ee\u524d\u6c92\u6709\u5f85\u88dc\u6b63\u4e8b\u9805'}</span>}</div>
+      {request.status==='pending_correction'&&<button className="primary-action" type="button" onClick={()=>openCorrectionRecord(request)}>{'\u4fee\u6539\u4e26\u91cd\u65b0\u9001\u51fa'}</button>}
+    </article>)}</div>}
+  </div> : <><p>填寫完成後即可送出並列印派車單，紙本簽核於線下辦理。</p>{correctionRequest && <><div className="form-notice">{'\u9000\u56de\u539f\u56e0：'}{correctionRequest.correctionReason}</div><button className="text-action" type="button" onClick={()=>{setCorrectionRequest(null);setLookupMode(true);}}>{'\u56de\u67e5\u8a62\u7d50\u679c'}</button></>}{error && <div className="form-error" role="alert">{error}</div>}<form className="booking-form" onSubmit={submit}><div className="form-grid">
     <label className="form-field"><span className="field-label">單位 <b>*</b></span><select className="form-select" name="unitId" value={values.unitId} onChange={updateValue} required><option value="">請選擇單位</option>{options.units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
     <label className="form-field"><span className="field-label">申請人 <b>*</b></span><input className="form-control" name="requesterName" value={values.requesterName} onChange={updateValue} maxLength="80" required /></label>
     <label className="form-field"><span className="field-label">自駕 <b>*</b></span><select className="form-select" name="selfDrive" value={values.selfDrive} onChange={updateValue}><option value="no">否</option><option value="yes">是</option></select></label>
     {values.selfDrive === 'yes' && <label className="form-field"><span className="field-label">駕駛人 <b>*</b></span><input className="form-control" name="selfDriveDriverName" value={values.selfDriveDriverName} onChange={updateValue} maxLength="80" required /></label>}
     {!['official_business', 'daycare'].includes(values.requestCategory) && <label className="form-field"><span className="field-label">傳染病 <b>*</b></span><select className="form-select" name="hasInfectiousDisease" value={values.hasInfectiousDisease} onChange={updateValue}><option value="no">否</option><option value="yes">是</option></select></label>}
     <label className="form-field"><span className="field-label">用車日期 <b>*</b></span><input className="form-control" type="date" name="useDate" value={values.useDate} onChange={updateValue} required /></label>
-    <label className="form-field"><span className="field-label">起始時間 <b>*</b></span><input className="form-control" type="time" name="startTime" value={values.startTime} onChange={updateValue} required /></label>
-    <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><input className="form-control" type="time" name="endTime" value={values.endTime} onChange={updateValue} required /></label>
+    <label className="form-field"><span className="field-label">起始時間 <b>*</b></span><TimeSelect value={values.startTime} onChange={(startTime) => setValues((current) => ({ ...current, startTime, endTime: current.endTime && current.endTime < startTime ? '' : current.endTime }))} /></label>
+    <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeSelect value={values.endTime} onChange={(endTime) => setValues((current) => ({ ...current, endTime }))} minValue={values.startTime} /></label>
     <label className="form-field"><span className="field-label">車輛種類 <b>*</b></span><select className="form-select" name="requestedVehicleType" value={values.requestedVehicleType} onChange={updateValue} required><option value="">請選擇車種</option>{options.vehicleTypes.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
     <label className="form-field"><span className="field-label">趟次 <b>*</b></span><select className="form-select" name="tripType" value={values.tripType} onChange={updateValue}><option value="single">單趟</option><option value="round_trip">來回</option></select></label>
-    <label className="form-field"><span className="field-label">類別 <b>*</b></span><select className="form-select" name="requestCategory" value={values.requestCategory} onChange={(event) => setValues((current) => ({ ...current, requestCategory: event.target.value, destination: event.target.value === 'daycare' ? '市區' : '', hasInfectiousDisease: 'no', residentName: '', medicalInstitutionId: '', paymentType: '' }))} required><option value="">請選擇類別</option>{bookingCategories.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
+    <label className="form-field"><span className="field-label">類別 <b>*</b></span><select className="form-select" name="requestCategory" value={values.requestCategory} onChange={(event) => setValues((current) => ({ ...current, requestCategory: event.target.value, caseNo: ['official_business', 'daycare'].includes(event.target.value) ? '' : current.caseNo, destination: event.target.value === 'daycare' ? '市區' : '', hasInfectiousDisease: 'no', residentName: '', medicalInstitutionId: '', paymentType: '' }))} required><option value="">請選擇類別</option>{bookingCategories.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
+    {values.requestCategory && !['official_business', 'daycare'].includes(values.requestCategory) && <label className="form-field"><span className="field-label">住民案號 <b>*</b></span><input className="form-control" name="caseNo" value={values.caseNo} onChange={updateValue} maxLength="80" required /></label>}
     {medicalCategory && <>
       <label className="form-field"><span className="field-label">住民姓名 <b>*</b></span><input className="form-control" name="residentName" value={values.residentName} onChange={updateValue} maxLength="80" required /></label>
       <label className="form-field"><span className="field-label">醫療院所 <b>*</b></span><select className="form-select" name="medicalInstitutionId" value={values.medicalInstitutionId} onChange={updateValue} required><option value="">請選擇院所</option>{options.medicalInstitutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -153,7 +300,158 @@ function PublicBookingForm() {
     {values.requestCategory === 'daycare' && <input type="hidden" name="destination" value="市區" />}
     <label className="form-field"><span className="field-label">乘車人數 <b>*</b></span><input className="form-control" type="number" name="passengerCount" value={values.passengerCount} onChange={updateValue} min="1" max="100" required /></label>
     <label className="form-field form-field-wide"><span className="field-label">備註</span><textarea className="form-control" name="notes" value={values.notes} onChange={updateValue} rows="2" maxLength="500" /></label>
-    </div><button className="primary-action" type="submit" disabled={saving}>{saving ? '送出中…' : '送出並建立派車單'}</button></form></section></main>;
+    </div><button className="primary-action" type="submit" disabled={saving}>{saving ? '送出中…' : correctionRequest ? '送出補件' : '送出並建立派車單'}</button></form></>}</section>{pageMode !== 'home' && <nav className="booking-form-navigation" aria-label="Booking navigation">{pageMode === 'new' ? <button className="primary-action booking-nav-action" type="button" onClick={() => { setPageMode('lookup'); setLookupMode(true); setCorrectionRequest(null); setSubmittedRequest(null); setLookupError(''); }}>{'\u67e5\u8a62\uff0f\u88dc\u4ef6'}</button> : <button className="primary-action booking-nav-action" type="button" onClick={() => { setPageMode('new'); setLookupMode(false); setCorrectionRequest(null); setSubmittedRequest(null); setError(''); }}>{'\u65b0\u7533\u8acb'}</button>}<button className="primary-action booking-nav-action" type="button" onClick={() => { setPageMode('home'); setCorrectionRequest(null); setSubmittedRequest(null); setError(''); setLookupError(''); }}>{'\u8fd4\u56de BOOKING \u9996\u9801'}</button></nav>}{submittedRequest && <DispatchRequestPrint {...submittedRequest} />}</main>;
+}
+function DispatchRequestPrint({ request = {}, values = {}, unitName = '', medicalInstitutionName = '' }) {
+  const category = bookingCategoryLabels[values.requestCategory] || request.purpose || '';
+  const requestNo = request.requestNo || request.request_no || '';
+  const fitFontSize = (text, cell) => {
+    const layout = dispatchPrintLayout[cell];
+    const preferredPt = layout?.fontSizePt || 12;
+    if (!layout || typeof document === 'undefined') return `${preferredPt}pt`;
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    if (!context) return `${preferredPt}pt`;
+    context.font = `${preferredPt}pt "DFKai-SB"`;
+    const contentWidth = Math.max(1, layout.width - 9);
+    const ratio = Math.min(1, contentWidth / Math.max(1, context.measureText(String(text)).width));
+    return `${preferredPt * ratio}pt`;
+  };
+  const slots = [];
+  const put = (key, cell, value, options = {}) => {
+    if (value == null || value === '') return;
+    const layout = dispatchPrintLayout[cell];
+    if (!layout) return;
+    slots.push(<span key={key} className="dispatch-paper-value" style={{ left: `${(layout.x + 4) / 794 * 100}%`, top: `${layout.y / 1123 * 100}%`, width: `${Math.max(0, layout.width - 8) / 794 * 100}%`, height: `${layout.height / 1123 * 100}%`, textAlign: options.center ? 'center' : 'left', fontSize: fitFontSize(value, cell) }}>{String(value)}</span>);
+  };
+  const requestStart = getTaipeiDocumentDateTime(request.startTime || request.start_time);
+  const requestEnd = getTaipeiDocumentDateTime(request.endTime || request.end_time);
+  const useDate = values.useDate || requestStart.date;
+  const startTime = values.startTime || requestStart.time;
+  const endTime = values.endTime || requestEnd.time;
+  put('unit', 'B4', unitName || request.unit_name);
+  put('request-no', 'D4', requestNo);
+  put('requester', 'B5', values.requesterName || request.requester_name || request.created_by_name);
+  put('self-drive', 'D5', values.selfDrive === 'yes' || request.bookingType === 'self_drive' ? '\u662f' : '\u5426');
+  put('infectious', 'F5', values.hasInfectiousDisease === 'yes' || request.hasInfectiousDisease || request.has_infectious_disease ? '\u662f' : '\u5426');
+  put('category', 'B6', category);
+  put('case-no', 'D6', values.caseNo || request.caseNo || request.case_no);
+  put('payment', 'F6', ({ public: '\u516c\u8cbb', private: '\u81ea\u8cbb' })[values.paymentType || request.paymentType || request.payment_type] || '');
+  put('date', 'B7', useDate);
+  put('time', 'D7', `${startTime}${startTime && endTime ? '\u2013' : ''}${endTime}`);
+  put('trip', 'F7', (values.tripType || request.tripType || request.trip_type) === 'round_trip' ? '\u4f86\u56de' : '\u55ae\u8d9f');
+  put('resident', 'B8', values.residentName || request.residentName || request.resident_name);
+  put('institution', 'D8', medicalInstitutionName || request.medicalInstitutionName || request.medical_institution_name);
+  put('reason', 'B9', category || request.purpose);
+  put('destination', 'B10', values.destination || request.destination);
+  put('notes', 'B11', values.notes || request.notes);
+  return <section className="dispatch-paper print-only"><img className="dispatch-paper-template" src="/dispatch-template.svg" alt="" />{slots}</section>;
+}
+function ExecutionPaperDetail({ execution, onSaved, canComplete, canVoid, onCancel, onVoid }) {
+  const [legs, setLegs] = useState(() => (execution.legs || []).map((leg) => ({ ...leg })));
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [isEditing, setIsEditing] = useState(execution.status !== 'completed');
+  useEffect(() => {
+    setLegs((execution.legs || []).map((leg) => ({ ...leg })));
+    setIsEditing(execution.status !== 'completed');
+  }, [execution]);
+  const update = (id, key, value) => setLegs((current) => current.map((leg) => leg.id === id ? { ...leg, [key]: value } : leg));
+  async function submit(event) {
+    event.preventDefault();
+    const action = event.nativeEvent.submitter?.value || 'draft';
+    setError(''); setMessage(''); setSaving(true);
+    if (action === 'complete') {
+      const invalid = legs.find((leg) => !/^\d+$/.test(String(leg.startMileage ?? '')) || !/^\d+$/.test(String(leg.endMileage ?? '')) || Number(leg.endMileage) < Number(leg.startMileage));
+      if (invalid) { setError('\u5b8c\u6210\u524d\u8acb\u70ba\u6bcf\u8d9f\u884c\u7a0b\u586b\u5beb\u6574\u6578\u51fa\u8eca\u8207\u9084\u8eca\u91cc\u7a0b\uff0c\u9084\u8eca\u91cc\u7a0b\u4e0d\u53ef\u5c0f\u65bc\u51fa\u8eca\u91cc\u7a0b\u3002'); setSaving(false); return; }
+    }
+    try {
+      const response = await fetch(`/api/executions/${execution.id}/paper-record`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, legs }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '\u5132\u5b58\u57f7\u884c\u55ae\u5931\u6557');
+      setMessage(action === 'complete' ? '\u57f7\u884c\u55ae\u5df2\u5b8c\u6210\u7d50\u6848' : '\u7d19\u672c\u8cc7\u6599\u5df2\u5132\u5b58');
+      await onSaved(result, action);
+      if (execution.status === 'completed') setIsEditing(false);
+    } catch (failure) { setError(failure.message || '\u5132\u5b58\u57f7\u884c\u55ae\u5931\u6557'); } finally { setSaving(false); }
+  }
+  const updateField = (leg, key, label, type = 'text', attrs = {}) => (
+    <tr key={`${leg.id}-${key}`}><th scope="row">{label}</th><td>{isEditing ? <input className="form-control" type={type} value={leg[key] ?? ''} onChange={(event) => update(leg.id, key, event.target.value)} {...attrs} /> : (leg[key] == null || leg[key] === '' ? '\u2014' : leg[key])}</td></tr>
+  );
+  const dispatchNumbers = (leg) => [...new Set((leg.dispatches || []).flatMap((item) => [item.requestNo, ...(item.requestNumbers || [])]).filter(Boolean))];
+  return <section className="content-panel execution-detail-panel">
+    <div className="panel-heading"><div><p className="panel-kicker">EXECUTION DETAILS</p><h2>{'\u57f7\u884c\u55ae'} {execution.executionNo} <StatusBadge status={execution.status} /></h2><p>{'\u7d19\u672c\u8cc7\u6599\u56de\u6536\u5f8c\uff0c\u5728\u6b64\u586b\u5beb\u5be6\u969b\u6642\u9593\u3001\u91cc\u7a0b\u8207\u8cbb\u7528\u3002'}</p></div></div>
+    <div className="execution-detail-meta">{(execution.legs || []).map((leg) => <div className="execution-meta-card" key={leg.id}><strong>{leg.plateNo || '\u672a\u6307\u5b9a\u8eca\u8f1b'} / {leg.driverName || '\u672a\u6307\u5b9a\u99d5\u99db'}</strong><span>{formatTaipeiInterval(leg.scheduledStartTime, leg.scheduledEndTime)}</span></div>)}</div>
+    {execution.notes && <p className="form-notice execution-notes"><strong>{'\u57f7\u884c\u55ae\u5099\u8a3b'}</strong>{execution.notes}</p>}
+    <form className="execution-paper-form" onSubmit={submit}>
+      {legs.map((leg) => <section className="execution-leg-sheet" key={leg.id}>
+        <div className="execution-leg-heading"><h3>{leg.legType === 'outbound' ? '\u53bb\u7a0b' : '\u56de\u7a0b'}</h3></div>
+        <div className="table-responsive"><table className="execution-paper-table"><tbody>
+          <tr><th scope="row">{'\u6d3e\u8eca\u55ae'}</th><td>{(leg.dispatches || []).map((item) => <span className="execution-paper-link" key={item.dispatchLegId}>{[...new Set([item.requestNo, ...(item.requestNumbers || [])].filter(Boolean))].join(' / ')} / {item.departureLocation || '\u4e2d\u5fc3'} / {item.destination || '\u672a\u63d0\u4f9b\u76ee\u7684\u5730'}</span>)}</td></tr>
+          {updateField(leg, 'actualTime', '\u5be6\u969b\u57f7\u884c\u6642\u9593', 'text', { placeholder: '\u4f8b\u5982\uff1a08:15\u201309:40', maxLength: 120 })}
+          {updateField(leg, 'startMileage', '\u51fa\u8eca\u91cc\u7a0b', 'number', { min: 0, step: 1, inputMode: 'numeric' })}
+          {updateField(leg, 'endMileage', '\u9084\u8eca\u91cc\u7a0b', 'number', { min: 0, step: 1, inputMode: 'numeric' })}
+          {updateField(leg, 'fuelLiters', '\u52a0\u6cb9\uff08\u516c\u5347\uff09', 'number', { min: 0, step: '0.01' })}
+          {updateField(leg, 'transportFee', '\u4ea4\u901a\u8cbb\uff08\u5143\uff09', 'number', { min: 0, step: 1 })}
+          {updateField(leg, 'overtimeHours', '\u52a0\u73ed\u6642\u6578', 'number', { min: 0, step: '0.25' })}
+          {updateField(leg, 'overtimeTime', '\u52a0\u73ed\u6642\u9593', 'text', { placeholder: '\u4f8b\u5982\uff1a18:30\u201319:15', maxLength: 120 })}
+          {updateField(leg, 'coPassengers', '\u5171\u4e58\u4eba', 'text', { maxLength: 500 })}
+        </tbody></table></div>
+      </section>)}
+      {error && <div className="form-error" role="alert"><CircleAlert size={16} />{error}</div>}
+      {message && <div className="success-bar" role="status"><Check size={16} />{message}</div>}
+      <div className="execution-detail-actions"><button className="trip-action-button" type="button" onClick={onCancel}>{'\u8fd4\u56de\u57f7\u884c\u55ae\u6e05\u55ae'}</button>{canVoid && <button className="trip-action-button return-action" type="button" onClick={onVoid}>{'\u53d6\u6d88\u57f7\u884c\u55ae'}</button>}<span />{execution.status === 'completed' && !isEditing && <button className="trip-action-button" type="button" onClick={() => { setMessage(''); setIsEditing(true); }}><Pencil size={15} />{'\u7de8\u8f2f'}</button>}{isEditing && <button className="trip-action-button" type="submit" value="draft" disabled={saving}><Check size={15} />{saving ? '\u5132\u5b58\u4e2d\u2026' : execution.status === 'completed' ? '\u5b8c\u6210\u7de8\u8f2f' : '\u5132\u5b58'}</button>}{isEditing && canComplete && <button className="primary-action complete-execution-action" type="submit" value="complete" disabled={saving}>{saving ? '\u5132\u5b58\u4e2d\u2026' : '\u5132\u5b58\u4e26\u5b8c\u6210\u57f7\u884c\u55ae'}</button>}</div>
+    </form>
+  </section>;
+}
+function TripPaperTable({ execution, leg }) {
+  const linked = leg.dispatches || [];
+  const requests = linked.flatMap((item) => item.requests || []);
+  const requestNumbers = [...new Set(linked.flatMap((item) => item.requestNumbers || [item.requestNo]).filter(Boolean))];
+  const route = linked.map((item) => `${item.departureLocation || '\u4e2d\u5fc3'} \u2192 ${item.destination || '\u2014'}`).join('\uff1b') || '\u2014';
+  const categories = [...new Set(requests.map((request) => bookingCategoryLabels[request.requestCategory] || bookingCategoryLabels[request.request_category] || bookingCategoryLabels[request.purpose] || request.purpose).filter(Boolean))];
+  const passengerCount = requests.reduce((sum, request) => sum + Number(request.passengerCount || 0), 0);
+  const distance = leg.startMileage != null && leg.endMileage != null ? Number(leg.endMileage) - Number(leg.startMileage) : null;
+  const mileageText = `${leg.startMileage == null ? '\u2014' : Number(leg.startMileage).toLocaleString('zh-TW')} / ${leg.endMileage == null ? '\u2014' : Number(leg.endMileage).toLocaleString('zh-TW')} km`;
+  const scheduledTimes = [getTaipeiDocumentDateTime(leg.scheduledStartTime).time, getTaipeiDocumentDateTime(leg.scheduledEndTime).time];
+  const paperExecutionTime = leg.actualTime || (leg.scheduledStartTime ? scheduledTimes.join('\u2013') : '\u2014');
+  return <div className="trip-paper-table-wrap"><table className="trip-paper-table"><tbody>
+    <tr><th>{'\u57f7\u884c\u55ae\u865f'}</th><td>{execution.executionNo || '\u2014'}</td></tr>
+    <tr><th>{'\u65b9\u5411'}</th><td>{leg.legType === 'outbound' ? '\u53bb\u7a0b' : '\u56de\u7a0b'}</td></tr>
+    <tr><th>{'\u6d3e\u8eca\u55ae'}</th><td>{requestNumbers.join(' / ') || '\u2014'}</td></tr>
+    <tr><th>{'\u7533\u8acb\u4eba\uff0f\u55ae\u4f4d'}</th><td>{requests.length ? requests.map((request) => <div className="trip-record-request-detail" key={request.id}>{request.requesterName || '\u2014'} / {request.unitName || '\u2014'}</div>) : '\u2014'}</td></tr>
+    <tr><th>{'\u985e\u5225'}</th><td>{categories.join(' / ') || '\u2014'}</td></tr>
+    <tr><th>{'\u4f4f\u6c11\u6848\u865f'}</th><td>{requests.map((request) => request.caseNo).filter(Boolean).join(' / ') || '\u2014'}</td></tr>
+    <tr><th>{'\u884c\u7a0b\uff0f\u4e58\u5ba2'}</th><td>{route} / {passengerCount} {'\u4eba'}</td></tr>
+    <tr><th>{'\u9810\u7d04\u6642\u6bb5\uff0f\u8cbb\u7528'}</th><td>{requests.length ? requests.map((request) => <div className="trip-record-request-detail" key={request.id}>{formatTaipeiInterval(request.startTime, request.endTime)} / {request.paymentType === 'public' ? '\u516c\u8cbb' : request.paymentType === 'private' ? '\u81ea\u8cbb' : '\u2014'}</div>) : '\u2014'}</td></tr>
+    <tr><th>{'\u4f4f\u6c11\uff0f\u91ab\u7642\u9662\u6240'}</th><td>{requests.length ? requests.map((request) => <div className="trip-record-request-detail" key={request.id}>{request.residentName || '\u2014'} / {request.medicalInstitutionName || '\u2014'}</div>) : '\u2014'}</td></tr>
+    <tr><th>{'\u806f\u7d61\u96fb\u8a71'}</th><td>{requests.map((request) => request.contactPhone).filter(Boolean).join(' / ') || '\u2014'}</td></tr>
+    <tr><th>{'\u81ea\u99d5\u99d5\u99db\uff0f\u50b3\u67d3\u75c5'}</th><td>{requests.length ? requests.map((request) => <div className="trip-record-request-detail" key={request.id}>{request.selfDriveDriverName || '\u2014'} / {request.hasInfectiousDisease ? '\u662f' : '\u5426'}</div>) : '\u2014'}</td></tr>
+    <tr><th>{'\u7533\u8acb\u5099\u8a3b'}</th><td>{requests.map((request) => request.notes).filter(Boolean).join(' / ') || '\u2014'}</td></tr>
+    <tr><th>{'\u8eca\u8f1b\uff0f\u99d5\u99db'}</th><td>{leg.plateNo || '\u2014'} / {leg.driverName || '\u2014'}</td></tr>
+    <tr><th>{'\u9810\u5b9a\u7528\u8eca\u6642\u9593'}</th><td>{formatTaipeiInterval(leg.scheduledStartTime, leg.scheduledEndTime)}</td></tr>
+    <tr><th>{'\u5be6\u969b\u57f7\u884c\u6642\u9593'}</th><td>{paperExecutionTime}</td></tr>
+    <tr><th>{'\u51fa\u8eca\uff0f\u9084\u8eca\u91cc\u7a0b'}</th><td>{mileageText}</td></tr>
+    <tr><th>{'\u884c\u99db\u91cc\u7a0b'}</th><td>{distance == null ? '\u2014' : `${distance.toLocaleString('zh-TW')} km`}</td></tr>
+    <tr><th>{'\u52a0\u6cb9\u516c\u5347'}</th><td>{leg.fuelLiters == null ? '\u2014' : `${leg.fuelLiters} L`}</td></tr>
+    <tr><th>{'\u4ea4\u901a\u8cbb'}</th><td>{leg.transportFee == null ? '\u2014' : `${Number(leg.transportFee).toLocaleString('zh-TW')}`}</td></tr>
+    <tr><th>{'\u99d5\u99db\u52a0\u73ed\u6642\u6578\uff0f\u6642\u9593'}</th><td>{leg.overtimeHours == null ? '\u2014' : `${leg.overtimeHours} \u5c0f\u6642`} / {leg.overtimeTime || '\u2014'}</td></tr>
+    <tr><th>{'\u5171\u4e58\u4eba'}</th><td>{leg.coPassengers || '\u2014'}</td></tr>
+    <tr><th>{'\u57f7\u884c\u55ae\u5099\u8a3b'}</th><td>{execution.notes || '\u2014'}</td></tr>
+  </tbody></table></div>;
+}
+function TripRecordDialog({ execution, leg, onClose }) {
+  useEffect(() => {
+    const closeOnEscape = (event) => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [onClose]);
+  return <div className="edit-dialog-backdrop trip-record-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="edit-dialog trip-record-dialog" role="dialog" aria-modal="true" aria-labelledby="trip-record-dialog-title">
+      <div className="panel-heading"><div><p className="panel-kicker">COMPLETED TRIP</p><h2 id="trip-record-dialog-title">{'\u57f7\u884c\u55ae'} {execution.executionNo} <span>{leg.legType === 'outbound' ? '\u53bb\u7a0b' : '\u56de\u7a0b'}</span></h2></div><button className="icon-button" type="button" title="\u95dc\u9589" aria-label="\u95dc\u9589\u5b8c\u6574\u5167\u5bb9" onClick={onClose}><X size={16} /></button></div>
+      <TripPaperTable execution={execution} leg={leg} />
+    </section>
+  </div>;
 }
 function formatDate(value, options = {}) {
   if (!value) return '未設定';
@@ -164,8 +462,23 @@ function formatDate(value, options = {}) {
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'Asia/Taipei',
     ...options,
   }).format(date);
+}
+function formatTaipeiInterval(startValue, endValue) {
+  const start = getTaipeiDocumentDateTime(startValue);
+  const end = getTaipeiDocumentDateTime(endValue);
+  const shortDate = (value) => {
+    const match = value.match(/^\d{4}-(\d{2})-(\d{2})$/);
+    return match ? `${Number(match[1])}/${Number(match[2])}` : value;
+  };
+  if (!start.date) return '\u2014';
+  if (!end.date || !end.time) return `${shortDate(start.date)} ${start.time}`.trim();
+  const startLabel = `${shortDate(start.date)} ${start.time}`.trim();
+  const endLabel = start.date === end.date ? end.time : `${shortDate(end.date)} ${end.time}`;
+  return `${startLabel}\u2013${endLabel}`;
 }
 function toDateTimeInput(value) {
   if (!value) return '';
@@ -173,18 +486,23 @@ function toDateTimeInput(value) {
   if (Number.isNaN(date.getTime())) return '';
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
-function formatAuditDetails(audit) {
+function formatAuditDetails(audit, vehicles = [], persons = []) {
   try {
     const details = JSON.parse(audit.details);
+    const vehicleName = (id) => vehicles.find((item) => Number(item.id) === Number(id))?.plate_no || (id ? `車輛 ${id}` : '未指定');
+    const driverName = (id) => persons.find((item) => Number(item.id) === Number(id))?.name || (id ? `駕駛 ${id}` : '未指定');
+    if (audit.action === 'assign' && details.vehicleId != null) {
+      return `安排車輛：${vehicleName(details.vehicleId)}；駕駛：${driverName(details.driverPersonId)}；預定時間：${details.scheduledStartTime || '未指定'} 至 ${details.scheduledEndTime || '未指定'}`;
+    }
     if (audit.action === 'cancel') {
       return `取消原因：${details.reason || '未提供'}；原安排：${details.vehicle || '未指定車輛'} / ${details.driver || '未指定駕駛'}`;
     }
-    if (audit.action === 'reassign') {
+    if (audit.action === 'reassign' || audit.action === 'assign') {
       const from = details.from || {};
       const to = details.to || {};
       return `車輛 ${from.vehicle || '—'} → ${to.vehicle || '—'}；駕駛 ${from.driver || '—'} → ${to.driver || '—'}`;
     }
-    return audit.details;
+    return typeof details === 'string' ? details : Object.entries(details).map(([key, value]) => `${key}：${value}`).join('；');
   } catch {
     return audit.details;
   }
@@ -220,18 +538,39 @@ function EmptyState({ title, message }) {
     </div>
   );
 }
+function MasterListDialog({ title, search, onSearch, onClose, children }) {
+  return <div className="edit-dialog-backdrop master-list-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="edit-dialog master-list-dialog" role="dialog" aria-modal="true" aria-labelledby="master-list-title">
+      <div className="panel-heading"><div><p className="panel-kicker">MASTER DATA</p><h2 id="master-list-title">{title}</h2></div><button className="icon-button" type="button" title="返回" aria-label="返回基礎資料" onClick={onClose}><X size={16} /></button></div>
+      <label className="search-box master-detail-search"><Search size={16} /><input value={search} onChange={onSearch} placeholder={`搜尋${title}`} /></label>
+      <div className="master-detail-list">{children}</div>
+    </section>
+  </div>;
+}
 function App() {
   const [activePage, setActivePage] = useState('overview');
+  const [masterListDetail, setMasterListDetail] = useState('');
+  const [pendingQueueOpen, setPendingQueueOpen] = useState(false);
   const [authUser, setAuthUser] = useState(null);
   const [loginForm, setLoginForm] = useState({ username: '', password: '' });
   const [loginMessage, setLoginMessage] = useState('');
   const [loginPending, setLoginPending] = useState(false);
   const [dashboard, setDashboard] = useState(null);
   const [requests, setRequests] = useState([]);
+  const [printRequest, setPrintRequest] = useState(null);
   const [driverLeaves, setDriverLeaves] = useState([]);
   const [driverOvertime, setDriverOvertime] = useState([]);
-  const [driverRecordForm, setDriverRecordForm] = useState({ type: 'leave', driverPersonId: '', startDate: '', endDate: '', workDate: '', startTime: '', endTime: '', hours: '', reason: '' });
+  const [driverLeaveForm, setDriverLeaveForm] = useState(emptyDriverLeaveForm);
+  const [driverOvertimeForm, setDriverOvertimeForm] = useState(emptyDriverOvertimeForm);
+  const [driverAttendance, setDriverAttendance] = useState([]);
+  const [attendanceYear, setAttendanceYear] = useState(String(new Date().getFullYear()));
+  const [attendanceAllowances, setAttendanceAllowances] = useState({});
+  const [attendanceMessage, setAttendanceMessage] = useState({ error: '', success: '' });
+  const [savingAllowanceId, setSavingAllowanceId] = useState(null);
   const [dispatches, setDispatches] = useState([]);
+  const [executions, setExecutions] = useState([]);
+  const [executionFilters, setExecutionFilters] = useState({ date: '', status: '', vehicleId: '', driverId: '', query: '' });
+  const [executionDetailId, setExecutionDetailId] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
   const [vehicles, setVehicles] = useState([]);
   const [units, setUnits] = useState([]);
@@ -258,15 +597,14 @@ function App() {
   const [savingVehicle, setSavingVehicle] = useState(false);
   const [assigningRequestId, setAssigningRequestId] = useState(null);
   const [dispatchForm, setDispatchForm] = useState(emptyDispatchForm);
-  const [executionForm, setExecutionForm] = useState({ vehicleId: '', driverPersonId: '', outboundIds: [], returnIds: [], outboundStart: '', outboundEnd: '', returnStart: '', returnEnd: '', notes: '' });
+  const [executionForm, setExecutionForm] = useState(emptyExecutionForm);
+  const [executionCreateForm, setExecutionCreateForm] = useState(emptyExecutionCreateForm);
+  const [executionEditingId, setExecutionEditingId] = useState(null);
   const [dispatchError, setDispatchError] = useState('');
   const [dispatchSuccess, setDispatchSuccess] = useState('');
   const [savingDispatch, setSavingDispatch] = useState(false);
   const [tripUpdatingId, setTripUpdatingId] = useState(null);
   const [tripMessage, setTripMessage] = useState({ error: '', success: '' });
-  const [mileageDialog, setMileageDialog] = useState(null);
-  const [mileageValue, setMileageValue] = useState('');
-  const [mileageDialogError, setMileageDialogError] = useState('');
   const [reassigningDispatchId, setReassigningDispatchId] = useState(null);
   const [reassignmentForm, setReassignmentForm] = useState(emptyDispatchForm);
   const [reassignmentError, setReassignmentError] = useState('');
@@ -277,7 +615,11 @@ function App() {
   const [calendarDate, setCalendarDate] = useState(() => new Date());
   const [calendarResourceMode, setCalendarResourceMode] = useState('vehicle');
   const [selectedCalendarDispatch, setSelectedCalendarDispatch] = useState(null);
+  const [selectedTripRecord, setSelectedTripRecord] = useState(null);
   const [accountForm, setAccountForm] = useState({ username: '', email: '', password: '', roleIds: [], personId: '', status: 'active' });
+  const [resetConfirmation, setResetConfirmation] = useState('');
+  const [resetMessage, setResetMessage] = useState({ error: '', success: '' });
+  const [resettingData, setResettingData] = useState(false);
   const [accountMessage, setAccountMessage] = useState({ error: '', success: '' });
   const [savingAccount, setSavingAccount] = useState(false);
   const [editingRecord, setEditingRecord] = useState(null);
@@ -319,11 +661,10 @@ function App() {
         vehicles: fetch('/api/vehicles'),
       };
       if (canManageMasterData) endpoints.medicalInstitutions = fetch('/api/medical-institutions');
-      if (canOperateFleet) {
-        endpoints.dashboard = fetch('/api/reports/dashboard');
-        endpoints.auditLogs = fetch('/api/audit-logs');
-      }
-      if (currentRoleCodes.some((role) => ['admin', 'administrative_admin', 'dispatcher', 'driver'].includes(role))) {
+      if (canOperateFleet) endpoints.dashboard = fetch('/api/reports/dashboard');
+      if (canOperateFleet || currentRoleCodes.includes('driver')) endpoints.auditLogs = fetch('/api/audit-logs');
+      if (currentRoleCodes.some((role) => ['admin', 'administrative_admin', 'dispatcher', 'driver'].includes(role))) endpoints.executions = fetch('/api/executions');
+      if (currentRoleCodes.some((role) => ['admin', 'administrative_admin', 'driver'].includes(role))) {
         endpoints.driverLeaves = fetch('/api/driver-leaves');
         endpoints.driverOvertime = fetch('/api/driver-overtime');
       }
@@ -347,6 +688,7 @@ function App() {
       setDriverLeaves(data.driverLeaves || []);
       setDriverOvertime(data.driverOvertime || []);
       setDispatches(data.dispatches || []);
+      setExecutions(data.executions || []);
       setUnits(data.units || []);
       setMedicalInstitutions(data.medicalInstitutions || []);
       setPersons(data.persons || []);
@@ -363,9 +705,29 @@ function App() {
       setRefreshing(false);
     }
   }
+  async function loadDriverAttendance(year = attendanceYear) {
+    if (!/^(20\d{2}|2100)$/.test(String(year))) return;
+    try {
+      const response = await fetch(`/api/driver-attendance?year=${encodeURIComponent(year)}`);
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '讀取駕駛差勤統計失敗。');
+      setDriverAttendance(result);
+      setAttendanceMessage({ error: '', success: '' });
+    } catch (failure) {
+      setAttendanceMessage({ error: failure.message || '讀取駕駛差勤統計失敗。', success: '' });
+    }
+  }
   useEffect(() => {
-    if (window.location.pathname !== '/book') loadData();
+    if (window.location.pathname === '/book') window.history.replaceState(null, '', '/booking');
+    else if (window.location.pathname !== '/booking') loadData();
   }, []);
+  const attendanceRoleKey = authUser?.roleCodes?.join(',') || authUser?.roleCode || '';
+  useEffect(() => {
+    if (['admin', 'administrative_admin', 'driver'].some((role) => attendanceRoleKey.split(',').includes(role))) loadDriverAttendance(attendanceYear);
+  }, [attendanceYear, attendanceRoleKey]);
+  useEffect(() => {
+    setAttendanceAllowances(Object.fromEntries(driverAttendance.map((row) => [row.driver_person_id, String(row.special_leave_allotted)])));
+  }, [driverAttendance]);
   async function submitLogin(event) {
     event.preventDefault();
     setLoginPending(true);
@@ -393,6 +755,7 @@ function App() {
     setDashboard(null);
     setRequests([]);
     setDispatches([]);
+    setExecutions([]);
     setUnits([]);
     setMedicalInstitutions([]);
     setPersons([]);
@@ -402,53 +765,158 @@ function App() {
     setAuditLogs([]);
     setError('');
     setEditingRecord(null);
+    setExecutionEditingId(null);
+    setExecutionForm(emptyExecutionForm());
     setEntityForm({});
     setEntityMessage({ error: '', success: '' });
     setActivePage('overview');
     setLoading(false);
   }
-  async function submitExecution(event) {
+  async function resetTestData(event) {
     event.preventDefault();
-    const legs = [
-      { legType: 'outbound', requestLegIds: executionForm.outboundIds.map(Number), scheduledStartTime: executionForm.outboundStart.replace('T', ' '), scheduledEndTime: executionForm.outboundEnd.replace('T', ' ') },
-      { legType: 'return', requestLegIds: executionForm.returnIds.map(Number), scheduledStartTime: executionForm.returnStart.replace('T', ' '), scheduledEndTime: executionForm.returnEnd.replace('T', ' ') },
-    ];
-    const response = await fetch('/api/executions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vehicleId: Number(executionForm.vehicleId), driverPersonId: Number(executionForm.driverPersonId), notes: executionForm.notes, legs }) });
-    const result = await response.json();
-    if (!response.ok) { setDispatchError(result.message || '建立執行單失敗'); return; }
-    setDispatchError(''); setDispatchSuccess(`執行單 #${result.id} 已建立並關聯去程與回程預約`);
-    setExecutionForm({ vehicleId: '', driverPersonId: '', outboundIds: [], returnIds: [], outboundStart: '', outboundEnd: '', returnStart: '', returnEnd: '', notes: '' });
+    if (!isAdmin || resetConfirmation !== '重置測試資料' || resettingData) return;
+    setResettingData(true);
+    setResetMessage({ error: '', success: '' });
+    try {
+      const response = await fetch('/api/admin/reset-test-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmation: resetConfirmation }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `重置資料失敗（${response.status}）`);
+      setResetConfirmation('');
+      setResetMessage({ error: '', success: result.message || '測試資料已重置。' });
+      await loadData({ quiet: true });
+    } catch (failure) {
+      setResetMessage({ error: failure.message || '重置測試資料失敗。', success: '' });
+    } finally {
+      setResettingData(false);
+    }
+  }
+  async function submitExecution(event) {
+    event.preventDefault(); setDispatchError('');
+    if (!executionEditingId) {
+      if (!executionCreateForm.dispatchId) { setDispatchError('請先選擇派車單。'); return; }
+      try {
+        const response = await fetch(`/api/dispatches/${executionCreateForm.dispatchId}/executions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sharedDispatchLegIds: executionCreateForm.sharedDispatchLegIds }) });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.message || `建立執行單失敗（${response.status}）`);
+        const executionNumbers = (result.executions || []).map((execution) => execution.executionNo).filter(Boolean);
+        setDispatchSuccess(`已建立執行單 ${executionNumbers.join('、')}`);
+        setExecutionCreateForm(emptyExecutionCreateForm());
+        await loadData({ quiet: true });
+      } catch (failure) { setDispatchError(failure.message || '建立執行單失敗'); }
+      return;
+    }
+    const leg = executionForm.leg;
+    const legs = [{ ...leg, legType: executionForm.legType, vehicleId: Number(leg.vehicleId), driverPersonId: leg.driverPersonId ? Number(leg.driverPersonId) : null, scheduledStartTime: leg.scheduledStartTime.replace('T', ' ') + ':00', scheduledEndTime: leg.scheduledEndTime.replace('T', ' ') + ':00' }];
+    try {
+      const response = await fetch(executionEditingId ? `/api/executions/${executionEditingId}` : '/api/executions', { method: executionEditingId ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notes: executionForm.notes, legs }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `儲存執行單失敗（${response.status}）`);
+      setDispatchSuccess(executionEditingId ? `執行單 ${result.executionNo} 已更新` : `執行單 ${result.executionNo} 已建立`);
+      setExecutionForm(emptyExecutionForm()); setExecutionEditingId(null); await loadData({ quiet: true });
+    } catch (failure) { setDispatchError(failure.message || '建立執行單失敗'); }
+  }
+  function openLinkedExecution(executionNo) {
+    setExecutionFilters({ date: '', status: '', vehicleId: '', driverId: '', query: executionNo });
+    setActivePage('executions');
+  }
+  function openLinkedDispatch(requestNo) {
+    setSearch(requestNo || '');
+    setDispatchView('list');
+    setActivePage('dispatches');
+  }
+  function editExecution(execution) {
+    const leg = (execution.legs || [])[0];
+    setExecutionEditingId(execution.id);
+    setExecutionForm({ legType: leg?.legType || 'outbound', leg: leg ? { dispatchLegIds: (leg.dispatches || []).map((item) => String(item.dispatchLegId)), vehicleId: String(leg.vehicleId || ''), driverPersonId: activeDrivers.some((person) => Number(person.id) === Number(leg.driverPersonId)) ? String(leg.driverPersonId) : '', scheduledStartTime: toDateTimeInput(leg.scheduledStartTime), scheduledEndTime: toDateTimeInput(leg.scheduledEndTime) } : emptyExecutionSegment(), notes: execution.notes || '' });
+    setDispatchError('');
+  }
+  async function cancelExecution(execution) {
+    const reason = window.prompt(`取消執行單 ${execution.executionNo} 的原因`);
+    if (reason == null || !reason.trim()) return;
+    setTripMessage({ error: '', success: '' });
+    try {
+      const response = await fetch(`/api/executions/${execution.id}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: reason.trim() }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `取消執行單失敗（${response.status}）`);
+      if (Number(executionEditingId) === Number(execution.id)) { setExecutionEditingId(null); setExecutionForm(emptyExecutionForm()); }
+      setTripMessage({ error: '', success: `執行單 ${execution.executionNo} 已取消，派車明細已可重新安排。` });
+      await loadData({ quiet: true });
+    } catch (failure) { setTripMessage({ error: failure.message || '取消執行單失敗', success: '' }); }
+  }
+  async function submitDriverLeave(event) {
+    event.preventDefault(); setError('');
+    const response = await fetch('/api/driver-leaves', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      driverPersonId: driverLeaveForm.driverPersonId || undefined, leaveType: driverLeaveForm.leaveType, leaveDate: driverLeaveForm.leaveDate,
+      leaveHours: Number(driverLeaveForm.leaveHours), startTime: driverLeaveForm.startTime, endTime: driverLeaveForm.endTime,
+      substitutePersonId: driverLeaveForm.substitutePersonId || null,
+    }) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) { setError(result.message || '送出請假申請失敗。'); return; }
+    setDriverLeaveForm(emptyDriverLeaveForm());
     await loadData({ quiet: true });
   }
-  async function submitDriverRecord(event) {
-    event.preventDefault();
-    const isLeave = driverRecordForm.type === 'leave';
-    const url = isLeave ? '/api/driver-leaves' : '/api/driver-overtime';
-    const body = isLeave
-      ? { driverPersonId: driverRecordForm.driverPersonId || undefined, startDate: driverRecordForm.startDate, endDate: driverRecordForm.endDate, reason: driverRecordForm.reason }
-      : { driverPersonId: driverRecordForm.driverPersonId || undefined, workDate: driverRecordForm.workDate, startTime: driverRecordForm.startTime.replace('T', ' '), endTime: driverRecordForm.endTime.replace('T', ' '), hours: Number(driverRecordForm.hours), reason: driverRecordForm.reason };
-    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const result = await response.json();
-    if (!response.ok) { setError(result.message || '送出申請失敗'); return; }
-    setDriverRecordForm((current) => ({ ...current, startDate: '', endDate: '', workDate: '', startTime: '', endTime: '', hours: '', reason: '' }));
+  async function submitDriverOvertime(event) {
+    event.preventDefault(); setError('');
+    const response = await fetch('/api/driver-overtime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      driverPersonId: driverOvertimeForm.driverPersonId || undefined, overtimeType: driverOvertimeForm.overtimeType, workDate: driverOvertimeForm.workDate,
+      startTime: driverOvertimeForm.startTime, endTime: driverOvertimeForm.endTime, hours: Number(driverOvertimeForm.hours), reason: driverOvertimeForm.reason.trim(),
+    }) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) { setError(result.message || '送出加班紀錄失敗。'); return; }
+    setDriverOvertimeForm(emptyDriverOvertimeForm());
     await loadData({ quiet: true });
+  }
+  async function saveDriverAllowance(driverPersonId) {
+    setSavingAllowanceId(driverPersonId); setAttendanceMessage({ error: '', success: '' });
+    try {
+      const response = await fetch('/api/driver-attendance/allowance', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ driverPersonId, year: Number(attendanceYear), allottedHours: Number(attendanceAllowances[driverPersonId] ?? 0) }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '儲存特休額度失敗。');
+      await loadDriverAttendance(attendanceYear);
+      setAttendanceMessage({ error: '', success: '特休額度已儲存。' });
+    } catch (failure) { setAttendanceMessage({ error: failure.message || '儲存特休額度失敗。', success: '' }); }
+    finally { setSavingAllowanceId(null); }
   }
   async function reviewDriverRecord(kind, id, status) {
     const response = await fetch(`/api/driver-${kind}/${id}/review`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
     const result = await response.json();
     if (!response.ok) { setError(result.message || '審核失敗'); return; }
     await loadData({ quiet: true });
+    if (['admin', 'administrative_admin'].some((role) => (authUser?.roleCodes || [authUser?.roleCode]).includes(role))) await loadDriverAttendance(attendanceYear);
   }
   async function requestAction(request, action, body) {
     const url = action === 'status' ? `/api/requests/${request.id}/status`
       : action === 'review' ? `/api/requests/${request.id}/cancellation-review`
-        : `/api/requests/${request.id}/cancel`;
+        : action === 'void' ? `/api/requests/${request.id}/void`
+          : `/api/requests/${request.id}/cancel`;
     try {
       const response = await fetch(url, { method: action === 'status' ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.message || '案件操作失敗');
+      if (!response.ok) throw new Error(result.message || '派車單操作失敗');
       await loadData({ quiet: true });
     } catch (actionError) { setError(actionError.message); }
+  }
+  function printSavedRequest(request) {
+    const values = {
+      unitId: request.unitId || request.unit_id, requesterName: request.requester_name || request.created_by_name || request.requesterName || '',
+      selfDrive: request.bookingType === 'self_drive' || request.booking_type === 'self_drive' ? 'yes' : 'no',
+      hasInfectiousDisease: request.hasInfectiousDisease || request.has_infectious_disease ? 'yes' : 'no',
+      useDate: getTaipeiDocumentDateTime(request.startTime || request.start_time).date,
+      startTime: getTaipeiDocumentDateTime(request.startTime || request.start_time).time, endTime: getTaipeiDocumentDateTime(request.endTime || request.end_time).time,
+      tripType: request.tripType || request.trip_type || 'single', requestCategory: request.requestCategory || request.request_category || '',
+      caseNo: request.caseNo || request.case_no || '',
+      residentName: request.residentName || request.resident_name || '', paymentType: request.paymentType || request.payment_type || '',
+      destination: request.destination || '', notes: request.notes || '',
+    };
+    const record = { request, values, unitName: request.unit_name || request.unitName || '', medicalInstitutionName: request.medical_institution_name || request.medicalInstitutionName || '' };
+    setPrintRequest(record);
+    document.body.classList.add('request-paper-print');
+    setTimeout(() => window.print(), 100);
+    window.addEventListener('afterprint', () => { document.body.classList.remove('request-paper-print'); setPrintRequest(null); }, { once: true });
   }
   async function submitUnit(event) {
     event.preventDefault();
@@ -567,41 +1035,39 @@ function App() {
     setDispatchError('');
     setDispatchSuccess('');
   }
+  async function saveDispatchAssignment(dispatchId, payload) {
+    let response = await fetch(`/api/dispatches/${dispatchId}/reassign`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    let result = await response.json().catch(() => ({}));
+    if (response.status === 409 && result.warning) {
+      const conflictHint = result.conflict?.requestNo ? `\n${result.conflict.requestNo}` : '';
+      if (!window.confirm(`${result.warning}${conflictHint}`)) throw new Error('\u5df2\u53d6\u6d88\u5b89\u6392\u3002');
+      response = await fetch(`/api/dispatches/${dispatchId}/reassign`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, allowOverlap: true }),
+      });
+      result = await response.json().catch(() => ({}));
+    }
+    if (!response.ok) throw new Error(result.message || `\u5b89\u6392\u6d3e\u8eca\u5931\u6557\uff08${response.status}\uff09`);
+    return result;
+  }
   async function submitDispatch(event, request) {
-    event.preventDefault();
-    setDispatchError('');
-    setDispatchSuccess('');
+    event.preventDefault(); setDispatchError(''); setDispatchSuccess('');
     if (new Date(dispatchForm.scheduledEndTime) <= new Date(dispatchForm.scheduledStartTime)) {
-      setDispatchError('預計還車時間必須晚於出車時間。');
-      return;
+      setDispatchError('\u6d3e\u8eca\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002'); return;
     }
     setSavingDispatch(true);
     try {
-      const driverPersonId = request.bookingType === 'self_drive'
-        ? request.actualDriverPersonId
-        : Number(dispatchForm.driverPersonId);
-      const response = await fetch(`/api/requests/${request.id}/dispatch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          vehicleId: Number(dispatchForm.vehicleId),
-          driverPersonId,
-          dispatchStatus: 'assigned',
-          scheduledStartTime: `${dispatchForm.scheduledStartTime.replace('T', ' ')}:00`,
-          scheduledEndTime: `${dispatchForm.scheduledEndTime.replace('T', ' ')}:00`,
-          notes: dispatchForm.notes.trim(),
-        }),
+      const driverPersonId = request.bookingType === 'self_drive' ? null : Number(dispatchForm.driverPersonId);
+      const result = await saveDispatchAssignment(request.pendingDispatchId, {
+        vehicleId:Number(dispatchForm.vehicleId), driverPersonId,
+        scheduledStartTime:`${dispatchForm.scheduledStartTime.replace('T',' ')}:00`,
+        scheduledEndTime:`${dispatchForm.scheduledEndTime.replace('T',' ')}:00`, notes:dispatchForm.notes.trim(),
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.message || `派車失敗（${response.status}）`);
-      setDispatchSuccess(`案件 ${request.requestNo} 已完成派車。`);
-      setAssigningRequestId(null);
-      await loadData({ quiet: true });
-    } catch (submitError) {
-      setDispatchError(submitError.message || '派車失敗，請檢查時段及資源。');
-    } finally {
-      setSavingDispatch(false);
-    }
+      setDispatchSuccess(`\u6d3e\u8eca\u55ae ${request.requestNo} \u5df2\u5b89\u6392\u3002`);
+      setAssigningRequestId(null); setTripMessage({error:result.warning||'',success:''}); await loadData({quiet:true});
+    } catch (failure) { setDispatchError(failure.message||'\u5b89\u6392\u6d3e\u8eca\u5931\u6557\uff0c\u8acb\u7a0d\u5f8c\u518d\u8a66\u3002'); }
+    finally { setSavingDispatch(false); }
   }
   async function submitAccount(event) {
     event.preventDefault();
@@ -711,7 +1177,7 @@ function App() {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.message || `取消派車失敗（${response.status}）`);
-      setTripMessage({ error: '', success: '已取消派車，案件重新回到待安排清單。' });
+      setTripMessage({ error: '', success: '已取消派車單重新回到待安排清單。' });
       setReassigningDispatchId(null);
       await loadData({ quiet: true });
     } catch (cancelError) {
@@ -728,8 +1194,8 @@ function App() {
       ...emptyDispatchForm,
       vehicleId: String(dispatch.vehicleId || ''),
       driverPersonId: String(dispatch.driverPersonId || ''),
-      scheduledStartTime: toDateTimeInput(dispatch.scheduledStartTime),
-      scheduledEndTime: toDateTimeInput(dispatch.scheduledEndTime),
+      scheduledStartTime: toDateTimeInput(dispatch.scheduledStartTime || dispatch.legs?.find((leg) => leg.legType === 'outbound')?.scheduledStartTime || dispatch.legs?.[0]?.scheduledStartTime),
+      scheduledEndTime: toDateTimeInput(dispatch.scheduledEndTime || dispatch.legs?.find((leg) => leg.legType === 'outbound')?.scheduledEndTime || dispatch.legs?.[0]?.scheduledEndTime),
       notes: dispatch.notes || '',
     });
   }
@@ -738,85 +1204,35 @@ function App() {
     setReassignmentError('');
     setReassignmentSuccess('');
     if (new Date(reassignmentForm.scheduledEndTime) <= new Date(reassignmentForm.scheduledStartTime)) {
-      setReassignmentError('重排後的還車時間必須晚於出車時間。');
+      setReassignmentError('\u6d3e\u8eca\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002');
       return;
     }
     try {
-      const response = await fetch(`/api/dispatches/${dispatch.id}/reassign`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          vehicleId: Number(reassignmentForm.vehicleId),
-          driverPersonId: Number(reassignmentForm.driverPersonId),
-          scheduledStartTime: `${reassignmentForm.scheduledStartTime.replace('T', ' ')}:00`,
-          scheduledEndTime: `${reassignmentForm.scheduledEndTime.replace('T', ' ')}:00`,
-          notes: reassignmentForm.notes.trim(),
-        }),
+      const result = await saveDispatchAssignment(dispatch.id, {
+        vehicleId: Number(reassignmentForm.vehicleId),
+        driverPersonId: reassignmentForm.driverPersonId ? Number(reassignmentForm.driverPersonId) : null,
+        scheduledStartTime: `${reassignmentForm.scheduledStartTime.replace('T', ' ')}:00`,
+        scheduledEndTime: `${reassignmentForm.scheduledEndTime.replace('T', ' ')}:00`,
+        notes: reassignmentForm.notes.trim(),
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.message || `重排派車失敗（${response.status}）`);
-      setReassignmentSuccess('已更新派車重排。');
+      setReassignmentSuccess('\u6d3e\u8eca\u55ae\u5df2\u5b89\u6392\u66f4\u65b0\u3002');
       setReassigningDispatchId(null);
-      setTripMessage({ error: '', success: '已完成派車重排。' });
+      setTripMessage({ error: result.warning || '', success: '\u6d3e\u8eca\u5df2\u66f4\u65b0\u3002' });
       await loadData({ quiet: true });
-    } catch (reassignmentErrorObject) {
-      setReassignmentError(reassignmentErrorObject.message || '重排派車失敗，請稍後再試。');
-    }
-  }
-  function openMileageDialog(dispatch, tripStatus) {
-    setMileageDialog({ dispatchId: dispatch.id, tripStatus });
-    setMileageValue(tripStatus === 'completed' && dispatch.startMileage != null ? String(dispatch.startMileage) : '');
-    setMileageDialogError('');
-  }
-  async function submitMileageReading(event) {
-    event.preventDefault();
-    const reading = Number(mileageValue);
-    if (!/^\d+$/.test(mileageValue) || !Number.isSafeInteger(reading)) {
-      setMileageDialogError('請輸入有效的整數里程，且不得小於 0。');
-      return;
-    }
-    const dispatch = dispatches.find((item) => Number(item.id) === Number(mileageDialog.dispatchId));
-    if (!dispatch) {
-      setMileageDialogError('找不到派車資料，請重新整理後再試。');
-      return;
-    }
-    const succeeded = await updateTripStatus(dispatch, mileageDialog.tripStatus, reading);
-    if (succeeded) setMileageDialog(null);
-  }
-  async function updateTripStatus(dispatch, tripStatus, mileage) {
-    setTripMessage({ error: '', success: '' });
-    setTripUpdatingId(dispatch.id);
-    const isDeparture = tripStatus === 'in_progress';
-    try {
-      const response = await fetch(`/api/dispatches/${dispatch.id}/execute`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tripStatus,
-          ...(isDeparture ? { startMileage: mileage } : { endMileage: mileage }),
-          eventType: isDeparture ? 'departed' : 'returned',
-          message: isDeparture ? '車輛已出發' : '車輛已歸還',
-        }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.message || `行程更新失敗（${response.status}）`);
-      setTripMessage({ error: '', success: isDeparture ? '已記錄出車，行程開始。' : '已記錄還車，行程完成。' });
-      await loadData({ quiet: true });
-      return true;
-    } catch (tripError) {
-      setTripMessage({ error: tripError.message || '行程更新失敗，請稍後再試。', success: '' });
-      setMileageDialogError(tripError.message || '行程更新失敗，請檢查里程讀數後再試。');
-      return false;
-    } finally {
-      setTripUpdatingId(null);
+    } catch (failure) {
+      setReassignmentError(failure.message || '\u66f4\u65b0\u6d3e\u8eca\u5931\u6557\u3002');
     }
   }
   const roleCodes = authUser?.roleCodes || (authUser?.roleCode ? [authUser.roleCode] : []);
   const hasRole = (...codes) => codes.some((code) => roleCodes.includes(code));
   const isAdmin = hasRole('admin');
-  const canOperateFleet = hasRole('admin', 'administrative_admin', 'dispatcher');
+  const canOperateFleet = hasRole('admin', 'administrative_admin', 'dispatcher', 'driver');
   const canExecuteTrips = hasRole('admin', 'administrative_admin', 'dispatcher', 'driver');
-  const rolePages = { admin: navigation.map((item) => item.id), administrative_admin: ['overview','master-data','master-data-2','requests','dispatches','dispatch-history','trips','driver-records','reports'], dispatcher: ['overview','requests','dispatches','dispatch-history','trips','driver-records','reports'], driver: ['overview','dispatches','trips','driver-records'] };
+  const canManageDriverRecords = hasRole('admin', 'administrative_admin');
+  const canViewDriverAttendance = canManageDriverRecords || hasRole('driver');
+  const canViewReports = hasRole('admin', 'administrative_admin', 'dispatcher');
+  const dispatchPages = ['overview','requests','dispatches','executions','dispatch-history','trips'];
+  const rolePages = { admin: navigation.map((item) => item.id), administrative_admin: [...dispatchPages,'driver-attendance','reports','master-data','master-data-2'], dispatcher: [...dispatchPages,'reports'], driver: [...dispatchPages,'driver-leave','driver-overtime','driver-attendance'] };
   const visiblePageIds = new Set(roleCodes.flatMap((role) => rolePages[role] || []));
   const visibleNavigation = navigation.filter((item) => visiblePageIds.has(item.id));
   const canManageMasterData = hasRole('admin', 'administrative_admin');
@@ -825,17 +1241,37 @@ function App() {
   const bookingUnits = activeUnits;
   const activePersons = persons.filter((person) => person.status === 'active');
   const availableVehicles = vehicles.filter((vehicle) => vehicle.status === 'available');
-  const activeDrivers = activePersons;
+  const isDriver = (person) => Boolean(person?.is_eligible_driver);
+  const activeDrivers = activePersons.filter(isDriver);
   const filteredUnits = units.filter((unit) => `${unit.name}`.toLowerCase().includes(search.toLowerCase()));
   const filteredPersons = persons.filter((person) => `${person.name}`.toLowerCase().includes(search.toLowerCase()));
   const filteredVehicles = vehicles.filter((vehicle) => `${vehicle.plate_no} ${vehicle.vehicle_type}`.toLowerCase().includes(search.toLowerCase()));
   const filteredInstitutions = medicalInstitutions.filter((item) => item.name.toLowerCase().includes(search.toLowerCase()));
   const waitingRequests = requests.filter((request) => ['submitted', 'pending', 'needs_correction', 'pending_correction', 'cancellation_requested'].includes(request.status));
   const activeTrips = dispatches.filter((dispatch) => ['assigned', 'in_progress'].includes(dispatch.tripStatus || dispatch.dispatchStatus));
-  const completedTrips = dispatches.filter((dispatch) => (dispatch.tripStatus || dispatch.dispatchStatus) === 'completed');
+  const completedTrips = executions.filter((execution) => execution.status === 'completed');
   const requestsById = new Map(requests.map((request) => [Number(request.id), request]));
-  const dispatchedRequestIds = new Set(dispatches.map((dispatch) => Number(dispatch.requestId)));
-  const pendingDispatchRequests = requests.filter((request) => ['submitted', 'pending'].includes(request.status) && !dispatchedRequestIds.has(Number(request.id)));
+  const executionCandidates = dispatches.flatMap((dispatch) => (dispatch.legs || [])
+    .filter((leg) => (!leg.executionId || Number(leg.executionId) === Number(executionEditingId)) && ['assigned','in_progress'].includes(dispatch.tripStatus || dispatch.dispatchStatus))
+    .map((leg) => ({ ...leg, dispatchId: dispatch.id, requestNo: (leg.requests || []).map((request) => request.requestNo).filter(Boolean).join('、') || dispatch.request_no, plateNo: dispatch.plate_no, vehicleId: dispatch.vehicleId, driverId: dispatch.driverPersonId, driverName: dispatch.driver_name,
+      passengerCount: (leg.requests || []).reduce((sum, request) => sum + Number(request.passengerCount || 0), 0) })));
+  const executionDispatchOptions = dispatches.filter((dispatch) => ['assigned','in_progress'].includes(dispatch.tripStatus || dispatch.dispatchStatus) && (dispatch.legs || []).some((leg) => !leg.executionId));
+  const selectedExecutionDispatch = executionDispatchOptions.find((dispatch) => String(dispatch.id) === String(executionCreateForm.dispatchId));
+  const selectedExecutionLegs = (selectedExecutionDispatch?.legs || []).filter((leg) => !leg.executionId);
+  const filteredExecutions = executions.filter((execution) => {
+    const legs = execution.legs || [];
+    const dispatchNumbers = legs.flatMap((leg) => (leg.dispatches || []).flatMap((item) => item.requestNumbers || [item.requestNo])).filter(Boolean).join(' ');
+    const matchesQuery = !executionFilters.query || `${execution.executionNo || ''} ${dispatchNumbers}`.toLowerCase().includes(executionFilters.query.toLowerCase());
+    return matchesQuery && (!executionFilters.status || execution.status === executionFilters.status)
+      && (!executionFilters.vehicleId || legs.some((leg) => String(leg.vehicleId || '') === executionFilters.vehicleId))
+      && (!executionFilters.driverId || legs.some((leg) => String(leg.driverPersonId || '') === executionFilters.driverId))
+      && (!executionFilters.date || legs.some((leg) => String(leg.scheduledStartTime || '').slice(0, 10) === executionFilters.date));
+  });
+
+  const selectedExecution = executions.find((execution) => Number(execution.id) === Number(executionDetailId));
+  const pendingDispatchRequests = dispatches.filter((dispatch) => dispatch.dispatchStatus === 'pending_assignment')
+    .map((dispatch) => ({ ...(requestsById.get(Number(dispatch.requestId)) || {}), pendingDispatchId: dispatch.id }))
+    .filter((request) => request.id && ['submitted', 'pending'].includes(request.status));
   const filteredPendingDispatchRequests = pendingDispatchRequests.filter((request) => {
     const text = `${request.requestNo} ${request.unit_name || ''} ${request.purpose} ${request.destination}`.toLowerCase();
     return text.includes(search.toLowerCase());
@@ -844,8 +1280,8 @@ function App() {
     const text = `${request.requestNo} ${request.unit_name || request.unitName || ''} ${request.purpose} ${request.destination}`.toLowerCase();
     return text.includes(search.toLowerCase());
   });
-  const filteredDispatches = dispatches.filter((dispatch) => {
-    const text = `${dispatch.request_no || ''} ${dispatch.plate_no || ''} ${dispatch.driver_name || ''}`.toLowerCase();
+  const filteredDispatches = dispatches.filter((dispatch) => dispatch.dispatchStatus !== 'pending_assignment').filter((dispatch) => {
+    const text = `${dispatch.id || ''} #${dispatch.id || ''} ${dispatch.request_no || ''} ${dispatch.plate_no || ''} ${dispatch.driver_name || ''}`.toLowerCase();
     return text.includes(search.toLowerCase());
   });
   const calendarDates = getCalendarDates(calendarDate, calendarView);
@@ -857,14 +1293,26 @@ function App() {
     : calendarDateLabel(calendarDates[0], { year: 'numeric', weekday: 'long' });
   const filteredDispatchAuditLogs = auditLogs
     .filter((audit) => audit.entityType === 'dispatch')
-    .filter((audit) => `${audit.entityId} ${audit.action} ${audit.actor} ${audit.details} ${audit.notes || ''}`.toLowerCase().includes(search.toLowerCase()));
-  const filteredCompletedTrips = completedTrips.filter((dispatch) => {
-    const request = requestsById.get(Number(dispatch.requestId));
-    const text = `${dispatch.request_no || ''} ${dispatch.plate_no || ''} ${dispatch.driver_name || ''} ${request?.unit_name || ''} ${request?.departureLocation || ''} ${request?.destination || ''} ${request?.purpose || ''}`.toLowerCase();
+    .filter((audit) => {
+      const dispatch = dispatches.find((item) => Number(item.id) === Number(audit.entityId));
+      return `${dispatch?.request_no || ''} ${audit.action} ${audit.actor} ${audit.details} ${audit.notes || ''}`.toLowerCase().includes(search.toLowerCase());
+    });
+  const filteredCompletedTrips = completedTrips.filter((execution) => {
+    const legs = execution.legs || [];
+    const linkedText = legs.flatMap((leg) => (leg.dispatches || []).flatMap((dispatch) => [
+      dispatch.requestNo,
+      dispatch.departureLocation,
+      dispatch.destination,
+      ...(dispatch.requests || []).flatMap((request) => [request.requestNo, request.unitName, request.purpose]),
+    ])).join(' ');
+    const text = `${execution.executionNo || ''} ${linkedText} ${legs.map((leg) => `${leg.plateNo || ''} ${leg.driverName || ''}`).join(' ')}`.toLowerCase();
     return text.includes(search.toLowerCase());
   });
   const filteredRoles = roles.filter((role) => `${role.name} ${role.description || ''}`.toLowerCase().includes(search.toLowerCase()));
   const filteredAccounts = accounts.filter((account) => `${account.username} ${account.email || ''} ${(account.role_names || []).join(' ')} ${account.person_name || ''}`.toLowerCase().includes(search.toLowerCase()));
+  const masterListTitles = { units: '單位資料', persons: '人員資料', vehicles: '車輛資料', institutions: '常用醫療院所', roles: '角色列表', accounts: '帳號列表' };
+  const masterListCounts = { units: filteredUnits.length, persons: filteredPersons.length, vehicles: filteredVehicles.length, institutions: filteredInstitutions.length, roles: filteredRoles.length, accounts: filteredAccounts.length };
+  const openMasterListDetail = (list) => { setSearch(''); setMasterListDetail(list); };
   const reportRows = requests
     .map((request) => {
       const matchingDispatch = dispatches.find((dispatch) => Number(dispatch.requestId) === Number(request.id));
@@ -895,12 +1343,12 @@ function App() {
     completed: reportRows.filter((request) => request.status === 'completed').length,
   };
   const currentDate = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'full' }).format(new Date());
-  if (window.location.pathname === '/book') return <PublicBookingForm />;
+  if (['/book', '/booking'].includes(window.location.pathname)) return <PublicBookingForm />;
   if (loading && !authUser) {
     return <main className="auth-shell"><section className="auth-panel"><span className="brand-mark"><CarFront size={22} /></span><p className="panel-kicker">FLEET OPERATIONS</p><h1>確認登入狀態</h1><p className="auth-subtitle">正在連線至公務車務系統…</p></section></main>;
   }
   if (!authUser) {
-    return (
+  return (
       <main className="auth-shell">
         <section className="auth-panel">
           <span className="brand-mark"><CarFront size={22} /></span>
@@ -922,12 +1370,98 @@ function App() {
               {loginPending ? '登入中…' : '登入'}
             </button>
           </form>
-          <p className="auth-footnote"><a href="/book">單位預約填寫表單（分享網址：/book）</a></p>
+          <p className="auth-footnote"><a href="/booking">單位預約填寫表單（分享網址：/booking）</a></p>
           <p className="auth-footnote">如尚未建立管理者帳號，請由系統主機執行初始設定。</p>
         </section>
       </main>
     );
   }
+  const renderPendingDispatchSummary = (request) => (
+    <article className="pending-request-summary" key={request.id}>
+      <div className="pending-request-primary"><strong>{request.requestNo}</strong><span>{request.unit_name || request.unitName || '\u672a\u63d0\u4f9b\u55ae\u4f4d'} / {request.created_by_name || '\u672a\u63d0\u4f9b\u7533\u8acb\u4eba'}</span></div>
+      <div className="pending-request-time"><strong>{request.destination || '\u672a\u63d0\u4f9b\u76ee\u7684\u5730'}</strong><span>{formatTaipeiInterval(request.startTime, request.endTime)}</span></div>
+      <div className="pending-request-details"><span>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose || '\u672a\u63d0\u4f9b\u985e\u5225'}</span><span>{request.requestedVehicleType || request.requested_vehicle_type || '\u672a\u6307\u5b9a\u8eca\u7a2e'} / {request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '\u4f86\u56de' : '\u55ae\u8d9f'} / {request.passengerCount || request.passenger_count || 1} {'\u4eba'}</span></div>
+      <StatusBadge status="pending_assignment" />
+    </article>
+  );
+  const renderPendingDispatchRequest = (request) => {
+                      const isExpanded = assigningRequestId === request.id;
+                      const isSelfDrive = request.bookingType === 'self_drive';
+                      const requestedVehicleType = request.requestedVehicleType || request.requested_vehicle_type;
+                      const requestVehicles = requestedVehicleType ? availableVehicles.filter((vehicle) => vehicle.vehicle_type === requestedVehicleType) : availableVehicles;
+                      return (
+                        <article className="dispatch-request-item" key={request.id}>
+                          <div className="dispatch-request-summary">
+                            <div className="dispatch-request-info">
+                              <strong>{request.requestNo}</strong>
+                              <span>{request.unit_name || '未提供單位'} · {request.created_by_name || '申請人'} · {isSelfDrive ? `自駕（${request.selfDriveDriverName || request.self_drive_driver_name || '駕駛未填'}）` : '機關派駕'}</span>
+                              <span>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose} · {request.requestedVehicleType || request.requested_vehicle_type || '車種未指定'} · {request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'}{request.hasInfectiousDisease || request.has_infectious_disease ? ' · 傳染病' : ''}</span>
+                              {(request.residentName || request.resident_name) && <span>{request.medicalInstitutionName || request.medical_institution_name || request.destination} · {request.residentName || request.resident_name} · {({ public: '公費', private: '自費' })[request.paymentType || request.payment_type] || ''}</span>}
+                            </div>
+                            <div className="dispatch-request-route"><strong>{request.destination || '目的地未提供'}</strong><span>{formatDate(request.startTime)} 至 {formatDate(request.endTime)}</span></div>
+                            <StatusBadge status="pending_assignment" />
+                            <div className="dispatch-request-actions">
+                              <button className="primary-action" type="button" onClick={() => isExpanded ? setAssigningRequestId(null) : openDispatchForm(request)}>
+                                {isExpanded ? <X size={15} /> : <Truck size={15} />}{isExpanded ? '取消' : '安排派車'}
+                              </button>
+                              {canOperateFleet && <button className="trip-action-button return-action" type="button" title={'\u4f5c\u5ee2\u6d3e\u8eca\u55ae'} onClick={() => { const reason = window.prompt('\u8acb\u8f38\u5165\u4f5c\u5ee2\u539f\u56e0'); if (reason?.trim()) requestAction(request, 'void', { reason }); }}><X size={14} />{'\u4f5c\u5ee2'}</button>}
+                            </div>
+                          </div>
+                          {isExpanded && (
+                            <form className="dispatch-assignment-form" onSubmit={(event) => submitDispatch(event, request)}>
+                              {dispatchError && <div className="form-error" role="alert"><CircleAlert size={16} />{dispatchError}</div>}
+                              {(!requestVehicles.length || (!isSelfDrive && !activeDrivers.length)) && (
+                                <div className="form-notice">
+                                  {!requestVehicles.length ? `目前沒有可用的${requestedVehicleType || ''}，請確認車輛資料及狀態。` : '目前沒有可派駕駛，請先到基礎資料建立駕駛人員。'}
+                                </div>
+                              )}
+                              <div className="dispatch-form-grid">
+                                <label className="form-field">
+                                  <span className="field-label">指派車輛 <b>*</b></span>
+                                  <select className="form-select" value={dispatchForm.vehicleId} onChange={(event) => setDispatchForm((current) => ({ ...current, vehicleId: event.target.value }))} required disabled={!requestVehicles.length}>
+                                    <option value="">請選擇可用車輛</option>
+                                    {requestVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no} · {vehicle.seats} 人座</option>)}
+                                  </select>
+                                </label>
+                                {isSelfDrive ? (
+                                  <div className="form-field">
+                                    <span className="field-label">駕駛</span>
+                                    <div className="assignment-driver-note">自駕駕駛：{request.selfDriveDriverName || request.self_drive_driver_name || request.created_by_name || '申請人'}</div>
+                                  </div>
+                                ) : (
+                                  <label className="form-field">
+                                    <span className="field-label">指派駕駛 <b>*</b></span>
+                                    <select className="form-select" value={dispatchForm.driverPersonId} onChange={(event) => setDispatchForm((current) => ({ ...current, driverPersonId: event.target.value }))} required disabled={!activeDrivers.length}>
+                                      <option value="">請選擇駕駛</option>
+                                      {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+                                    </select>
+                                  </label>
+                                )}
+                                <label className="form-field">
+                                  <span className="field-label">預定出車 <b>*</b></span>
+                                  <DateTimeSelect value={dispatchForm.scheduledStartTime} onChange={(scheduledStartTime) => setDispatchForm((current) => ({ ...current, scheduledStartTime, scheduledEndTime: current.scheduledEndTime && current.scheduledEndTime < scheduledStartTime ? '' : current.scheduledEndTime }))} />
+                                </label>
+                                <label className="form-field">
+                                  <span className="field-label">預計還車 <b>*</b></span>
+                                  <DateTimeSelect value={dispatchForm.scheduledEndTime} minValue={dispatchForm.scheduledStartTime} onChange={(scheduledEndTime) => setDispatchForm((current) => ({ ...current, scheduledEndTime }))} />
+                                </label>
+                                <label className="form-field dispatch-notes-field">
+                                  <span className="field-label">調度備註</span>
+                                  <input className="form-control" value={dispatchForm.notes} onChange={(event) => setDispatchForm((current) => ({ ...current, notes: event.target.value }))} placeholder="選填" maxLength="500" />
+                                </label>
+                              </div>
+                              <div className="dispatch-form-footer">
+                                <span>系統會檢查車輛與駕駛的時段衝突。</span>
+                                <button className="primary-action" type="submit" disabled={savingDispatch || !requestVehicles.length || (!isSelfDrive && !activeDrivers.length)}>
+                                  <Check size={15} />{savingDispatch ? '派車中…' : '確認派車'}
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </article>
+                      );
+  };
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -941,7 +1475,7 @@ function App() {
             <button
               className={`nav-item ${activePage === id ? 'is-active' : ''}`}
               key={id}
-              onClick={() => { setActivePage(id); setSearch(''); }}
+              onClick={() => { setActivePage(id); setSearch(''); setSelectedTripRecord(null); }}
               type="button"
             >
               <Icon size={18} strokeWidth={1.9} />
@@ -988,7 +1522,9 @@ function App() {
             {activePage !== 'overview' && (
               <div className="heading-actions">
                 {activePage === 'trips' && (
-                  <button className="icon-button print-action" type="button" title="列印行駛紀錄表" aria-label="列印行駛紀錄表" onClick={() => window.print()}>
+                  <button className="icon-button print-action" type="button" title="列印行駛紀錄表" aria-label="列印行駛紀錄表" onClick={() => {
+                    window.print();
+                  }}>
                     <Printer size={17} />
                   </button>
                 )}
@@ -1013,7 +1549,7 @@ function App() {
                 <Metric label="待處理派車單" value={loading ? '—' : waitingRequests.length} note="等待調度安排" icon={Clock3} tone="tone-yellow" trend={waitingRequests.length ? '需要留意' : ''} />
                 <Metric label="執行中派車" value={loading ? '—' : activeTrips.length} note="已派車或行程中" icon={Truck} tone="tone-green" />
                 <Metric label="可用車輛" value={loading ? '—' : dashboard?.availableVehicles ?? 0} note={`車輛總數 ${dashboard?.totalVehicles ?? 0} 輛`} icon={CarFront} tone="tone-blue" />
-              </section>
+            </section>
               <section className="overview-grid">
                 <div className="content-panel request-panel">
                   <div className="panel-heading">
@@ -1023,7 +1559,7 @@ function App() {
                   {loading ? <div className="loading-lines"><span /><span /><span /></div> : waitingRequests.length ? (
                     <div className="table-responsive">
                       <table className="data-table">
-                        <thead><tr><th>案件 / 申請單位</th><th>用車時段</th><th>目的地</th><th>狀態</th></tr></thead>
+                        <thead><tr><th>派車單 / 申請單位</th><th>用車時段</th><th>目的地</th><th>狀態</th></tr></thead>
                         <tbody>{waitingRequests.slice(0, 5).map((request) => (
                           <tr key={request.id}>
                             <td><strong className="primary-cell">{request.requestNo}</strong><span className="secondary-cell">{request.unit_name || request.unitName || '未提供單位'}</span></td>
@@ -1063,7 +1599,7 @@ function App() {
                     {activeTrips.slice(0, 4).map((dispatch) => (
                       <article className="dispatch-row" key={dispatch.id}>
                         <div className="dispatch-time"><strong>{formatDate(dispatch.scheduledStartTime, { hour: '2-digit', minute: '2-digit' })}</strong><span>{formatDate(dispatch.scheduledStartTime, { year: undefined, hour: undefined, minute: undefined })}</span></div>
-                        <div className="dispatch-main"><strong>{dispatch.request_no || `案件 #${dispatch.requestId}`}</strong><span>{dispatch.plate_no || '車輛待確認'} <i>·</i> {dispatch.driver_name || '駕駛待確認'}</span></div>
+                        <div className="dispatch-main"><strong>{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</strong><span>{dispatch.plate_no || '車輛待確認'} <i>·</i> {dispatch.driver_name || '駕駛待確認'}</span></div>
                         <StatusBadge status={dispatch.tripStatus || dispatch.dispatchStatus} />
                         <ArrowDownRight className="dispatch-tail" size={17} />
                       </article>
@@ -1085,16 +1621,16 @@ function App() {
                   {unitMessage.error && <div className="form-error" role="alert">{unitMessage.error}</div>}{unitMessage.success && <div className="success-bar" role="status">{unitMessage.success}</div>}
                   <button className="primary-action" type="submit" disabled={savingUnit}><Plus size={15} />{savingUnit ? '儲存中…' : '新增單位'}</button>
                 </form>
-                <div className="master-table-wrap">{filteredUnits.length ? <div className="table-responsive"><table className="data-table full-table"><thead><tr><th>單位名稱</th><th>狀態</th><th>操作</th></tr></thead><tbody>{filteredUnits.map((unit) => <tr key={unit.id}><td><strong className="primary-cell">{unit.name}</strong></td><td><StatusBadge status={unit.status === 'active' ? 'available' : 'disabled'} /></td><td className="master-actions"><button className="master-action-button" type="button" aria-label={`編輯單位 ${unit.name}`} onClick={() => openEntityEditor('unit', unit)}><Pencil size={14} /><span>{'\u7de8\u8f2f'}</span></button><button className="master-action-button" type="button" aria-label={`${unit.status === 'disabled' ? '啟用' : '停用'} 單位 ${unit.name}`} onClick={() => toggleEntityStatus('unit', unit)}><Power size={14} /><span>{unit.status === 'disabled' ? '\u555f\u7528' : '\u505c\u7528'}</span></button></td></tr>)}</tbody></table></div> : <EmptyState title={search ? '找不到符合的單位' : '尚無單位'} message="新增單位後會顯示在這裡。" />}</div>
+                <div className="master-table-wrap">{filteredUnits.length > 2 && <button className="master-more-button" type="button" onClick={() => openMasterListDetail('units')}>更多（{filteredUnits.length}）</button>}{filteredUnits.length ? <div className="table-responsive"><table className="data-table full-table"><thead><tr><th>單位名稱</th><th>狀態</th><th>操作</th></tr></thead><tbody>{filteredUnits.slice(0, 2).map((unit) => <tr key={unit.id}><td><strong className="primary-cell">{unit.name}</strong></td><td><StatusBadge status={unit.status === 'active' ? 'available' : 'disabled'} /></td><td className="master-actions"><button className="master-action-button" type="button" aria-label={`編輯單位 ${unit.name}`} onClick={() => openEntityEditor('unit', unit)}><Pencil size={14} /><span>{'\u7de8\u8f2f'}</span></button><button className="master-action-button" type="button" aria-label={`${unit.status === 'disabled' ? '啟用' : '停用'} 單位 ${unit.name}`} onClick={() => toggleEntityStatus('unit', unit)}><Power size={14} /><span>{unit.status === 'disabled' ? '\u555f\u7528' : '\u505c\u7528'}</span></button></td></tr>)}</tbody></table></div> : <EmptyState title={search ? '找不到符合的單位' : '尚無單位'} message="新增單位後會顯示在這裡。" />}</div>
               </section>
               <section className="content-panel master-panel">
                 <div className="panel-heading"><div><p className="panel-kicker">PEOPLE</p><h2>人員資料 <span className="heading-count">{filteredPersons.length}</span></h2></div><span className="panel-icon"><UserRound size={18} /></span></div>
                 <form className="master-form" onSubmit={submitPerson}>
-                  <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={personForm.name} onChange={(event) => { setPersonForm({ name: event.target.value }); setPersonMessage({ error: '', success: '' }); }} maxLength="80" required /></label>
+                  <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={personForm.name} onChange={(event) => { setPersonForm((current) => ({ ...current, name: event.target.value })); setPersonMessage({ error: '', success: '' }); }} maxLength="80" required /></label>
                   {personMessage.error && <div className="form-error" role="alert">{personMessage.error}</div>}{personMessage.success && <div className="success-bar" role="status">{personMessage.success}</div>}
                   <button className="primary-action" type="submit" disabled={savingPerson}><Plus size={15} />{savingPerson ? '儲存中…' : '新增人員'}</button>
                 </form>
-                <div className="master-table-wrap">{filteredPersons.length ? <div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>狀態</th><th>操作</th></tr></thead><tbody>{filteredPersons.map((person) => <tr key={person.id}><td><strong className="primary-cell">{person.name}</strong></td><td><StatusBadge status={person.status === 'active' ? 'available' : 'disabled'} /></td><td className="master-actions"><button className="master-action-button" type="button" aria-label={`編輯人員 ${person.name}`} onClick={() => openEntityEditor('person', person)}><Pencil size={14} /><span>{'\u7de8\u8f2f'}</span></button><button className="master-action-button" type="button" aria-label={`${person.status === 'disabled' ? '啟用' : '停用'} 人員 ${person.name}`} onClick={() => toggleEntityStatus('person', person)}><Power size={14} /><span>{person.status === 'disabled' ? '\u555f\u7528' : '\u505c\u7528'}</span></button></td></tr>)}</tbody></table></div> : <EmptyState title={search ? '找不到符合的人員' : '尚無人員'} message="新增人員後會顯示在這裡。" />}</div>
+                <div className="master-table-wrap">{filteredPersons.length > 2 && <button className="master-more-button" type="button" onClick={() => openMasterListDetail('persons')}>更多（{filteredPersons.length}）</button>}{filteredPersons.length ? <div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>狀態</th><th>操作</th></tr></thead><tbody>{filteredPersons.slice(0, 2).map((person) => <tr key={person.id}><td><strong className="primary-cell">{person.name}</strong></td><td><StatusBadge status={person.status === 'active' ? 'available' : 'disabled'} /></td><td className="master-actions"><button className="master-action-button" type="button" aria-label={`編輯人員 ${person.name}`} onClick={() => openEntityEditor('person', person)}><Pencil size={14} /><span>{'\u7de8\u8f2f'}</span></button><button className="master-action-button" type="button" aria-label={`${person.status === 'disabled' ? '啟用' : '停用'} 人員 ${person.name}`} onClick={() => toggleEntityStatus('person', person)}><Power size={14} /><span>{person.status === 'disabled' ? '\u555f\u7528' : '\u505c\u7528'}</span></button></td></tr>)}</tbody></table></div> : <EmptyState title={search ? '找不到符合的人員' : '尚無人員'} message="新增人員後會顯示在這裡。" />}</div>
               </section>
               <section className="content-panel master-panel vehicle-panel">
                 <div className="panel-heading">
@@ -1122,10 +1658,11 @@ function App() {
                 </form>
                 {vehicles.some((vehicle) => !vehicleTypeOptions.includes(vehicle.vehicle_type)) && <div className="form-notice">有既有車輛尚未分類到新車種，請逐筆編輯車輛並選擇七種車種之一。</div>}
                 <div className="master-table-wrap">
+                  {filteredVehicles.length > 2 && <button className="master-more-button" type="button" onClick={() => openMasterListDetail('vehicles')}>更多（{filteredVehicles.length}）</button>}
                   {filteredVehicles.length ? (
                     <div className="table-responsive"><table className="data-table full-table">
                       <thead><tr><th>{'\u8eca\u724c\u865f\u78bc'}</th><th>{'\u8eca\u7a2e'}</th><th>{'\u5ea7\u4f4d\u6578'}</th><th>{'\u72c0\u614b'}</th><th>{'\u64cd\u4f5c'}</th></tr></thead>
-                      <tbody>{filteredVehicles.map((vehicle) => <tr key={vehicle.id}>
+                      <tbody>{filteredVehicles.slice(0, 2).map((vehicle) => <tr key={vehicle.id}>
                         <td><strong className="primary-cell">{vehicle.plate_no}</strong></td>
                         <td>{vehicleTypeOptions.includes(vehicle.vehicle_type) ? vehicle.vehicle_type : '待重新分類'}</td>
                         <td>{vehicle.seats} 人</td>
@@ -1192,7 +1729,7 @@ function App() {
                     <h3>帳號列表</h3>
                     {filteredAccounts.length ? (
                       <div className="account-list">
-                        {filteredAccounts.map((account) => (
+                        {filteredAccounts.slice(0, 2).map((account) => (
                           <div key={account.id} className="account-row">
                             <div>
                               <strong>{account.username}</strong>
@@ -1211,6 +1748,7 @@ function App() {
                         ))}
                       </div>
                     ) : <EmptyState title={search ? '找不到帳號' : '尚未建立帳號'} message={search ? '請換一組搜尋文字。' : '新增人員和角色後，即可建立帳號。'} />}
+                    {filteredAccounts.length > 2 && <button className="master-more-button" type="button" onClick={() => openMasterListDetail('accounts')}>更多（{filteredAccounts.length}）</button>}
                   </div>
                 </div>
               </section>}
@@ -1227,26 +1765,81 @@ function App() {
                   <label className="form-field"><span className="field-label">院所名稱 <b>*</b></span><input className="form-control" value={institutionForm.name} onChange={(event) => { setInstitutionForm({ name: event.target.value }); setInstitutionMessage({ error: '', success: '' }); }} maxLength="120" required /></label>
                   <button className="primary-action" type="submit" disabled={savingInstitution}><Plus size={15} />{savingInstitution ? '儲存中…' : '新增醫療院所'}</button>
                 </form>
-                <div className="master-table-wrap">{filteredInstitutions.length ? <div className="table-responsive"><table className="data-table full-table"><thead><tr><th>院所名稱</th><th>狀態</th><th>操作</th></tr></thead><tbody>{filteredInstitutions.map((institution) => <tr key={institution.id}><td><strong className="primary-cell">{institution.name}</strong></td><td><StatusBadge status={institution.status === 'active' ? 'available' : 'disabled'} /></td><td className="master-actions"><button className="master-action-button" type="button" aria-label={`編輯醫療院所 ${institution.name}`} onClick={() => openEntityEditor('medical-institution', institution)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" aria-label={`${institution.status === 'disabled' ? '啟用' : '停用'}醫療院所 ${institution.name}`} onClick={() => toggleInstitutionStatus(institution)}><Power size={14} /><span>{institution.status === 'disabled' ? '啟用' : '停用'}</span></button></td></tr>)}</tbody></table></div> : <EmptyState title={search ? '找不到醫療院所' : '尚無醫療院所'} message="新增院所後，申請人即可在 BOOK 表單中選取。" />}</div>
+                <div className="master-table-wrap">{filteredInstitutions.length > 2 && <button className="master-more-button" type="button" onClick={() => openMasterListDetail('institutions')}>更多（{filteredInstitutions.length}）</button>}{filteredInstitutions.length ? <div className="table-responsive"><table className="data-table full-table"><thead><tr><th>院所名稱</th><th>狀態</th><th>操作</th></tr></thead><tbody>{filteredInstitutions.slice(0, 2).map((institution) => <tr key={institution.id}><td><strong className="primary-cell">{institution.name}</strong></td><td><StatusBadge status={institution.status === 'active' ? 'available' : 'disabled'} /></td><td className="master-actions"><button className="master-action-button" type="button" aria-label={`編輯醫療院所 ${institution.name}`} onClick={() => openEntityEditor('medical-institution', institution)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" aria-label={`${institution.status === 'disabled' ? '啟用' : '停用'}醫療院所 ${institution.name}`} onClick={() => toggleInstitutionStatus(institution)}><Power size={14} /><span>{institution.status === 'disabled' ? '啟用' : '停用'}</span></button></td></tr>)}</tbody></table></div> : <EmptyState title={search ? '找不到醫療院所' : '尚無醫療院所'} message="新增院所後，申請人即可在 BOOK 表單中選取。" />}</div>
               </section>
             </>
           )}
-          {activePage === 'driver-records' && (
-            <section className="content-panel booking-panel">
-              <div className="panel-heading"><div><p className="panel-kicker">DRIVER AVAILABILITY</p><h2>駕駛請假與加班</h2><p>僅核准的請假會影響調度；核准加班列入統計。</p></div></div>
-              <form className="booking-form" onSubmit={submitDriverRecord}>
-                <div className="form-grid">
-                  <label className="form-field"><span className="field-label">申請項目</span><select className="form-select" value={driverRecordForm.type} onChange={(e) => setDriverRecordForm((v) => ({ ...v, type: e.target.value }))}><option value="leave">請假</option><option value="overtime">加班</option></select></label>
-                  {canOperateFleet && <label className="form-field"><span className="field-label">駕駛</span><select className="form-select" value={driverRecordForm.driverPersonId} onChange={(e) => setDriverRecordForm((v) => ({ ...v, driverPersonId: e.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
-                  {driverRecordForm.type === 'leave' ? <><label className="form-field"><span className="field-label">開始日期</span><input className="form-control" type="date" value={driverRecordForm.startDate} onChange={(e) => setDriverRecordForm((v) => ({ ...v, startDate: e.target.value }))} required /></label><label className="form-field"><span className="field-label">結束日期</span><input className="form-control" type="date" value={driverRecordForm.endDate} onChange={(e) => setDriverRecordForm((v) => ({ ...v, endDate: e.target.value }))} required /></label></> : <><label className="form-field"><span className="field-label">日期</span><input className="form-control" type="date" value={driverRecordForm.workDate} onChange={(e) => setDriverRecordForm((v) => ({ ...v, workDate: e.target.value }))} required /></label><label className="form-field"><span className="field-label">開始時間</span><input className="form-control" type="datetime-local" value={driverRecordForm.startTime} onChange={(e) => setDriverRecordForm((v) => ({ ...v, startTime: e.target.value }))} required /></label><label className="form-field"><span className="field-label">結束時間</span><input className="form-control" type="datetime-local" value={driverRecordForm.endTime} onChange={(e) => setDriverRecordForm((v) => ({ ...v, endTime: e.target.value }))} required /></label><label className="form-field"><span className="field-label">加班時數</span><input className="form-control" type="number" min="0.1" step="0.1" value={driverRecordForm.hours} onChange={(e) => setDriverRecordForm((v) => ({ ...v, hours: e.target.value }))} required /></label></>}
-                  <label className="form-field form-field-wide"><span className="field-label">原因</span><input className="form-control" value={driverRecordForm.reason} onChange={(e) => setDriverRecordForm((v) => ({ ...v, reason: e.target.value }))} required /></label>
-                </div><button className="primary-action" type="submit">送出申請</button>
+          {activePage === 'system-admin' && isAdmin && (
+            <section className="content-panel booking-panel reset-data-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">SYSTEM ADMINISTRATION</p>
+                  <h2>重置測試資料</h2>
+                  <p>清除測試產生的業務與車輛營運紀錄，讓派車及執行單號重新開始。</p>
+                </div>
+                <span className="panel-icon"><Database size={18} /></span>
+              </div>
+              <div className="form-notice" role="note">
+                <strong>將會清除</strong>
+                <p>派車單、派車安排、執行單與行駛紀錄、駕駛請假及加班、通知、異動歷程、車輛維修／里程／事故紀錄，以及單號計數。</p>
+                <strong>會保留</strong>
+                <p>單位、人員、車輛、醫療院所、帳號、角色及目前登入工作階段。</p>
+                <p>重置完成後不會保留異動歷程或重置操作紀錄。</p>
+              </div>
+              {resetMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{resetMessage.error}</div>}
+              {resetMessage.success && <div className="success-bar" role="status"><Check size={16} />{resetMessage.success}</div>}
+              <form className="master-form reset-data-form" onSubmit={resetTestData}>
+                <label className="form-field">
+                  <span className="field-label">輸入「重置測試資料」以確認</span>
+                  <input className="form-control" value={resetConfirmation} onChange={(event) => setResetConfirmation(event.target.value)} autoComplete="off" spellCheck="false" required />
+                </label>
+                <button className="primary-action reset-data-button" type="submit" disabled={resettingData || resetConfirmation !== '重置測試資料'}>
+                  <Database size={16} />{resettingData ? '正在重置…' : '重置測試資料'}
+                </button>
               </form>
-              <h3>請假紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>期間</th><th>原因</th><th>狀態</th>{canOperateFleet && <th>處理</th>}</tr></thead><tbody>{driverLeaves.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.start_date?.slice(0,10)} 至 {row.end_date?.slice(0,10)}</td><td>{row.reason}</td><td>{row.status}</td>{canOperateFleet && <td>{row.status === 'pending' && <><button type="button" onClick={() => reviewDriverRecord('leaves',row.id,'approved')}>核准</button> <button type="button" onClick={() => reviewDriverRecord('leaves',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div>
-              <h3>加班紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>日期</th><th>時數</th><th>原因</th><th>狀態</th>{canOperateFleet && <th>處理</th>}</tr></thead><tbody>{driverOvertime.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.work_date?.slice(0,10)}</td><td>{row.hours}</td><td>{row.reason}</td><td>{row.status}</td>{canOperateFleet && <td>{row.status === 'pending' && <><button type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div>
             </section>
           )}
-          {activePage === 'reports' && canOperateFleet && (
+          {activePage === 'driver-leave' && (
+            <section className="content-panel booking-panel">
+              <div className="panel-heading"><div><p className="panel-kicker">DRIVER LEAVE</p><h2>駕駛請假</h2><p>每筆請假只登錄一天；時數於核准後扣除特休或補休餘額。</p></div></div>
+              <form className="booking-form" onSubmit={submitDriverLeave}><div className="form-grid">
+                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverLeaveForm.driverPersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
+                <label className="form-field"><span className="field-label">假別 <b>*</b></span><select className="form-select" value={driverLeaveForm.leaveType} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveType: event.target.value }))} required>{['特休','補休','事假','病假','公假','婚假','喪假','其他'].map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
+                <label className="form-field"><span className="field-label">請假日期 <b>*</b></span><input className="form-control" type="date" value={driverLeaveForm.leaveDate} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveDate: event.target.value }))} required /></label>
+                <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><TimeSelect mode="minute" value={driverLeaveForm.startTime} onChange={(startTime) => setDriverLeaveForm((current) => ({ ...current, startTime }))} /></label>
+                <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeSelect mode="minute" value={driverLeaveForm.endTime} onChange={(endTime) => setDriverLeaveForm((current) => ({ ...current, endTime }))} /></label>
+                <label className="form-field"><span className="field-label">請假時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverLeaveForm.leaveHours} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveHours: event.target.value }))} required /></label>
+                <label className="form-field"><span className="field-label">代理人</span><select className="form-select" value={driverLeaveForm.substitutePersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, substitutePersonId: event.target.value }))}><option value="">未指定</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>
+              </div><button className="primary-action" type="submit">送出請假申請</button></form>
+              <h3>請假紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>假別</th><th>請假時數</th><th>請假日期</th><th>開始時間</th><th>結束時間</th><th>代理人</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverLeaves.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.leave_type || '—'}</td><td>{row.leave_hours == null ? '—' : `${Number(row.leave_hours)} 小時`}</td><td>{String(row.start_date || '').slice(0,10) || '—'}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{row.substitute_name || '—'}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div>
+            </section>
+          )}
+          {activePage === 'driver-overtime' && (
+            <section className="content-panel booking-panel">
+              <div className="panel-heading"><div><p className="panel-kicker">DRIVER OVERTIME</p><h2>駕駛加班</h2><p>核准加班時數加入當年度可補休餘額；未補休時數可供系統外折現。</p></div></div>
+              <form className="booking-form" onSubmit={submitDriverOvertime}><div className="form-grid">
+                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverOvertimeForm.driverPersonId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
+                <label className="form-field"><span className="field-label">加班類別 <b>*</b></span><select className="form-select" value={driverOvertimeForm.overtimeType} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, overtimeType: event.target.value }))} required><option value="平日加班">平日加班</option><option value="假日加班">假日加班</option></select></label>
+                <label className="form-field"><span className="field-label">加班日期 <b>*</b></span><input className="form-control" type="date" value={driverOvertimeForm.workDate} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, workDate: event.target.value }))} required /></label>
+                <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><TimeSelect mode="minute" value={driverOvertimeForm.startTime} onChange={(startTime) => setDriverOvertimeForm((current) => ({ ...current, startTime }))} /></label>
+                <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeSelect mode="minute" value={driverOvertimeForm.endTime} onChange={(endTime) => setDriverOvertimeForm((current) => ({ ...current, endTime }))} /></label>
+                <label className="form-field"><span className="field-label">加班時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverOvertimeForm.hours} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, hours: event.target.value }))} required /></label>
+                <label className="form-field form-field-wide"><span className="field-label">加班事由 <b>*</b></span><input className="form-control" value={driverOvertimeForm.reason} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, reason: event.target.value }))} maxLength="500" required /></label>
+              </div><button className="primary-action" type="submit">送出加班紀錄</button></form>
+              <h3>加班紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>加班類別</th><th>加班事由</th><th>加班時數</th><th>加班日期</th><th>開始時間</th><th>結束時間</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverOvertime.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{row.reason}</td><td>{Number(row.hours)} 小時</td><td>{String(row.work_date || '').slice(0,10)}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div>
+            </section>
+          )}
+          {activePage === 'driver-attendance' && canViewDriverAttendance && (
+            <section className="content-panel booking-panel driver-attendance-panel">
+              <div className="panel-heading"><div><p className="panel-kicker">DRIVER ATTENDANCE</p><h2>駕駛差勤</h2><p>特休、請假、加班與補休時數統計；加班時數依年度計算，未補休部分為可折現餘額。</p></div></div>
+              <div className="attendance-toolbar"><label className="form-field"><span className="field-label">年度</span><input className="form-control" type="number" min="2000" max="2100" value={attendanceYear} onChange={(event) => setAttendanceYear(event.target.value)} /></label><button className="primary-action" type="button" onClick={() => loadDriverAttendance(attendanceYear)}>查詢</button></div>
+              {attendanceMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{attendanceMessage.error}</div>}
+              {attendanceMessage.success && <div className="success-bar" role="status"><Check size={16} />{attendanceMessage.success}</div>}
+              {driverAttendance.length ? <div className="table-responsive"><table className="data-table full-table attendance-table"><thead><tr><th>姓名</th><th>特休額度</th><th>特休已用</th><th>特休剩餘</th><th>總請假時數</th><th>加班時數</th><th>補休已用</th><th>可補休／折現餘額</th>{canManageMasterData && <th>設定額度</th>}</tr></thead><tbody>{driverAttendance.map((row) => <tr key={row.driver_person_id}><td>{row.driver_name}</td><td>{Number(row.special_leave_allotted)} 小時</td><td>{Number(row.special_leave_used)} 小時</td><td><strong>{Number(row.special_leave_remaining)} 小時</strong></td><td>{Number(row.total_leave_hours)} 小時</td><td>{Number(row.overtime_hours)} 小時</td><td>{Number(row.comp_leave_used)} 小時</td><td><strong>{Number(row.overtime_remaining)} 小時</strong></td>{canManageMasterData && <td><div className="attendance-allowance-editor"><input className="form-control" type="number" min={row.special_leave_used} max="9999" step="0.1" aria-label={`${row.driver_name} ${attendanceYear} 年特休額度`} value={attendanceAllowances[row.driver_person_id] ?? row.special_leave_allotted} onChange={(event) => setAttendanceAllowances((current) => ({ ...current, [row.driver_person_id]: event.target.value }))} /><button className="trip-action-button" type="button" onClick={() => saveDriverAllowance(row.driver_person_id)} disabled={savingAllowanceId === row.driver_person_id}>{savingAllowanceId === row.driver_person_id ? '儲存中' : '儲存'}</button></div></td>}</tr>)}</tbody></table></div> : <EmptyState title="目前沒有在職駕駛" message="建立在職駕駛人員後，差勤時數會列在這裡。" />}
+              {canManageDriverRecords && <div className="attendance-approval-queues"><section><h3>請假審核</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>假別</th><th>日期</th><th>時數</th><th>代理人</th><th>狀態</th><th>處理</th></tr></thead><tbody>{driverLeaves.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.leave_type || '—'}</td><td>{String(row.start_date || '').slice(0,10)}</td><td>{row.leave_hours == null ? '—' : `${Number(row.leave_hours)} 小時`}</td><td>{row.substitute_name || '未指定'}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td><td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'rejected')}>退回</button></>}</td></tr>)}</tbody></table></div></section><section><h3>加班審核</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>類別</th><th>日期</th><th>時數</th><th>事由</th><th>狀態</th><th>處理</th></tr></thead><tbody>{driverOvertime.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{String(row.work_date || '').slice(0,10)}</td><td>{Number(row.hours)} 小時</td><td>{row.reason}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td><td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td></tr>)}</tbody></table></div></section></div>}
+            </section>
+          )}
+          {activePage === 'reports' && canViewReports && (
             <section className="content-panel reports-panel">
               <div className="panel-heading">
                 <div><p className="panel-kicker">OPERATIONS REPORT</p><h2>營運報表與篩選</h2></div>
@@ -1275,7 +1868,7 @@ function App() {
                   </select>
                 </label>
                 <label className="form-field">
-                  <span className="field-label">案件狀態</span>
+                  <span className="field-label">派車單狀態</span>
                   <select className="form-select" value={reportFilters.status} onChange={(event) => setReportFilters((current) => ({ ...current, status: event.target.value }))}>
                     <option value="all">全部狀態</option>
                     {Object.entries(statusLabels).map(([value, label]) => (
@@ -1285,7 +1878,7 @@ function App() {
                 </label>
               </div>
               <div className="report-metrics">
-                <Metric label="總案件" value={reportStats.total} note="依篩選條件統計" icon={CalendarDays} tone="tone-coral" />
+                <Metric label="總派車單" value={reportStats.total} note="依篩選條件統計" icon={CalendarDays} tone="tone-coral" />
                 <Metric label="已派車" value={reportStats.dispatched} note="已安排或執行中" icon={Truck} tone="tone-green" />
                 <Metric label="執行中" value={reportStats.inProgress} note="已出發／進行中" icon={Clock3} tone="tone-yellow" />
                 <Metric label="已完成" value={reportStats.completed} note="行程已結束" icon={Check} tone="tone-blue" />
@@ -1295,7 +1888,7 @@ function App() {
                   <table className="data-table full-table report-table">
                     <thead>
                       <tr>
-                        <th>案件編號</th>
+                        <th>派車單號</th>
                         <th>單位</th>
                         <th>預約日期</th>
                         <th>車輛</th>
@@ -1312,7 +1905,7 @@ function App() {
                           <td>{formatDate(request.reportDate)}</td>
                           <td>{request.vehiclePlate}</td>
                           <td>{request.driverName}</td>
-                          <td className="route-cell trip-route-cell">{request.departureLocation} <ChevronRight size={13} /> {request.destination}</td>
+                          <td className="route-cell trip-route-cell">{request.departureLocation || '中心'} <ChevronRight size={13} /> {request.destination}</td>
                           <td><StatusBadge status={request.status} /></td>
                         </tr>
                       ))}
@@ -1333,14 +1926,14 @@ function App() {
               {loading ? <div className="loading-lines"><span /><span /></div> : filteredDispatchAuditLogs.length ? (
                 <div className="table-responsive">
                   <table className="data-table full-table audit-table">
-                    <thead><tr><th>異動時間</th><th>派車編號</th><th>異動類型</th><th>操作人員</th><th>異動內容</th></tr></thead>
+                    <thead><tr><th>異動時間</th><th>派車單號</th><th>異動類型</th><th>操作人員</th><th>異動內容</th></tr></thead>
                     <tbody>{filteredDispatchAuditLogs.map((audit) => (
                       <tr key={audit.id}>
                         <td>{formatDate(audit.createdAt, { year: 'numeric' })}</td>
-                        <td><strong className="primary-cell">派車 #{audit.entityId}</strong></td>
-                        <td><span className={`audit-action-badge ${audit.action === 'cancel' ? 'is-cancel' : 'is-reassign'}`}>{audit.action === 'cancel' ? '取消派車' : audit.action === 'reassign' ? '重排派車' : audit.action}</span></td>
+                        <td><strong className="primary-cell">{dispatches.find((item) => Number(item.id) === Number(audit.entityId))?.request_no || '資料已不存在'}</strong></td>
+                        <td><span className={`audit-action-badge ${audit.action === 'cancel' ? 'is-cancel' : 'is-reassign'}`}>{({ assign: '安排派車', reassign: '調整派車', cancel: '取消派車' })[audit.action] || '其他異動'}</span></td>
                         <td>{audit.actor}</td>
-                        <td className="audit-details-cell">{formatAuditDetails(audit)}{audit.notes && <span className="secondary-cell">備註：{audit.notes}</span>}</td>
+                        <td className="audit-details-cell">{formatAuditDetails(audit, vehicles, persons)}{audit.notes && <span className="secondary-cell">備註：{audit.notes}</span>}</td>
                       </tr>
                     ))}</tbody>
                   </table>
@@ -1354,16 +1947,18 @@ function App() {
                 <div className="panel-heading"><div><p className="panel-kicker">DISPATCH ORDERS</p><h2>派車單 <span className="heading-count">{filteredRequests.length}</span></h2></div></div>
                 {loading ? <div className="loading-lines"><span /><span /><span /></div> : filteredRequests.length ? (
                   <div className="table-responsive"><table className="data-table full-table">
-                    <thead><tr><th>派車單號 / 單位</th><th>申請人</th><th>用車時間</th><th>類別 / 目的地</th><th>車種與趟次</th><th>狀態</th><th>操作</th></tr></thead>
+                    <thead><tr><th>{'\u6d3e\u8eca\u55ae\u865f'}</th><th>{'\u7533\u8acb\u4eba\uff0f\u55ae\u4f4d'}</th><th>用車時間</th><th>類別 / 目的地</th><th>車種與趟次</th><th>狀態</th><th>操作</th></tr></thead>
                     <tbody>{filteredRequests.map((request) => <tr key={request.id}>
-                      <td><strong className="primary-cell">{request.requestNo}</strong><span className="secondary-cell">{request.correctionReason || request.correction_reason || request.cancellation_reason || request.unit_name || request.unitName || '未提供單位'}</span></td>
-                      <td>{request.created_by_name || '—'}{request.bookingType === 'self_drive' && <span className="secondary-cell">駕駛：{request.selfDriveDriverName || request.self_drive_driver_name}</span>}</td>
+                      <td><strong className="primary-cell">{request.requestNo}</strong></td>
+                      <td>{request.created_by_name || '?'}<span className="secondary-cell">{request.unit_name || request.unitName || '\u672a\u63d0\u4f9b\u55ae\u4f4d'}</span>{(request.correctionReason || request.correction_reason || request.cancellation_reason) && <span className="secondary-cell">{request.correctionReason || request.correction_reason || request.cancellation_reason}</span>}</td>
                       <td>{formatDate(request.startTime)}<span className="secondary-cell">至 {formatDate(request.endTime)}</span></td>
                       <td>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose || '—'}<span className="secondary-cell">{request.destination || '—'}{request.residentName || request.resident_name ? ` · ${request.residentName || request.resident_name}` : ''}{request.paymentType || request.payment_type ? ` · ${({ public: '公費', private: '自費' })[request.paymentType || request.payment_type]}` : ''}{request.hasInfectiousDisease || request.has_infectious_disease ? ' · 傳染病' : ''}</span></td>
                       <td>{request.requestedVehicleType || request.requested_vehicle_type || '—'}<span className="secondary-cell">{request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'} · {request.bookingType === 'self_drive' ? '自駕' : '派駕'} · {request.passengerCount || request.passenger_count || 1}人</span></td>
                       <td><StatusBadge status={request.status} /></td>
                       <td><div className="dispatch-inline-actions">
+                        <button className="trip-action-button" type="button" onClick={() => printSavedRequest(request)}><Printer size={14} />列印</button>
                         {canOperateFleet && ['submitted', 'pending'].includes(request.status) && <button className="trip-action-button" type="button" onClick={() => { const reason = window.prompt('請填寫退回補正原因'); if (reason?.trim()) requestAction(request, 'status', { status: 'pending_correction', correctionReason: reason }); }}>退回補正</button>}
+                        {canOperateFleet && !['completed', 'cancelled', 'rejected', 'voided'].includes(request.status) && <button className="trip-action-button return-action" type="button" onClick={() => { const reason = window.prompt('請填寫調度室作廢原因'); if (reason?.trim()) requestAction(request, 'void', { reason }); }}>作廢派車單</button>}
                         {false && ['submitted', 'pending', 'pending_correction', 'approved', 'assigned'].includes(request.status) && <button className="trip-action-button return-action" type="button" onClick={() => { const reason = window.prompt('請填寫取消原因'); if (reason?.trim()) requestAction(request, 'cancel', { reason }); }}>取消</button>}
                         {request.status === 'cancellation_requested' && canOperateFleet && <><button className="trip-action-button" type="button" onClick={() => { const reason = window.prompt('審核說明（同意）'); if (reason?.trim()) requestAction(request, 'review', { decision: 'approve', reason }); }}>同意取消</button><button className="trip-action-button return-action" type="button" onClick={() => { const reason = window.prompt('請填寫不同意原因'); if (reason?.trim()) requestAction(request, 'review', { decision: 'reject', reason }); }}>不同意</button></>}
                       </div></td>
@@ -1378,92 +1973,21 @@ function App() {
               {dispatchSuccess && <div className="success-bar" role="status"><Check size={17} />{dispatchSuccess}</div>}
               {tripMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{tripMessage.error}</div>}
               {tripMessage.success && <div className="success-bar" role="status"><Check size={17} />{tripMessage.success}</div>}
-              {canOperateFleet && <section className="content-panel booking-panel"><div className="panel-heading"><div><p className="panel-kicker">LINKED EXECUTION</p><h2>建立共乘執行單</h2><p>分別選擇去程與回程預約，可讓不同乘客在兩個方向各自關聯。</p></div></div><form className="booking-form" onSubmit={submitExecution}><div className="form-grid"><label className="form-field"><span className="field-label">車輛</span><select className="form-select" value={executionForm.vehicleId} onChange={(e) => setExecutionForm((v) => ({ ...v, vehicleId: e.target.value }))} required><option value="">選擇車輛</option>{availableVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no}（{vehicle.seats}人）</option>)}</select></label><label className="form-field"><span className="field-label">駕駛</span><select className="form-select" value={executionForm.driverPersonId} onChange={(e) => setExecutionForm((v) => ({ ...v, driverPersonId: e.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>{[['outbound','去程','outboundIds'],['return','回程','returnIds']].map(([direction,label,key]) => <fieldset className="form-field form-field-wide" key={direction}><legend>{label}可共乘預約</legend>{requests.filter((request) => ['submitted','pending'].includes(request.status)).flatMap((request) => (request.legs || []).filter((leg) => leg.legType === direction).map((leg) => <label key={leg.id} style={{ display: 'inline-flex', gap: 8, margin: '6px 14px 6px 0' }}><input type="checkbox" checked={executionForm[key].includes(String(leg.id))} onChange={(event) => setExecutionForm((v) => ({ ...v, [key]: event.target.checked ? [...v[key], String(leg.id)] : v[key].filter((id) => id !== String(leg.id)) }))} />{request.requestNo}・{request.created_by_name}・{leg.departureLocation}→{leg.destination}</label>))}</fieldset>)}{[['outboundStart','去程開始'],['outboundEnd','去程結束'],['returnStart','回程開始'],['returnEnd','回程結束']].map(([key,label]) => <label className="form-field" key={key}><span className="field-label">{label}</span><input className="form-control" type="datetime-local" value={executionForm[key]} onChange={(e) => setExecutionForm((v) => ({ ...v, [key]: e.target.value }))} required /></label>)}</div><button className="primary-action" type="submit">建立共乘執行單</button></form></section>}
               {canOperateFleet && <section className="content-panel full-panel pending-dispatch-panel">
                 <div className="panel-heading">
-                  <div><p className="panel-kicker">REQUEST QUEUE</p><h2>待安排案件 <span className="heading-count">{filteredPendingDispatchRequests.length}</span></h2></div>
+                  <div><p className="panel-kicker">REQUEST QUEUE</p><h2>{'\u5f85\u5b89\u6392\u6d3e\u8eca\u55ae'} <span className="heading-count">{filteredPendingDispatchRequests.length}</span></h2></div>
                   <span className="panel-icon"><Clock3 size={18} /></span>
                 </div>
                 {loading ? <div className="loading-lines"><span /><span /><span /></div> : filteredPendingDispatchRequests.length ? (
-                  <div className="dispatch-request-list">
-                    {filteredPendingDispatchRequests.map((request) => {
-                      const isExpanded = assigningRequestId === request.id;
-                      const isSelfDrive = request.bookingType === 'self_drive';
-                      const requestedVehicleType = request.requestedVehicleType || request.requested_vehicle_type;
-                      const requestVehicles = requestedVehicleType ? availableVehicles.filter((vehicle) => vehicle.vehicle_type === requestedVehicleType) : availableVehicles;
-                      return (
-                        <article className="dispatch-request-item" key={request.id}>
-                          <div className="dispatch-request-summary">
-                            <div className="dispatch-request-info">
-                              <strong>{request.requestNo}</strong>
-                              <span>{request.unit_name || '未提供單位'} · {request.created_by_name || '申請人'} · {isSelfDrive ? `自駕（${request.selfDriveDriverName || request.self_drive_driver_name || '駕駛未填'}）` : '機關派駕'}</span>
-                              <span>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose} · {request.requestedVehicleType || request.requested_vehicle_type || '車種未指定'} · {request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'}{request.hasInfectiousDisease || request.has_infectious_disease ? ' · 傳染病' : ''}</span>
-                              {(request.residentName || request.resident_name) && <span>{request.medicalInstitutionName || request.medical_institution_name || request.destination} · {request.residentName || request.resident_name} · {({ public: '公費', private: '自費' })[request.paymentType || request.payment_type] || ''}</span>}
-                              <span>{formatDate(request.startTime)} 至 {formatDate(request.endTime)}</span>
-                            </div>
-                            <div className="dispatch-request-route"><strong>{request.destination || '目的地未提供'}</strong></div>
-                            <StatusBadge status={request.status} />
-                            <button className="primary-action" type="button" onClick={() => isExpanded ? setAssigningRequestId(null) : openDispatchForm(request)}>
-                              {isExpanded ? <X size={15} /> : <Truck size={15} />}{isExpanded ? '取消' : '安排派車'}
-                            </button>
-                          </div>
-                          {isExpanded && (
-                            <form className="dispatch-assignment-form" onSubmit={(event) => submitDispatch(event, request)}>
-                              {dispatchError && <div className="form-error" role="alert"><CircleAlert size={16} />{dispatchError}</div>}
-                              {(!requestVehicles.length || (!isSelfDrive && !activeDrivers.length)) && (
-                                <div className="form-notice">
-                                  {!requestVehicles.length ? `目前沒有可用的${requestedVehicleType || ''}，請確認車輛資料及狀態。` : '目前沒有可派駕駛，請先到基礎資料建立駕駛人員。'}
-                                </div>
-                              )}
-                              <div className="dispatch-form-grid">
-                                <label className="form-field">
-                                  <span className="field-label">指派車輛 <b>*</b></span>
-                                  <select className="form-select" value={dispatchForm.vehicleId} onChange={(event) => setDispatchForm((current) => ({ ...current, vehicleId: event.target.value }))} required disabled={!requestVehicles.length}>
-                                    <option value="">請選擇可用車輛</option>
-                                    {requestVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no} · {vehicle.seats} 人座</option>)}
-                                  </select>
-                                </label>
-                                {isSelfDrive ? (
-                                  <div className="form-field">
-                                    <span className="field-label">駕駛</span>
-                                    <div className="assignment-driver-note">自駕駕駛：{request.selfDriveDriverName || request.self_drive_driver_name || request.created_by_name || '申請人'}</div>
-                                  </div>
-                                ) : (
-                                  <label className="form-field">
-                                    <span className="field-label">指派駕駛 <b>*</b></span>
-                                    <select className="form-select" value={dispatchForm.driverPersonId} onChange={(event) => setDispatchForm((current) => ({ ...current, driverPersonId: event.target.value }))} required disabled={!activeDrivers.length}>
-                                      <option value="">請選擇駕駛</option>
-                                      {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name} · {driver.unit_name || '未提供單位'}</option>)}
-                                    </select>
-                                  </label>
-                                )}
-                                <label className="form-field">
-                                  <span className="field-label">預定出車 <b>*</b></span>
-                                  <input className="form-control" type="datetime-local" value={dispatchForm.scheduledStartTime} onChange={(event) => setDispatchForm((current) => ({ ...current, scheduledStartTime: event.target.value }))} required />
-                                </label>
-                                <label className="form-field">
-                                  <span className="field-label">預計還車 <b>*</b></span>
-                                  <input className="form-control" type="datetime-local" value={dispatchForm.scheduledEndTime} min={dispatchForm.scheduledStartTime || undefined} onChange={(event) => setDispatchForm((current) => ({ ...current, scheduledEndTime: event.target.value }))} required />
-                                </label>
-                                <label className="form-field dispatch-notes-field">
-                                  <span className="field-label">調度備註</span>
-                                  <input className="form-control" value={dispatchForm.notes} onChange={(event) => setDispatchForm((current) => ({ ...current, notes: event.target.value }))} placeholder="選填" maxLength="500" />
-                                </label>
-                              </div>
-                              <div className="dispatch-form-footer">
-                                <span>系統會檢查車輛與駕駛的時段衝突。</span>
-                                <button className="primary-action" type="submit" disabled={savingDispatch || !requestVehicles.length || (!isSelfDrive && !activeDrivers.length)}>
-                                  <Check size={15} />{savingDispatch ? '派車中…' : '確認派車'}
-                                </button>
-                              </div>
-                            </form>
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                ) : <EmptyState title={search ? '找不到待安排案件' : '目前沒有待安排案件'} message={search ? '請換一組搜尋文字。' : '新的預約送出後會出現在這裡。'} />}
-              </section>}
+                  <>
+                    <div className="pending-request-list">{filteredPendingDispatchRequests.slice(0, 3).map(renderPendingDispatchSummary)}</div>
+                    <button className="primary-action pending-full-list-button" type="button" onClick={() => setPendingQueueOpen(true)}>{'\u5b8c\u6574\u6e05\u55ae'}</button>
+                  </>
+                ) : <EmptyState title={search ? '\u627e\u4e0d\u5230\u5f85\u5b89\u6392\u6848\u4ef6' : '\u76ee\u524d\u6c92\u6709\u5f85\u5b89\u6392\u6848\u4ef6'} message={search ? '\u8acb\u63db\u4e00\u7d44\u641c\u5c0b\u6587\u5b57\u3002' : '\u65b0\u7684\u9810\u7d04\u9001\u51fa\u5f8c\u6703\u51fa\u73fe\u5728\u9019\u88e1\u3002'} />}
+              </section>
+
+
+}
               <section className="content-panel full-panel dispatch-assigned-panel">
                 <div className="panel-heading dispatch-calendar-heading">
                   <div><p className="panel-kicker">DISPATCH ASSIGNMENTS</p><h2>已派車 <span className="heading-count">{dispatchView === 'calendar' ? calendarDispatches.length : filteredDispatches.length}</span></h2></div>
@@ -1518,8 +2042,8 @@ function App() {
                                   const status = dispatch.tripStatus || dispatch.dispatchStatus;
                                   return <button className={`schedule-event status-${status}`} type="button" key={dispatch.id} onClick={() => setSelectedCalendarDispatch(dispatch)}>
                                     <span>{calendarTimeLabel(dispatch.scheduledStartTime)}–{calendarTimeLabel(dispatch.scheduledEndTime)}</span>
-                                    <strong>{dispatch.request_no || `案件 #${dispatch.requestId}`}</strong>
-                                    {request?.destination && <small>{request.departureLocation} → {request.destination}</small>}
+                                    <strong>{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</strong>
+                                    {request?.destination && <small>{request.departureLocation || '中心'} → {request.destination}</small>}
                                     <StatusBadge status={status} />
                                   </button>;
                                 })}
@@ -1533,31 +2057,25 @@ function App() {
                   </>
                 ) : loading ? <div className="loading-lines"><span /><span /></div> : filteredDispatches.length ? (
                   <div className="table-responsive"><table className="data-table full-table">
-                    <thead><tr><th>案件編號</th><th>車牌</th><th>駕駛</th><th>預定出車</th><th>預定還車</th><th>狀態</th><th>行程操作</th></tr></thead>
+                    <thead><tr><th>派車單</th><th>車牌</th><th>駕駛</th><th>預定出車</th><th>預定還車</th><th>派車狀態</th><th>關聯執行單</th><th>行程操作</th></tr></thead>
                     <tbody>{filteredDispatches.map((dispatch) => {
                       const isReassigning = reassigningDispatchId === dispatch.id;
+                      const isExecutionManaged = (dispatch.legs || []).some((leg) => leg.executionId);
+                      const dispatchSchedule = dispatch.legs?.find((leg) => leg.legType === 'outbound') || dispatch.legs?.[0];
+                      const dispatchExecutionLinks = (dispatch.legs || []).flatMap((leg) => (leg.executionLinks?.length ? leg.executionLinks : leg.executionNo ? [{ executionNo: leg.executionNo, status: leg.executionStatus, active: true }] : []).map((execution) => ({ ...execution, legType: leg.legType })));
                       return (
                         <Fragment key={dispatch.id}>
                           <tr key={dispatch.id}>
-                            <td><strong className="primary-cell">{dispatch.request_no || `案件 #${dispatch.requestId}`}</strong></td>
-                            <td>{dispatch.plate_no || '—'}</td><td>{dispatch.driver_name || '—'}</td>
-                            <td>{formatDate(dispatch.scheduledStartTime)}</td><td>{formatDate(dispatch.scheduledEndTime)}</td>
+                            <td><strong className="primary-cell">{dispatch.request_no || `派車單 #${dispatch.id}`}</strong></td>
+                            <td>{dispatch.plate_no || '\u5f85\u5b89\u6392'}</td><td>{dispatch.driver_name || '\u5f85\u5b89\u6392'}</td>
+                            <td>{formatDate(dispatch.scheduledStartTime || dispatchSchedule?.scheduledStartTime)}</td><td>{formatDate(dispatch.scheduledEndTime || dispatchSchedule?.scheduledEndTime)}</td>
                             <td><StatusBadge status={dispatch.tripStatus || dispatch.dispatchStatus} /></td>
+                            <td><div className="dispatch-inline-actions">{dispatchExecutionLinks.map((execution) => <button className={`trip-action-button ${execution.active ? '' : 'return-action'}`} type="button" key={`${execution.legType}-${execution.id || execution.executionNo}`} onClick={() => openLinkedExecution(execution.executionNo)}>{execution.legType === 'outbound' ? '去程' : '回程'} · {execution.executionNo}{execution.active ? '' : '（已取消）'}</button>)}{!dispatchExecutionLinks.length && <span className="secondary-cell">尚未建立</span>}</div></td>
                             <td>
                               <div className="dispatch-inline-actions">
-                                {canExecuteTrips && (dispatch.tripStatus || dispatch.dispatchStatus) === 'assigned' && (
-                                  <button className="trip-action-button" type="button" onClick={() => openMileageDialog(dispatch, 'in_progress')} disabled={tripUpdatingId === dispatch.id}>
-                                    <Route size={14} />記錄出車
-                                  </button>
-                                )}
-                                {canExecuteTrips && (dispatch.tripStatus || dispatch.dispatchStatus) === 'in_progress' && (
-                                  <button className="trip-action-button return-action" type="button" onClick={() => openMileageDialog(dispatch, 'completed')} disabled={tripUpdatingId === dispatch.id}>
-                                    <Check size={14} />記錄還車
-                                  </button>
-                                )}
-                                {canOperateFleet && <>
+                                {canOperateFleet && !isExecutionManaged && <>
                                   <button className="trip-action-button" type="button" onClick={() => openReassignForm(dispatch)} disabled={cancelingDispatchId === dispatch.id}>
-                                    重排派車
+                                    {dispatch.dispatchStatus === 'pending_assignment' ? '安排派車' : '重排派車'}
                                   </button>
                                   <button className="trip-action-button return-action" type="button" onClick={() => cancelDispatch(dispatch)} disabled={cancelingDispatchId === dispatch.id || tripUpdatingId === dispatch.id}>
                                     {cancelingDispatchId === dispatch.id ? '取消中…' : '取消派車'}
@@ -1568,7 +2086,7 @@ function App() {
                           </tr>
                           {canOperateFleet && isReassigning && (
                             <tr key={`${dispatch.id}-reassign`}>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <form className="dispatch-assignment-form" onSubmit={(event) => submitReassignment(event, dispatch)}>
                                   {reassignmentError && <div className="form-error" role="alert"><CircleAlert size={16} />{reassignmentError}</div>}
                                   {reassignmentSuccess && <div className="success-bar" role="status"><Check size={17} />{reassignmentSuccess}</div>}
@@ -1584,16 +2102,16 @@ function App() {
                                       <span className="field-label">重排駕駛 <b>*</b></span>
                                       <select className="form-select" value={reassignmentForm.driverPersonId} onChange={(event) => setReassignmentForm((current) => ({ ...current, driverPersonId: event.target.value }))} required>
                                         <option value="">請選擇駕駛</option>
-                                        {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name} · {driver.unit_name || '未提供單位'}</option>)}
+                                        {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
                                       </select>
                                     </label>
                                     <label className="form-field">
                                       <span className="field-label">重排出車 <b>*</b></span>
-                                      <input className="form-control" type="datetime-local" value={reassignmentForm.scheduledStartTime} onChange={(event) => setReassignmentForm((current) => ({ ...current, scheduledStartTime: event.target.value }))} required />
+                                      <DateTimeSelect value={reassignmentForm.scheduledStartTime} onChange={(scheduledStartTime) => setReassignmentForm((current) => ({ ...current, scheduledStartTime, scheduledEndTime: current.scheduledEndTime && current.scheduledEndTime < scheduledStartTime ? '' : current.scheduledEndTime }))} />
                                     </label>
                                     <label className="form-field">
                                       <span className="field-label">重排還車 <b>*</b></span>
-                                      <input className="form-control" type="datetime-local" value={reassignmentForm.scheduledEndTime} min={reassignmentForm.scheduledStartTime || undefined} onChange={(event) => setReassignmentForm((current) => ({ ...current, scheduledEndTime: event.target.value }))} required />
+                                      <DateTimeSelect value={reassignmentForm.scheduledEndTime} minValue={reassignmentForm.scheduledStartTime} onChange={(scheduledEndTime) => setReassignmentForm((current) => ({ ...current, scheduledEndTime }))} />
                                     </label>
                                     <label className="form-field dispatch-notes-field">
                                       <span className="field-label">調度備註</span>
@@ -1619,28 +2137,105 @@ function App() {
               </section>
             </>
           )}
+          {printRequest && <div className="print-only request-paper-print-view"><DispatchRequestPrint {...printRequest} /></div>}
+          {activePage === 'executions' && (
+            <>
+              {dispatchSuccess && <div className="success-bar" role="status"><Check size={17} />{dispatchSuccess}</div>}
+              {tripMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{tripMessage.error}</div>}
+              {tripMessage.success && <div className="success-bar" role="status"><Check size={17} />{tripMessage.success}</div>}
+              {canOperateFleet && (!executionDetailId || executionEditingId) && <section className="content-panel booking-panel">
+                <div className="panel-heading"><div><p className="panel-kicker">EXECUTION SHEET</p><h2>{executionEditingId ? '修改執行單' : '建立執行單'}</h2><p>選擇一張派車單後，系統依該單已有的去程與回程建立執行單號。未勾選共乘對象時即為單乘。</p></div></div>
+                {dispatchError && <div className="form-error" role="alert"><CircleAlert size={16} />{dispatchError}</div>}
+                <form className="booking-form" onSubmit={submitExecution}>
+                  {executionEditingId ? <div className="form-grid">
+                    <div className="form-field"><span className="field-label">行程</span><div className="assignment-driver-note">{executionForm.legType==='outbound'?'去程':'回程'} · 關聯派車單無法在修改時變更</div></div>
+                    {(() => {
+                      const leg=executionForm.leg;
+                      const options=executionCandidates.filter((item)=>item.legType===executionForm.legType&&leg.dispatchLegIds.includes(String(item.id)));
+                      const update=(changes)=>setExecutionForm((current)=>({...current,leg:{...current.leg,...changes}}));
+                      return <fieldset className="form-field form-field-wide"><legend>已關聯派車單</legend><div className="master-options">{options.map((option)=><label className="check-option" key={option.id}><input type="checkbox" disabled checked={leg.dispatchLegIds.includes(String(option.id))}/><span>{option.requestNo||`派車單 #${option.dispatchId}`} · {option.departureLocation||'中心'} → {option.destination}</span></label>)}</div>
+                        <div className="form-grid"><label className="form-field"><span className="field-label">車輛</span><select className="form-select" value={leg.vehicleId} onChange={(event)=>update({vehicleId:event.target.value})} required><option value="">選擇車輛</option>{availableVehicles.map((vehicle)=><option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no}（{vehicle.seats} 人）</option>)}</select></label><label className="form-field"><span className="field-label">駕駛</span><select className="form-select" value={leg.driverPersonId} onChange={(event)=>update({driverPersonId:event.target.value})}><option value="">使用派車安排的駕駛</option>{activeDrivers.map((driver)=><option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label><label className="form-field"><span className="field-label">執行開始時間</span><DateTimeSelect value={leg.scheduledStartTime} mode="minute" readOnly /></label><label className="form-field"><span className="field-label">執行結束時間</span><DateTimeSelect value={leg.scheduledEndTime} mode="minute" minValue={leg.scheduledStartTime} onChange={(scheduledEndTime)=>update({scheduledEndTime})} /></label></div>
+                      </fieldset>;
+                    })()}
+                    <label className="form-field form-field-wide"><span className="field-label">備註</span><input className="form-control" value={executionForm.notes} onChange={(event)=>setExecutionForm((current)=>({...current,notes:event.target.value}))} maxLength="500"/></label>
+                  </div> : <div className="form-grid">
+                    <label className="form-field form-field-wide"><span className="field-label">派車單 <b>*</b></span><select className="form-select" value={executionCreateForm.dispatchId} onChange={(event)=>setExecutionCreateForm({dispatchId:event.target.value,sharedDispatchLegIds:{outbound:[],return:[]}})} required><option value="">選擇派車單</option>{executionDispatchOptions.map((dispatch)=><option key={dispatch.id} value={dispatch.id}>{dispatch.request_no || `派車單 #${dispatch.id}`} · {dispatch.plate_no} · {dispatch.driver_name}</option>)}</select></label>
+                    {selectedExecutionDispatch && selectedExecutionLegs.map((leg)=>{
+                      const vehicle=vehicles.find((item)=>Number(item.id)===Number(selectedExecutionDispatch.vehicleId));
+                      const canShare=vehicle?.vehicle_type==='復康巴士';
+                      const peers=executionCandidates.filter((item)=>Number(item.dispatchId)!==Number(selectedExecutionDispatch.id)&&item.legType===leg.legType);
+                      const selectedPeerIds=executionCreateForm.sharedDispatchLegIds[leg.legType]||[];
+                      const executionSlot=leg.legType==='outbound'?1:2;
+                      return <fieldset className="form-field form-field-wide execution-share-group" key={leg.id}><legend>執行單號 {executionSlot} · {leg.legType==='outbound'?'去程':'回程'} · {selectedExecutionDispatch.request_no || `派車單 #${selectedExecutionDispatch.id}`}</legend>
+                        <p className="mileage-context">{leg.departureLocation||'中心'} → {leg.destination} · {formatDate(leg.scheduledStartTime)} 至 {formatDate(leg.scheduledEndTime)} · {selectedExecutionDispatch.plate_no} · {selectedExecutionDispatch.driver_name||'自駕'}。不選共乘對象即為單乘。</p>
+                        {canShare ? peers.length ? <div className="master-options">{peers.map((peer)=><label className="check-option" key={peer.id}><input type="checkbox" checked={selectedPeerIds.includes(String(peer.id))} onChange={(event)=>setExecutionCreateForm((current)=>({ ...current, sharedDispatchLegIds:{ ...current.sharedDispatchLegIds, [leg.legType]: event.target.checked ? [...current.sharedDispatchLegIds[leg.legType],String(peer.id)] : current.sharedDispatchLegIds[leg.legType].filter((id)=>id!==String(peer.id)) } }))}/><span>{peer.requestNo||`派車單 #${peer.dispatchId}`} · {peer.departureLocation||'中心'} → {peer.destination} · {peer.passengerCount} 人 · {formatDate(peer.scheduledStartTime)}</span></label>)}</div> : <p className="mileage-context">目前沒有相同方向與出發時間的其他派車單可共乘。</p> : <p className="mileage-context">此車輛不是復康巴士，這趟只能單乘。</p>}
+                      </fieldset>;
+                    })}
+                    {!selectedExecutionDispatch && !executionDispatchOptions.length && <p className="mileage-context">目前沒有尚未建立執行單的有效派車單。</p>}
+                  </div>}
+                  <div className="inline-form-actions">{executionEditingId&&<button className="trip-action-button return-action" type="button" onClick={()=>{setExecutionEditingId(null);setExecutionForm(emptyExecutionForm());}}>取消修改</button>}<button className="primary-action" type="submit">{executionEditingId?'儲存修改':'建立執行單'}</button></div>
+                </form>
+              </section>}
+              {selectedExecution ? (
+                <div className="execution-detail-view">
+                  <ExecutionPaperDetail execution={selectedExecution} canComplete={canExecuteTrips && ['assigned', 'in_progress'].includes(selectedExecution.status)} canVoid={canOperateFleet && selectedExecution.status === 'assigned'} onCancel={() => { setExecutionDetailId(null); setExecutionEditingId(null); setExecutionForm(emptyExecutionForm()); setDispatchError(''); setDispatchSuccess(''); }} onVoid={() => cancelExecution(selectedExecution)} onSaved={async (_record, action) => { await loadData({ quiet: true }); if (action === 'complete') setDispatchSuccess('\u57f7\u884c\u55ae\u5df2\u5b8c\u6210\u7d50\u6848'); }} />
+                  {canOperateFleet && selectedExecution.status === 'assigned' && <button className="trip-action-button execution-edit-schedule" type="button" onClick={() => editExecution(selectedExecution)}><Pencil size={15} />{'\u4fee\u6539\u57f7\u884c\u5b89\u6392'}</button>}
+                </div>
+              ) : (
+                <section className="content-panel full-panel dispatch-assigned-panel execution-list-panel">
+                  <div className="panel-heading"><div><p className="panel-kicker">EXECUTION RECORDS</p><h2>{'\u57f7\u884c\u55ae'} <span className="heading-count">{filteredExecutions.length}</span></h2><p>{'\u9078\u64c7\u5b8c\u6574\u5167\u5bb9\uff0c\u53ef\u67e5\u770b\u57f7\u884c\u8cc7\u6599\u3001\u56de\u586b\u7d19\u672c\u6578\u503c\u4e26\u5b8c\u6210\u7d50\u6848\u3002'}</p></div>
+                    <div className="heading-actions execution-filters">
+                      <input className="form-control" type="date" aria-label={'\u4f9d\u65e5\u671f\u7be9\u9078\u57f7\u884c\u55ae'} value={executionFilters.date} onChange={(event) => setExecutionFilters((current) => ({ ...current, date: event.target.value }))} />
+                      <select className="form-select" aria-label={'\u4f9d\u72c0\u614b\u7be9\u9078\u57f7\u884c\u55ae'} value={executionFilters.status} onChange={(event) => setExecutionFilters((current) => ({ ...current, status: event.target.value }))}><option value="">{'\u6240\u6709\u72c0\u614b'}</option><option value="assigned">{'\u5df2\u5b89\u6392'}</option><option value="in_progress">{'\u884c\u99db\u4e2d'}</option><option value="completed">{'\u5df2\u5b8c\u6210'}</option><option value="cancelled">{'\u5df2\u53d6\u6d88'}</option></select>
+                      <select className="form-select" aria-label={'\u4f9d\u8eca\u8f1b\u7be9\u9078\u57f7\u884c\u55ae'} value={executionFilters.vehicleId} onChange={(event) => setExecutionFilters((current) => ({ ...current, vehicleId: event.target.value }))}><option value="">{'\u6240\u6709\u8eca\u8f1b'}</option>{vehicles.map((vehicle) => <option key={vehicle.id} value={String(vehicle.id)}>{vehicle.plate_no}</option>)}</select>
+                      <select className="form-select" aria-label={'\u4f9d\u99d5\u99db\u7be9\u9078\u57f7\u884c\u55ae'} value={executionFilters.driverId} onChange={(event) => setExecutionFilters((current) => ({ ...current, driverId: event.target.value }))}><option value="">{'\u6240\u6709\u99d5\u99db'}</option>{persons.filter(isDriver).map((person) => <option key={person.id} value={String(person.id)}>{person.name}</option>)}</select>
+                      <input className="form-control" placeholder={'\u57f7\u884c\u55ae\u865f\uff0f\u6d3e\u8eca\u55ae\u865f'} value={executionFilters.query} onChange={(event) => setExecutionFilters((current) => ({ ...current, query: event.target.value }))} />
+                    </div>
+                  </div>
+                  {loading ? <div className="loading-lines"><span /><span /></div> : filteredExecutions.length ? <div className="execution-summary-list">{filteredExecutions.map((execution) => {
+                    const legs = execution.legs || [];
+                    const dispatchNumbers = [...new Set(legs.flatMap((leg) => (leg.dispatches || []).flatMap((item) => [item.requestNo, ...(item.requestNumbers || [])])).filter(Boolean))];
+                    const route = [...new Set(legs.flatMap((leg) => (leg.dispatches || []).map((item) => `${item.departureLocation || '\u4e2d\u5fc3'} / ${item.destination || '\u672a\u63d0\u4f9b\u76ee\u7684\u5730'}`)))];
+                    const vehiclesAndDrivers = [...new Set(legs.map((leg) => [leg.plateNo, leg.driverName].filter(Boolean).join(' / ')))];
+                    return <article className="execution-summary-row" key={execution.id}>
+                      <div className="execution-summary-primary"><small className="execution-summary-label">{'\u57f7\u884c\u55ae'}</small><strong>{execution.executionNo}</strong><span><b>{'\u6d3e\u8eca\u55ae'}</b> {dispatchNumbers.join(' / ') || '\u2014'}</span></div>
+                      <div className="execution-summary-route"><small className="execution-summary-label">{'\u5730\u9ede'}</small><strong>{route.join(' / ') || '\u672a\u63d0\u4f9b\u8def\u7dda'}</strong><span><b>{'\u6642\u9593'}</b> {legs.map((leg) => `${leg.legType === 'outbound' ? '\u53bb\u7a0b' : '\u56de\u7a0b'} ${formatTaipeiInterval(leg.scheduledStartTime, leg.scheduledEndTime)}`).join(' / ')}</span></div>
+                      <div className="execution-summary-vehicle"><small className="execution-summary-label">{'\u8eca\u8f1b\uff0f\u99d5\u99db'}</small><strong>{vehiclesAndDrivers.join(' / ') || '\u672a\u6307\u5b9a\u8eca\u8f1b\uff0f\u99d5\u99db'}</strong><span>{execution.distance == null ? '\u5c1a\u672a\u56de\u586b\u91cc\u7a0b' : `${'\u5be6\u969b\u91cc\u7a0b'} ${Number(execution.distance).toLocaleString('zh-TW')} km`}</span></div>
+                      <div className="execution-summary-status"><small className="execution-summary-label">{'\u72c0\u614b'}</small><StatusBadge status={execution.status} /></div>
+                      <button className="primary-action execution-detail-button" type="button" onClick={() => { setExecutionDetailId(execution.id); setExecutionEditingId(null); }}>{'\u5b8c\u6574\u5167\u5bb9'}</button>
+                    </article>;
+                  })}</div> : <EmptyState title={executionFilters.query ? '\u627e\u4e0d\u5230\u7b26\u5408\u7684\u57f7\u884c\u55ae' : '\u76ee\u524d\u6c92\u6709\u57f7\u884c\u55ae'} message={executionFilters.query ? '\u8acb\u8abf\u6574\u641c\u5c0b\u689d\u4ef6\u3002' : '\u5efa\u7acb\u57f7\u884c\u55ae\u5f8c\uff0c\u884c\u7a0b\u8207\u7d19\u672c\u56de\u586b\u6703\u986f\u793a\u5728\u9019\u88e1\u3002'} />}
+                </section>
+              )}
+            </>
+          )}
           {activePage === 'trips' && (
             <section className="content-panel full-panel trip-record-panel">
               <div className="panel-heading"><div><p className="panel-kicker">COMPLETED TRIPS</p><h2>行駛紀錄表 <span className="heading-count">{filteredCompletedTrips.length}</span></h2></div></div>
               {loading ? <div className="loading-lines"><span /><span /></div> : filteredCompletedTrips.length ? (
                 <div className="table-responsive"><table className="data-table full-table trip-record-table">
-                  <thead><tr><th>案件 / 單位</th><th>車輛 / 駕駛</th><th>行程</th><th>用途 / 人數</th><th>出車時間</th><th>還車時間</th><th>出車里程</th><th>還車里程</th><th>行駛距離</th></tr></thead>
-                  <tbody>{filteredCompletedTrips.map((dispatch) => {
-                    const request = requestsById.get(Number(dispatch.requestId));
-                    return <tr key={dispatch.id}>
-                      <td><strong className="primary-cell">{dispatch.request_no || `案件 #${dispatch.requestId}`}</strong><span className="secondary-cell">{request?.unit_name || '—'}</span></td>
-                      <td><strong className="primary-cell">{dispatch.plate_no || '—'}</strong><span className="secondary-cell">{dispatch.driver_name || '—'}</span></td>
-                      <td className="trip-route-cell">{request?.departureLocation || '—'} <ChevronRight size={13} /> {request?.destination || '—'}</td>
-                      <td><strong className="primary-cell">{request?.purpose || '—'}</strong><span className="secondary-cell">{request?.passengerCount ?? '—'} 人</span></td>
-                      <td>{formatDate(dispatch.startedAt || dispatch.scheduledStartTime)}</td>
-                      <td>{formatDate(dispatch.completedAt || dispatch.scheduledEndTime)}</td>
-                      <td>{dispatch.startMileage != null ? `${Number(dispatch.startMileage).toLocaleString('zh-TW')} km` : '—'}</td>
-                      <td>{dispatch.endMileage != null ? `${Number(dispatch.endMileage).toLocaleString('zh-TW')} km` : '—'}</td>
-                      <td>{dispatch.distance != null ? `${Number(dispatch.distance).toLocaleString('zh-TW')} km` : '—'}</td>
+                  <thead><tr><th>執行單</th><th>車輛 / 駕駛</th><th>行程摘要</th><th>執行時間</th><th>里程</th><th>完整紙本欄位</th></tr></thead>
+                  <tbody>{filteredCompletedTrips.flatMap((execution) => (execution.legs || []).map((leg) => {
+                    const linked = leg.dispatches || [];
+                    const requests = linked.flatMap((item) => item.requests || []);
+                    const requestNumbers = [...new Set(linked.flatMap((item) => item.requestNumbers || [item.requestNo]).filter(Boolean))];
+                    const route = linked.map((item) => `${item.departureLocation || '中心'} → ${item.destination || '—'}`).join('；') || '—';
+                    const purposes = [...new Set(requests.map((request) => request.purpose).filter(Boolean))];
+                    const passengerCount = requests.reduce((sum, request) => sum + Number(request.passengerCount || 0), 0);
+                    const distance = leg.startMileage != null && leg.endMileage != null ? Number(leg.endMileage) - Number(leg.startMileage) : null;
+                    const mileageText = `${leg.startMileage == null ? '—' : Number(leg.startMileage).toLocaleString('zh-TW')} / ${leg.endMileage == null ? '—' : Number(leg.endMileage).toLocaleString('zh-TW')} km`;
+                    return <tr key={`${execution.id}-${leg.id}`}>
+                      <td><strong className="primary-cell">{execution.executionNo}</strong><span className="secondary-cell">派車單：{requestNumbers.join('、') || '—'}</span></td>
+                      <td><strong className="primary-cell">{leg.plateNo || '—'}</strong><span className="secondary-cell">{leg.driverName || '—'}</span></td>
+                      <td><strong className="primary-cell">{leg.legType === 'outbound' ? '去程' : '回程'} · {route}</strong><span className="secondary-cell">{purposes.join('、') || '—'} · {passengerCount} 人</span></td>
+                      <td>{formatDate(execution.startedAt)}<span className="secondary-cell">至 {formatDate(execution.completedAt)}</span></td>
+                      <td>{mileageText}<span className="secondary-cell">距離：{distance == null ? '—' : `${distance.toLocaleString('zh-TW')} km`}</span></td>
+                      <td><button className="trip-action-button trip-record-open-button" type="button" onClick={() => setSelectedTripRecord({ execution, leg })}><List size={14} />{'\u67e5\u770b\u5b8c\u6574\u5167\u5bb9'}</button><div className="trip-record-print-details print-only"><TripPaperTable execution={execution} leg={leg} /></div></td>
                     </tr>;
-                  })}</tbody>
+                  }))}</tbody>
                 </table></div>
-              ) : <EmptyState title={search ? '找不到符合的行駛紀錄' : '尚無已完成行程'} message={search ? '請換一組搜尋文字。' : '完成還車後，系統會自動產生行駛紀錄。'} />}
+              ) : <EmptyState title={search ? '找不到符合的行駛紀錄' : '尚無已完成行程'} message={search ? '請換一組搜尋文字。' : '執行單完成後，系統會自動產生行駛紀錄。'} />}
+              {selectedTripRecord && <TripRecordDialog execution={selectedTripRecord.execution} leg={selectedTripRecord.leg} onClose={() => setSelectedTripRecord(null)} />}
             </section>
           )}
           <footer className="page-footer"><span>公務車預約派遣管理</span><span>核心流程 · 預約 / 派車 / 行程</span></footer>
@@ -1656,7 +2251,7 @@ function App() {
               const canChangeSchedule = canOperateFleet && status !== 'completed';
               return <>
                 <div className="panel-heading">
-                  <div><p className="panel-kicker">DISPATCH DETAILS</p><h2 id="schedule-event-title">{dispatch.request_no || `案件 #${dispatch.requestId}`}</h2></div>
+                  <div><p className="panel-kicker">DISPATCH DETAILS</p><h2 id="schedule-event-title">{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</h2></div>
                   <button className="icon-button" type="button" title="關閉" aria-label="關閉派車詳情" onClick={() => setSelectedCalendarDispatch(null)}><X size={16} /></button>
                 </div>
                 <div className="schedule-event-detail-grid">
@@ -1664,10 +2259,10 @@ function App() {
                   <div><span>車輛</span><strong>{dispatch.plate_no || '未指定'}</strong></div>
                   <div><span>駕駛</span><strong>{dispatch.driver_name || '未指定'}</strong></div>
                   <div><span>預定時段</span><strong>{calendarDateLabel(new Date(dispatch.scheduledStartTime), { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledStartTime)} – {calendarDateLabel(new Date(dispatch.scheduledEndTime), { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledEndTime)}</strong></div>
-                  <div><span>行程</span><strong>{request?.departureLocation || '未提供'} → {request?.destination || '未提供'}</strong></div>
+                  <div><span>行程</span><strong>{request?.departureLocation || '中心'} → {request?.destination || '未提供'}</strong></div>
                   <div><span>用途／單位</span><strong>{request?.purpose || '未提供'} · {request?.unit_name || '未提供'}</strong></div>
                   {request?.contactPhone && <div><span>聯絡電話</span><strong>{request.contactPhone}</strong></div>}
-                  {request?.notes && <div><span>案件備註</span><strong>{request.notes}</strong></div>}
+                  {request?.notes && <div><span>派車單備註</span><strong>{request.notes}</strong></div>}
                 </div>
                 {canChangeSchedule && <div className="edit-dialog-footer">
                   <span>重排會套用既有資源及時段衝突檢查。</span>
@@ -1681,32 +2276,22 @@ function App() {
           </section>
         </div>
       )}
-      {mileageDialog && (
-        <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setMileageDialog(null); }}>
-          <section className="edit-dialog mileage-dialog" role="dialog" aria-modal="true" aria-labelledby="mileage-dialog-title">
-            {(() => {
-              const dispatch = dispatches.find((item) => Number(item.id) === Number(mileageDialog.dispatchId));
-              const isDeparture = mileageDialog.tripStatus === 'in_progress';
-              return <>
-                <div className="panel-heading">
-                  <div><p className="panel-kicker">TRIP ODOMETER</p><h2 id="mileage-dialog-title">{isDeparture ? '登錄出車里程' : '登錄還車里程'}</h2></div>
-                  <button className="icon-button" type="button" title="關閉" aria-label="關閉里程視窗" onClick={() => setMileageDialog(null)}><X size={16} /></button>
-                </div>
-                <p className="mileage-context">{dispatch?.request_no || `案件 #${dispatch?.requestId}`} · {dispatch?.plate_no || '車輛未設定'}</p>
-                <form className="edit-form" onSubmit={submitMileageReading}>
-                  <label className="form-field">
-                    <span className="field-label">{isDeparture ? '出車儀表讀數' : '還車儀表讀數'}（公里） <b>*</b></span>
-                    <input className="form-control" type="number" min={isDeparture ? 0 : dispatch?.startMileage ?? 0} step="1" inputMode="numeric" autoFocus value={mileageValue} onChange={(event) => { setMileageValue(event.target.value); setMileageDialogError(''); }} required />
-                  </label>
-                  {!isDeparture && dispatch?.startMileage != null && <p className="mileage-context">出車讀數：{Number(dispatch.startMileage).toLocaleString('zh-TW')} km</p>}
-                  {mileageDialogError && <div className="form-error" role="alert"><CircleAlert size={16} />{mileageDialogError}</div>}
-                  <div className="edit-dialog-footer"><span>還車讀數不得小於出車讀數或該車前次紀錄。</span><div className="inline-form-actions"><button className="trip-action-button return-action" type="button" onClick={() => setMileageDialog(null)}>取消</button><button className="primary-action" type="submit" disabled={tripUpdatingId === mileageDialog.dispatchId}><Check size={15} />{tripUpdatingId === mileageDialog.dispatchId ? '儲存中…' : '確認里程'}</button></div></div>
-                </form>
-              </>;
-            })()}
-          </section>
-        </div>
-      )}
+      {pendingQueueOpen && <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPendingQueueOpen(false); }}>
+        <section className="edit-dialog pending-queue-dialog" role="dialog" aria-modal="true" aria-labelledby="pending-queue-title">
+          <div className="panel-heading"><div><p className="panel-kicker">REQUEST QUEUE</p><h2 id="pending-queue-title">{'\u5f85\u5b89\u6392\u6848\u4ef6'} <span className="heading-count">{filteredPendingDispatchRequests.length}</span></h2></div><button className="icon-button" type="button" aria-label={'\u95dc\u9589\u5f85\u5b89\u6392\u6848\u4ef6'} onClick={() => setPendingQueueOpen(false)}><X size={16} /></button></div>
+          <div className="pending-queue-dialog-list">{filteredPendingDispatchRequests.map(renderPendingDispatchRequest)}</div>
+        </section>
+      </div>}
+      {masterListDetail && <MasterListDialog title={masterListTitles[masterListDetail]} search={search} onSearch={(event) => setSearch(event.target.value)} onClose={() => setMasterListDetail('')}>
+        {!masterListCounts[masterListDetail] ? <EmptyState title="沒有符合的資料" message="請調整搜尋文字或返回基礎資料。" /> : <>
+          {masterListDetail === 'units' && filteredUnits.map((unit) => <article className="master-detail-item" key={unit.id}><div><strong>{unit.name}</strong><span>{unit.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('unit', unit)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('unit', unit)}><Power size={14} /><span>{unit.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
+          {masterListDetail === 'persons' && filteredPersons.map((person) => <article className="master-detail-item" key={person.id}><div><strong>{person.name}</strong><span>{isDriver(person) ? '駕駛角色' : '一般人員'} · {person.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('person', person)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('person', person)}><Power size={14} /><span>{person.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
+          {masterListDetail === 'vehicles' && filteredVehicles.map((vehicle) => <article className="master-detail-item" key={vehicle.id}><div><strong>{vehicle.plate_no}</strong><span>{vehicleTypeOptions.includes(vehicle.vehicle_type) ? vehicle.vehicle_type : '待重新分類'} · {vehicle.seats} 人 · {statusLabels[vehicle.status] || vehicle.status}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('vehicle', vehicle)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('vehicle', vehicle)}><Power size={14} /><span>{vehicle.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
+          {masterListDetail === 'institutions' && filteredInstitutions.map((institution) => <article className="master-detail-item" key={institution.id}><div><strong>{institution.name}</strong><span>{institution.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('medical-institution', institution)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleInstitutionStatus(institution)}><Power size={14} /><span>{institution.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
+          {masterListDetail === 'roles' && filteredRoles.map((role) => <article className="master-detail-item" key={role.id}><div><strong>{role.name}</strong><span>{role.description || role.code}</span></div></article>)}
+          {masterListDetail === 'accounts' && filteredAccounts.map((account) => <article className="master-detail-item" key={account.id}><div><strong>{account.username}</strong><span>{account.email} · {account.role_name || '未指派角色'} · {account.person_name || '未綁定人員'} · {account.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('account', account)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('account', account)}><Power size={14} /><span>{account.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
+        </>}
+      </MasterListDialog>}
       {editingRecord && (
         <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingRecord(null); }}>
           <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="edit-dialog-title">
@@ -1718,7 +2303,9 @@ function App() {
             <form className="edit-form" onSubmit={saveEntityEdit}>
               <div className="edit-form-grid">
                 {editingRecord.type === 'unit' && <label className="form-field"><span className="field-label">單位名稱 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="100" required /></label>}
-                {editingRecord.type === 'person' && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="80" required /></label>}
+                {editingRecord.type === 'person' && <>
+                  <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="80" required /></label>
+                </>}
                 {editingRecord.type === 'medical-institution' && <label className="form-field"><span className="field-label">院所名稱 <b>*</b></span><input className="form-control" value={entityForm.name || ''} onChange={(event) => setEntityForm((current) => ({ ...current, name: event.target.value }))} maxLength="120" required /></label>}
                 {editingRecord.type === 'vehicle' && <>
                   <label className="form-field"><span className="field-label">車牌號碼 <b>*</b></span><input className="form-control" value={entityForm.plateNo || ''} onChange={(event) => setEntityForm((current) => ({ ...current, plateNo: event.target.value }))} maxLength="20" required /></label>
@@ -1726,11 +2313,11 @@ function App() {
                   <label className="form-field"><span className="field-label">座位數 <b>*</b></span><input className="form-control" type="number" min="1" max="100" value={entityForm.seats || ''} onChange={(event) => setEntityForm((current) => ({ ...current, seats: event.target.value }))} required /></label>
                 </>}
                 {editingRecord.type === 'account' && <>
-                  <label className="form-field"><span className="field-label">?? <b>*</b></span><input className="form-control" value={entityForm.username || ''} onChange={(event) => setEntityForm((current) => ({ ...current, username: event.target.value }))} maxLength="60" required /></label>
-                  <label className="form-field"><span className="field-label">???? <b>*</b></span><input className="form-control" type="email" value={entityForm.email || ''} onChange={(event) => setEntityForm((current) => ({ ...current, email: event.target.value }))} maxLength="120" required /></label>
+                  <label className="form-field"><span className="field-label">帳號 <b>*</b></span><input className="form-control" value={entityForm.username || ''} onChange={(event) => setEntityForm((current) => ({ ...current, username: event.target.value }))} maxLength="60" required /></label>
+                  <label className="form-field"><span className="field-label">電子郵件 <b>*</b></span><input className="form-control" type="email" value={entityForm.email || ''} onChange={(event) => setEntityForm((current) => ({ ...current, email: event.target.value }))} maxLength="120" required /></label>
                   <label className="form-field"><span className="field-label">新密碼（留空則不變更）</span><input className="form-control" type="password" autoComplete="new-password" value={entityForm.password || ''} onChange={(event) => setEntityForm((current) => ({ ...current, password: event.target.value }))} minLength="12" maxLength="128" /></label>
                   <fieldset className="form-field"><legend className="field-label">角色 <b>*</b></legend><div className="master-options">{roles.map((role) => <label className="check-option" key={role.id}><input type="checkbox" checked={(entityForm.roleIds || []).includes(String(role.id))} onChange={(event) => setEntityForm((current) => ({ ...current, roleIds: event.target.checked ? [...(current.roleIds || []), String(role.id)] : (current.roleIds || []).filter((id) => id !== String(role.id)) }))} /><span>{role.name}</span></label>)}</div></fieldset>
-                  <label className="form-field"><span className="field-label">申請人姓名???????</span><select className="form-select" value={entityForm.personId || ''} onChange={(event) => setEntityForm((current) => ({ ...current, personId: event.target.value }))}><option value="">?????</option>{activePersons.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+                  <label className="form-field"><span className="field-label">關聯人員</span><select className="form-select" value={entityForm.personId || ''} onChange={(event) => setEntityForm((current) => ({ ...current, personId: event.target.value }))}><option value="">請選擇人員</option>{activePersons.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
                 </>}
               </div>
               <div className="edit-dialog-footer"><span>修改會保留原始資料歷程。</span><div className="inline-form-actions"><button className="trip-action-button return-action" type="button" onClick={() => setEditingRecord(null)}>取消</button><button className="primary-action" type="submit" disabled={savingEntity}><Check size={15} />{savingEntity ? '儲存中…' : '儲存變更'}</button></div></div>

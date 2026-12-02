@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTestAdminSession, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
+import { createTestAdminSession, grantTestDriverRole, logoutTestAdminSession, requestWithAdminSession as request } from './helpers.js';
 import { app } from '../src/server.js';
 import { initDb, closePool, query } from '../src/db.js';
 
@@ -14,6 +14,9 @@ test.before(async () => {
   await query('DELETE FROM notifications');
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
+  await query('DELETE FROM driver_leave_requests');
+  await query('DELETE FROM driver_overtime_records');
+  await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
@@ -30,6 +33,9 @@ test.after(async () => {
   await query('DELETE FROM notifications');
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
+  await query('DELETE FROM driver_leave_requests');
+  await query('DELETE FROM driver_overtime_records');
+  await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
@@ -54,6 +60,7 @@ test('create and list audit log records for request and vehicle changes', async 
     selfDrivingEligible: false,
     status: 'active',
   });
+  await grantTestDriverRole(driverRes.body.id);
 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'AUD-5555',

@@ -6,7 +6,8 @@
   "scripts": {
     "start": "cross-env AUTO_START=true node src/server.js",
     "dev": "cross-env AUTO_START=true node --watch src/server.js",
-    "test": "cross-env AUTO_START=false node --test --test-concurrency=1",
+    "test": "cross-env AUTO_START=false NODE_ENV=test TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/cnhcar_test node --test --test-concurrency=1",
+    "db:init": "node scripts/init-db.js",
     "create-admin": "node scripts/create-admin.js",
     "reset-password": "node scripts/create-admin.js reset-password"
   },

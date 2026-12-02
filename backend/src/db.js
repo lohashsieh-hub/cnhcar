@@ -2,8 +2,16 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
+const connectionString = process.env.NODE_ENV === 'test'
+  ? (process.env.TEST_DATABASE_URL || 'postgresql://postgres:postgres@localhost:5433/cnhcar_test')
+  : (process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/cnhcar');
+
+if (process.env.NODE_ENV === 'test' && new URL(connectionString).pathname !== '/cnhcar_test') {
+  throw new Error('Backend tests must use the isolated cnhcar_test database.');
+}
+
 export const pool = new Pool({
-  connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/cnhcar',
+  connectionString,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
@@ -160,6 +168,7 @@ export async function initDb() {
       );
     `);
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requester_name TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS case_no TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS request_category TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS trip_type TEXT NOT NULL DEFAULT \'single\'');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS has_infectious_disease BOOLEAN NOT NULL DEFAULT FALSE');
@@ -208,6 +217,9 @@ export async function initDb() {
       );
     `);
     await client.query('ALTER TABLE dispatches ALTER COLUMN driver_person_id DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ALTER COLUMN vehicle_id DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ALTER COLUMN scheduled_start_time DROP NOT NULL');
+    await client.query('ALTER TABLE dispatches ALTER COLUMN scheduled_end_time DROP NOT NULL');
     await client.query('ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS assigned_driver_name TEXT');
 
     await safeCreate(`
@@ -243,10 +255,18 @@ export async function initDb() {
     await client.query(`UPDATE travel_requests r SET trip_type='round_trip' WHERE trip_type='single' AND EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id=r.id AND l.leg_type='return')`);
 
     await client.query(`
+      INSERT INTO dispatches (request_id,dispatch_status,notes)
+      SELECT r.id,'pending_assignment',''
+      FROM travel_requests r
+      WHERE r.status IN ('submitted','pending')
+        AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.request_id=r.id)
+    `);
+
+    await client.query(`
       INSERT INTO dispatch_legs (dispatch_id, leg_type, scheduled_start_time, scheduled_end_time, departure_location, destination)
-      SELECT d.id, 'outbound', d.scheduled_start_time, d.scheduled_end_time, r.departure_location, r.destination
-      FROM dispatches d JOIN travel_requests r ON r.id = d.request_id
-      WHERE NOT EXISTS (SELECT 1 FROM dispatch_legs l WHERE l.dispatch_id = d.id AND l.leg_type = 'outbound')
+      SELECT d.id, trl.leg_type, trl.start_time, trl.end_time, trl.departure_location, trl.destination
+      FROM dispatches d JOIN travel_request_legs trl ON trl.request_id = d.request_id
+      WHERE NOT EXISTS (SELECT 1 FROM dispatch_legs l WHERE l.dispatch_id = d.id AND l.leg_type = trl.leg_type)
     `);
     await client.query(`
       INSERT INTO dispatch_leg_requests (dispatch_leg_id, travel_request_leg_id)
@@ -274,6 +294,17 @@ export async function initDb() {
         CHECK (end_date >= start_date)
       );
     `);
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS leave_type TEXT');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS leave_hours NUMERIC(6,2)');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS start_time TIME');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS end_time TIME');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS substitute_person_id INTEGER REFERENCES persons(id)');
+    // Older installations may already have this table from before review
+    // metadata was part of its schema. Keep the review endpoint usable there.
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS reviewed_by_account_id INTEGER REFERENCES accounts(id)');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS review_reason TEXT');
+    await client.query('ALTER TABLE driver_leave_requests ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()');
 
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS driver_overtime_records (
@@ -295,6 +326,18 @@ export async function initDb() {
         CHECK (end_time > start_time)
       );
     `);
+    await client.query('ALTER TABLE driver_overtime_records ADD COLUMN IF NOT EXISTS overtime_type TEXT');
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS driver_leave_allowances (
+        driver_person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+        leave_year INTEGER NOT NULL CHECK (leave_year BETWEEN 2000 AND 2100),
+        allotted_hours NUMERIC(6,2) NOT NULL CHECK (allotted_hours >= 0),
+        updated_by_account_id INTEGER REFERENCES accounts(id),
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (driver_person_id, leave_year)
+      );
+    `);
 
     await client.query(`ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS cancellation_reason TEXT`);
     await client.query(`ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS cancellation_requested_at TIMESTAMP`);
@@ -304,6 +347,7 @@ export async function initDb() {
       ALTER TABLE dispatches
       ADD COLUMN IF NOT EXISTS trip_status TEXT NOT NULL DEFAULT 'assigned';
     `);
+    await client.query("UPDATE dispatches SET trip_status='pending_assignment' WHERE dispatch_status='pending_assignment'");
 
     await client.query(`
       ALTER TABLE dispatches
@@ -324,6 +368,117 @@ export async function initDb() {
       ALTER TABLE dispatches
       ADD COLUMN IF NOT EXISTS end_mileage INTEGER;
     `);
+
+    await client.query(`CREATE SEQUENCE IF NOT EXISTS execution_number_seq START WITH 1`);
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS daily_document_counters (
+        document_type CHAR(1) NOT NULL CHECK (document_type IN ('A','B')),
+        document_date DATE NOT NULL,
+        last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 999),
+        PRIMARY KEY (document_type, document_date)
+      );
+    `);
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS executions (
+        id SERIAL PRIMARY KEY,
+        execution_no TEXT NOT NULL UNIQUE,
+        legacy_dispatch_id INTEGER UNIQUE REFERENCES dispatches(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned','in_progress','completed','cancelled')),
+        started_at TIMESTAMP,
+        completed_at TIMESTAMP,
+        start_mileage INTEGER,
+        end_mileage INTEGER,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        CHECK (end_mileage IS NULL OR start_mileage IS NULL OR end_mileage >= start_mileage)
+      );
+    `);
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS execution_legs (
+        id SERIAL PRIMARY KEY,
+        execution_id INTEGER NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+        leg_type TEXT NOT NULL CHECK (leg_type IN ('outbound','return')),
+        vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+        driver_person_id INTEGER REFERENCES persons(id),
+        assigned_driver_name TEXT,
+        scheduled_start_time TIMESTAMP NOT NULL,
+        scheduled_end_time TIMESTAMP NOT NULL,
+        start_mileage INTEGER,
+        end_mileage INTEGER,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        CHECK (scheduled_end_time > scheduled_start_time),
+        UNIQUE (execution_id, leg_type)
+      );
+    `);
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS start_mileage INTEGER');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS end_mileage INTEGER');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS fuel_liters NUMERIC(8,2)');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS transport_fee NUMERIC(10,2)');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS overtime_hours NUMERIC(5,2)');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS overtime_time TEXT');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS co_passengers TEXT');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS actual_time TEXT');
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS execution_leg_dispatches (
+        execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,
+        dispatch_leg_id INTEGER NOT NULL REFERENCES dispatch_legs(id) ON DELETE CASCADE,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (execution_leg_id, dispatch_leg_id)
+      );
+    `);
+    await client.query('ALTER TABLE execution_leg_dispatches DROP CONSTRAINT IF EXISTS execution_leg_dispatches_dispatch_leg_id_key');
+    await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE');
+    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS execution_leg_dispatches_active_unique_idx ON execution_leg_dispatches(dispatch_leg_id) WHERE active=TRUE');
+    await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_vehicle_time_idx ON execution_legs(vehicle_id, scheduled_start_time, scheduled_end_time)`);
+    await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_driver_time_idx ON execution_legs(driver_person_id, scheduled_start_time, scheduled_end_time)`);
+
+    // Migrate historical trip records once. Unstarted single-request dispatches remain
+    // available to be grouped into a new execution from the dispatch screen.
+    await client.query(`CREATE TABLE IF NOT EXISTS execution_schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT NOW())`);
+    const executionMigration = await client.query('SELECT 1 FROM execution_schema_migrations WHERE version=1');
+    if (!executionMigration.rows.length) {
+      await client.query(`
+        INSERT INTO executions (execution_no,legacy_dispatch_id,status,started_at,completed_at,start_mileage,end_mileage,notes,created_at,updated_at)
+        SELECT to_char(d.created_at,'MMDD') || '-' || lpad(nextval('execution_number_seq')::text,3,'0'), d.id,
+               CASE WHEN d.dispatch_status='cancelled' OR d.trip_status='cancelled' THEN 'cancelled'
+                    WHEN d.dispatch_status='completed' OR d.trip_status='completed' THEN 'completed'
+                    WHEN d.dispatch_status='in_progress' OR d.trip_status='in_progress' THEN 'in_progress' ELSE 'assigned' END,
+               d.started_at,d.completed_at,d.start_mileage,d.end_mileage,
+               COALESCE(d.notes,''),d.created_at,d.updated_at
+        FROM dispatches d
+        WHERE d.dispatch_status <> 'assigned' OR d.trip_status <> 'assigned'
+           OR d.start_mileage IS NOT NULL OR d.end_mileage IS NOT NULL
+           OR EXISTS (
+             SELECT 1 FROM dispatch_legs dl
+             JOIN dispatch_leg_requests dlr ON dlr.dispatch_leg_id=dl.id
+             WHERE dl.dispatch_id=d.id
+             GROUP BY dl.id HAVING COUNT(*) > 1
+           )
+           OR EXISTS (SELECT 1 FROM dispatch_legs dl WHERE dl.dispatch_id=d.id AND dl.leg_type='return')
+        ORDER BY d.id
+        ON CONFLICT (legacy_dispatch_id) DO NOTHING
+      `);
+      await client.query(`
+        INSERT INTO execution_legs (execution_id,leg_type,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time)
+        SELECT e.id,dl.leg_type,d.vehicle_id,d.driver_person_id,d.assigned_driver_name,dl.scheduled_start_time,dl.scheduled_end_time
+        FROM executions e
+        JOIN dispatches d ON d.id=e.legacy_dispatch_id
+        JOIN dispatch_legs dl ON dl.dispatch_id=d.id
+        WHERE NOT EXISTS (SELECT 1 FROM execution_legs already_created WHERE already_created.execution_id=e.id AND already_created.leg_type=dl.leg_type)
+          AND e.execution_no IS NOT NULL
+      `);
+      await client.query(`
+        INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id)
+        SELECT el.id,dl.id FROM execution_legs el JOIN executions e ON e.id=el.execution_id JOIN dispatches d ON d.id=e.legacy_dispatch_id
+        JOIN dispatch_legs dl ON dl.dispatch_id=d.id AND dl.leg_type=el.leg_type
+        WHERE NOT EXISTS (SELECT 1 FROM execution_leg_dispatches eld WHERE eld.dispatch_leg_id=dl.id)
+      `);
+      await client.query(`UPDATE execution_legs el SET start_mileage=e.start_mileage,end_mileage=e.end_mileage FROM executions e WHERE e.id=el.execution_id AND el.leg_type='outbound' AND (e.start_mileage IS NOT NULL OR e.end_mileage IS NOT NULL)`);
+      await client.query('INSERT INTO execution_schema_migrations(version) VALUES (1) ON CONFLICT DO NOTHING');
+    }
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS notifications (

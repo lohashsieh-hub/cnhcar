@@ -9,6 +9,9 @@ test.before(async () => {
   await initDb();
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
+  await query('DELETE FROM driver_leave_requests');
+  await query('DELETE FROM driver_overtime_records');
+  await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
@@ -20,6 +23,9 @@ test.after(async () => {
   await logoutTestAdminSession(app);
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
+  await query('DELETE FROM driver_leave_requests');
+  await query('DELETE FROM driver_overtime_records');
+  await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
