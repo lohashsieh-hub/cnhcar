@@ -1061,7 +1061,7 @@ app.get('/api/accounts', requireRoles('admin'), async (_req, res) => {
 app.post('/api/accounts', requireRoles('admin'), async (req, res) => {
   const { username, email, password, roleIds, personId = null, status = 'active' } = req.body || {};
   const normalizedRoleIds = Array.isArray(roleIds) ? [...new Set(roleIds.map(Number))] : [];
-  if (!username || !email || !password || !normalizedRoleIds.length || password.length < 12 || password.length > 128) return res.status(400).json({ message: 'username, email, roles and a 12-128 character password are required' });
+  if (!username || !email || !password || !normalizedRoleIds.length || password.length < 8 || password.length > 128) return res.status(400).json({ message: 'username, email, roles and an 8-128 character password are required' });
   try {
     const roleResult = await query("SELECT id,code FROM roles WHERE id=ANY($1::int[]) AND code IN ('admin','administrative_admin','dispatcher','driver')", [normalizedRoleIds]);
     if (roleResult.rows.length !== normalizedRoleIds.length) return res.status(400).json({ message: 'one or more roles are unavailable' });
@@ -1098,7 +1098,7 @@ app.patch('/api/accounts/:id', requireRoles('admin'), async (req, res) => {
   });
   const hasRoles = Object.hasOwn(req.body || {}, 'roleIds');
   const nextRoleIds = hasRoles && Array.isArray(roleIds) ? [...new Set(roleIds.map(Number))] : null;
-  if (password !== undefined && (typeof password !== 'string' || password.length < 12 || password.length > 128)) return res.status(400).json({ message: 'password must be 12-128 characters' });
+  if (password !== undefined && (typeof password !== 'string' || password.length < 8 || password.length > 128)) return res.status(400).json({ message: 'password must be 8-128 characters' });
   if (!Object.keys(updates).length && !hasRoles && password === undefined) return res.status(400).json({ message: 'no account fields provided' });
   if (updates.username === '' || updates.email === '') return res.status(400).json({ message: 'username and email cannot be empty' });
   if (updates.status && !['active','disabled'].includes(updates.status)) return res.status(400).json({ message: 'status must be active or disabled' });

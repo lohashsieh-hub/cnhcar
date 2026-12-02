@@ -167,7 +167,7 @@ function Manager() {
             <hr />
             <h3>建立第一位系統管理員</h3>
             <div className="two-column"><label>帳號<input required autoComplete="username" value={setup.username} onChange={(event) => setSetup((current) => ({ ...current, username: event.target.value }))} /></label><label>電子郵件<input required type="email" value={setup.email} onChange={(event) => setSetup((current) => ({ ...current, email: event.target.value }))} /></label></div>
-            <div className="two-column"><label>密碼（至少 12 個字元）<input required type="password" minLength="12" autoComplete="new-password" value={setup.password} onChange={(event) => setSetup((current) => ({ ...current, password: event.target.value }))} /></label><label>再次輸入密碼<input required type="password" minLength="12" autoComplete="new-password" value={setup.passwordConfirm} onChange={(event) => setSetup((current) => ({ ...current, passwordConfirm: event.target.value }))} /></label></div>
+            <div className="two-column"><label>密碼（至少 8 個字元）<input required type="password" minLength="8" maxLength="128" autoComplete="new-password" value={setup.password} onChange={(event) => setSetup((current) => ({ ...current, password: event.target.value }))} /></label><label>再次輸入密碼<input required type="password" minLength="8" maxLength="128" autoComplete="new-password" value={setup.passwordConfirm} onChange={(event) => setSetup((current) => ({ ...current, passwordConfirm: event.target.value }))} /></label></div>
             <button className="primary-button full-button" disabled={busy || !tags.length}>{busy ? '正在部署…' : '建立系統並啟用管理中心'}</button>
             <JobPanel job={job} />
           </form>

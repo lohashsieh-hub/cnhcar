@@ -305,7 +305,7 @@ app.post('/api/setup', allowedOrigin, rateLimit.bind(null, tokenAttempts), async
   if (parsedUrl.protocol !== 'http:' || parsedUrl.pathname !== '/' || parsedUrl.search || parsedUrl.hash || Number(parsedUrl.port || 80) !== port || !/^[A-Za-z0-9.-]+$/.test(parsedUrl.hostname)) {
     return res.status(400).json({ error: `主系統網址需為 http://主機名稱:${port}。` });
   }
-  if (!/^[A-Za-z0-9_.-]{1,60}$/.test(username || '') || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '') || typeof password !== 'string' || password.length < 12 || password.length > 128) {
+  if (!/^[A-Za-z0-9_.-]{1,60}$/.test(username || '') || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '') || typeof password !== 'string' || password.length < 8 || password.length > 128) {
     return res.status(400).json({ error: '管理員帳號、電子郵件或密碼不符合規則。' });
   }
   if (operationRunning) return res.status(409).json({ error: '另一項作業正在執行。' });

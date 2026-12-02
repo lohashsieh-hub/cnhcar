@@ -41,10 +41,10 @@ try {
 async function createAdmin() {
   const username = (await ask('管理者帳號：')).trim();
   const email = (await ask('電子郵件：')).trim().toLowerCase();
-  const password = await askSecret('初始密碼（至少 12 個字元）：');
+  const password = await askSecret('初始密碼（至少 8 個字元）：');
   const confirmation = await askSecret('再次輸入初始密碼：');
 
-  if (!username || !email || password.length < 12 || password.length > 128 || password !== confirmation) {
+  if (!username || !email || password.length < 8 || password.length > 128 || password !== confirmation) {
     throw new Error('帳號、電子郵件或密碼不符合條件。');
   }
 
@@ -73,10 +73,10 @@ async function createAdmin() {
 
 async function resetPassword() {
   const username = (await ask('要重設的帳號：')).trim();
-  const password = await askSecret('新密碼（至少 12 個字元）：');
+  const password = await askSecret('新密碼（至少 8 個字元）：');
   const confirmation = await askSecret('再次輸入新密碼：');
 
-  if (!username || password.length < 12 || password.length > 128 || password !== confirmation) {
+  if (!username || password.length < 8 || password.length > 128 || password !== confirmation) {
     throw new Error('帳號或密碼不符合條件。');
   }
 
