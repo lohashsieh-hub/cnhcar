@@ -112,6 +112,11 @@ case "$command" in
     compose restart
     wait_healthy
     ;;
+  configure-network)
+    require_config
+    compose up -d --force-recreate api web
+    wait_healthy
+    ;;
   status)
     require_config
     compose ps --all
@@ -133,7 +138,7 @@ case "$command" in
     ;;
   help|-h|--help)
     cat <<'EOF'
-用法：cnhcar-recovery <status|start|stop|restart|logs|backup|restore>
+用法：cnhcar-recovery <status|start|stop|restart|configure-network|logs|backup|restore>
 緊急復原介面；日常部署請使用瀏覽器管理中心。
 EOF
     ;;

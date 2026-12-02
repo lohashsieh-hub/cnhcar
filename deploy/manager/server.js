@@ -70,6 +70,30 @@ function readAppConfig() {
   }
   return values;
 }
+function writeAppConfig(updates) {
+  const config = readAppConfig();
+  Object.assign(config, updates);
+  const temp = `${appEnvFile}.tmp`;
+  fs.writeFileSync(temp, `${Object.entries(config).map(([key, value]) => `${key}=${value}`).join('\n')}\n`, { mode: 0o600 });
+  fs.renameSync(temp, appEnvFile);
+}
+function normalizeAppOrigins(primaryUrl, additionalOrigins, appPort) {
+  if (typeof primaryUrl !== 'string' || !primaryUrl.trim()) throw new Error('請輸入主要系統網址。');
+  const values = [primaryUrl, ...(Array.isArray(additionalOrigins) ? additionalOrigins : String(additionalOrigins || '').split(','))];
+  const origins = [];
+  for (const value of values) {
+    const text = String(value || '').trim();
+    if (!text) continue;
+    let url;
+    try { url = new URL(text); } catch { throw new Error(`網址格式錯誤：${text}`); }
+    if (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash || Number(url.port || 80) !== appPort || !/^[A-Za-z0-9.-]+$/.test(url.hostname)) {
+      throw new Error(`允許的網址需使用 http、主機名稱需有效，且連接埠須為 ${appPort}：${text}`);
+    }
+    if (!origins.includes(url.origin)) origins.push(url.origin);
+  }
+  if (!origins.length || origins[0] !== new URL(primaryUrl.trim()).origin) throw new Error('請輸入主要系統網址。');
+  return origins;
+}
 function databasePool() {
   const config = readAppConfig();
   if (!config.DATABASE_URL) throw new Error('The application database is not configured.');
@@ -241,13 +265,13 @@ async function listTags(repositoryUrl = readState().repositoryUrl || process.env
   const { stdout } = await runCapture('git', ['-C', appRepoDir, 'tag', '--sort=-version:refname']);
   return stdout.split(/\r?\n/).filter((tag) => validTag.test(tag)).slice(0, 100);
 }
-function appConfigLines({ appPort, appUrl, dbPassword, sessionSecret }) {
+function appConfigLines({ appPort, appOrigins, dbPassword, sessionSecret }) {
   const databaseUrl = `postgresql://postgres:${dbPassword}@db:5432/cnhcar`;
   const bindAddress = process.env.MANAGER_BIND_ADDRESS || '0.0.0.0';
   return [
     `APP_BIND_ADDRESS=${bindAddress}`,
     `APP_PORT=${appPort}`,
-    `APP_ORIGINS=${appUrl}`,
+    `APP_ORIGINS=${appOrigins.join(',')}`,
     `DB_PASSWORD=${dbPassword}`,
     `DATABASE_URL=${databaseUrl}`,
     `SESSION_SECRET=${sessionSecret}`,
@@ -306,8 +330,8 @@ app.get('/api/state', (req, res) => {
   const state = readState();
   const managerUrl = process.env.MANAGER_PUBLIC_URL || '';
   let suggestedAppUrl = '';
-  try { const url = new URL(managerUrl); suggestedAppUrl = `${url.protocol}//${url.hostname}:8080`; } catch { /* Bootstrap will show an empty value. */ }
-  res.json({ setupComplete: Boolean(state.setupComplete), repositoryUrl: state.repositoryUrl || process.env.REPOSITORY_URL || '', appUrl: state.appUrl || '', managerUrl, suggestedAppUrl });
+  try { const url = new URL(managerUrl); suggestedAppUrl = `${url.protocol}//${url.hostname}`; } catch { /* Bootstrap will show an empty value. */ }
+  res.json({ setupComplete: Boolean(state.setupComplete), repositoryUrl: state.repositoryUrl || process.env.REPOSITORY_URL || '', appUrl: state.appUrl || '', appPort: state.appPort || 80, appOrigins: state.appOrigins || (state.appUrl ? [state.appUrl] : []), managerUrl, suggestedAppUrl });
 });
 app.post('/api/setup/tags', allowedOrigin, rateLimit.bind(null, tokenAttempts), async (req, res) => {
   if (!requireActivation(req, res)) return;
@@ -317,15 +341,15 @@ app.post('/api/setup/tags', allowedOrigin, rateLimit.bind(null, tokenAttempts), 
 app.post('/api/setup', allowedOrigin, rateLimit.bind(null, tokenAttempts), async (req, res) => {
   if (readState().setupComplete) return res.status(409).json({ error: '系統已完成設定，請使用系統管理員登入。' });
   if (!requireActivation(req, res)) return;
-  const { repositoryUrl, appPort, appUrl, tag, username, email, password } = req.body || {};
+  const { repositoryUrl, appPort, appUrl, additionalOrigins = '', tag, username, email, password } = req.body || {};
   const port = Number(appPort);
   if (!expectedRepository.test(repositoryUrl || '') || !validTag.test(tag || '')) return res.status(400).json({ error: 'GitHub repository 或版本標籤格式錯誤。' });
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) return res.status(400).json({ error: '主系統連接埠需介於 1024 至 65535。' });
+  if (!Number.isInteger(port) || (port !== 80 && port < 1024) || port > 65535) return res.status(400).json({ error: '主系統連接埠需為 80 或介於 1024 至 65535。' });
   let parsedUrl;
   try { parsedUrl = new URL(appUrl); } catch { return res.status(400).json({ error: '請輸入有效的主系統網址。' }); }
-  if (parsedUrl.protocol !== 'http:' || parsedUrl.pathname !== '/' || parsedUrl.search || parsedUrl.hash || Number(parsedUrl.port || 80) !== port || !/^[A-Za-z0-9.-]+$/.test(parsedUrl.hostname)) {
-    return res.status(400).json({ error: `主系統網址需為 http://主機名稱:${port}。` });
-  }
+  let appOrigins;
+  try { appOrigins = normalizeAppOrigins(appUrl, additionalOrigins, port); }
+  catch (error) { return res.status(400).json({ error: error.message }); }
   if (!/^[A-Za-z0-9_.-]{1,60}$/.test(username || '') || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '') || typeof password !== 'string' || password.length < 8 || password.length > 128) {
     return res.status(400).json({ error: '管理員帳號、電子郵件或密碼不符合規則。' });
   }
@@ -337,15 +361,16 @@ app.post('/api/setup', allowedOrigin, rateLimit.bind(null, tokenAttempts), async
     state.repositoryUrl = repositoryUrl;
     state.appUrl = parsedUrl.origin;
     state.appPort = port;
+    state.appOrigins = appOrigins;
     state.releaseTag = tag;
     saveState(state);
     const dbPassword = crypto.randomBytes(32).toString('hex');
     const sessionSecret = crypto.randomBytes(48).toString('hex');
     if (fs.existsSync(appEnvFile)) {
       const saved = readAppConfig();
-      if (Number(saved.APP_PORT) !== port || saved.APP_ORIGINS !== parsedUrl.origin) return res.status(409).json({ error: '安裝已開始；請使用原先的主機網址與連接埠繼續。' });
+      if (Number(saved.APP_PORT) !== port || saved.APP_ORIGINS !== appOrigins.join(',')) return res.status(409).json({ error: '安裝已開始；請使用原先的網址、連接埠和允許來源繼續。' });
     } else {
-      fs.writeFileSync(appEnvFile, appConfigLines({ appPort: port, appUrl: parsedUrl.origin, dbPassword, sessionSecret }), { mode: 0o600 });
+      fs.writeFileSync(appEnvFile, appConfigLines({ appPort: port, appOrigins, dbPassword, sessionSecret }), { mode: 0o600 });
     }
     const job = startJob('首次安裝', async (currentJob) => {
       currentJob.output += `準備部署 ${tag}\n`;
@@ -355,6 +380,7 @@ app.post('/api/setup', allowedOrigin, rateLimit.bind(null, tokenAttempts), async
       next.setupComplete = true;
       next.appUrl = parsedUrl.origin;
       next.appPort = port;
+      next.appOrigins = appOrigins;
       next.repositoryUrl = repositoryUrl;
       next.releaseTag = tag;
       delete next.activationHash;
@@ -411,7 +437,7 @@ app.post('/api/logout', allowedOrigin, (_req, res) => {
 });
 app.get('/api/me', requireAdmin, (req, res) => {
   const state = readState();
-  res.json({ user: req.user, repositoryUrl: state.repositoryUrl, releaseTag: state.releaseTag, appUrl: state.appUrl });
+  res.json({ user: req.user, repositoryUrl: state.repositoryUrl, releaseTag: state.releaseTag, appUrl: state.appUrl, appPort: state.appPort || 80, appOrigins: state.appOrigins || (state.appUrl ? [state.appUrl] : []) });
 });
 app.get('/api/tags', requireAdmin, async (_req, res) => {
   try { res.json({ tags: await listTags() }); } catch (error) { res.status(400).json({ error: error.message }); }
@@ -522,6 +548,39 @@ app.put('/api/settings/repository', requireAdmin, allowedOrigin, async (req, res
     const state = readState(); state.repositoryUrl = repositoryUrl; saveState(state);
     res.json({ ok: true });
   } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.put('/api/settings/network', requireAdmin, allowedOrigin, (req, res) => {
+  const appPort = Number(req.body?.appPort);
+  if (!Number.isInteger(appPort) || (appPort !== 80 && appPort < 1024) || appPort > 65535) {
+    return res.status(400).json({ error: '主系統連接埠需為 80 或介於 1024 至 65535。' });
+  }
+  const primaryUrl = req.body?.appUrl;
+  let appOrigins;
+  try { appOrigins = normalizeAppOrigins(primaryUrl, req.body?.additionalOrigins, appPort); }
+  catch (error) { return res.status(400).json({ error: error.message }); }
+  const oldConfig = readAppConfig();
+  if (!oldConfig.APP_PORT || !oldConfig.APP_ORIGINS || !fs.existsSync(path.join(appRepoDir, 'deploy', 'compose.yml'))) {
+    return res.status(409).json({ error: '主系統尚未完成首次安裝。' });
+  }
+  try {
+    const job = startJob('更新主系統網址與連接埠', async (currentJob) => {
+      writeAppConfig({ APP_PORT: String(appPort), APP_ORIGINS: appOrigins.join(',') });
+      try {
+        await runManagerScript(currentJob, ['configure-network']);
+      } catch (error) {
+        writeAppConfig({ APP_PORT: oldConfig.APP_PORT, APP_ORIGINS: oldConfig.APP_ORIGINS });
+        try { await runManagerScript(currentJob, ['configure-network']); }
+        catch (rollbackError) { addOutput(currentJob, `\n無法自動回復原連線設定：${rollbackError.message}\n`); }
+        throw error;
+      }
+      const state = readState();
+      state.appUrl = appOrigins[0];
+      state.appPort = appPort;
+      state.appOrigins = appOrigins;
+      saveState(state);
+    });
+    res.status(202).json({ jobId: job.id });
+  } catch (error) { res.status(409).json({ error: error.message }); }
 });
 app.use('/api', (_req, res) => res.status(404).json({ error: '管理中心 API 不存在。' }));
 app.use(express.static(path.join(__dirname, 'public'), { index: 'manager.html', etag: false, maxAge: 0 }));

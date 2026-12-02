@@ -32,13 +32,20 @@ function Manager() {
   const [selectedTag, setSelectedTag] = useState('');
   const [login, setLogin] = useState({ username: '', password: '' });
   const [setupCode, setSetupCode] = useState('');
-  const [setup, setSetup] = useState({ repositoryUrl: '', appPort: '8080', appUrl: '', tag: '', username: '', email: '', password: '', passwordConfirm: '' });
+  const [setup, setSetup] = useState({ repositoryUrl: '', appPort: '80', appUrl: '', additionalOrigins: '', tag: '', username: '', email: '', password: '', passwordConfirm: '' });
   const [repositoryUrl, setRepositoryUrl] = useState('');
+  const [networkSettings, setNetworkSettings] = useState({ appUrl: '', appPort: '80', additionalOrigins: '' });
 
   const refreshState = useCallback(async () => {
     const next = await api('/api/state');
     setState(next);
-    setSetup((current) => ({ ...current, repositoryUrl: current.repositoryUrl || next.repositoryUrl || '', appUrl: current.appUrl || next.suggestedAppUrl || '' }));
+    setSetup((current) => ({
+      ...current,
+      repositoryUrl: current.repositoryUrl || next.repositoryUrl || '',
+      appUrl: current.appUrl || next.appUrl || next.suggestedAppUrl || '',
+      appPort: String(next.appPort || current.appPort || '80'),
+      additionalOrigins: current.additionalOrigins || (next.appOrigins || []).filter((origin) => origin !== (next.appUrl || '')).join(', '),
+    }));
     return next;
   }, []);
 
@@ -50,6 +57,13 @@ function Manager() {
     setBackups(backupResult.backups || []);
     setUser(current.user);
     setRepositoryUrl(current.repositoryUrl || '');
+    setState((previous) => previous ? { ...previous, appUrl: current.appUrl || previous.appUrl, appPort: current.appPort || previous.appPort, appOrigins: current.appOrigins || previous.appOrigins } : previous);
+    const appOrigins = current.appOrigins || (current.appUrl ? [current.appUrl] : []);
+    setNetworkSettings({
+      appUrl: current.appUrl || '',
+      appPort: String(current.appPort || 80),
+      additionalOrigins: appOrigins.filter((origin) => origin !== current.appUrl).join(', '),
+    });
     if (current.releaseTag) setSelectedTag(current.releaseTag);
   }, []);
 
@@ -164,6 +178,12 @@ function Manager() {
     finally { setBusy(false); }
   };
 
+  const saveNetworkSettings = async (event) => {
+    event.preventDefault();
+    await runAction('更新網站連線設定', () => api('/api/settings/network', { method: 'PUT', body: JSON.stringify(networkSettings) }));
+    try { await refreshState(); } catch (failure) { setError(failure.message); }
+  };
+
   const createBackup = async () => runAction('建立資料庫備份', () => api('/api/backups', { method: 'POST', body: '{}' }));
   const restoreBackup = async (filename) => {
     if (!window.confirm(`此操作會以 ${filename} 覆蓋目前資料庫，確定繼續？`)) return;
@@ -193,8 +213,9 @@ function Manager() {
             <label>一次性啟用碼<input required autoComplete="one-time-code" value={setupCode} onChange={(event) => setSetupCode(event.target.value)} /></label>
             <div className="inline-action"><button className="secondary-button" type="button" disabled={!setupCode || busy} onClick={loadSetupTags}>讀取 GitHub 版本</button><span>{tags.length ? `已載入 ${tags.length} 個版本` : ''}</span></div>
             <label>GitHub SSH repository<input required value={setup.repositoryUrl} onChange={(event) => setSetup((current) => ({ ...current, repositoryUrl: event.target.value }))} placeholder="git@github.com:OWNER/REPOSITORY.git" /></label>
-            <div className="two-column"><label>系統 HTTP 連接埠<input required type="number" min="1024" max="65535" value={setup.appPort} onChange={(event) => setSetup((current) => ({ ...current, appPort: event.target.value }))} /></label><label>部署版本<select required value={setup.tag} onChange={(event) => setSetup((current) => ({ ...current, tag: event.target.value }))}><option value="">請先讀取版本</option>{tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select></label></div>
-            <label>使用者連線網址<input required value={setup.appUrl} onChange={(event) => setSetup((current) => ({ ...current, appUrl: event.target.value }))} placeholder="http://192.168.1.10:8080" /></label>
+            <div className="two-column"><label>系統 HTTP 連接埠<input required type="number" min="80" max="65535" value={setup.appPort} onChange={(event) => setSetup((current) => ({ ...current, appPort: event.target.value }))} /></label><label>部署版本<select required value={setup.tag} onChange={(event) => setSetup((current) => ({ ...current, tag: event.target.value }))}><option value="">請先讀取版本</option>{tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select></label></div>
+            <label>主要使用者連線網址<input required value={setup.appUrl} onChange={(event) => setSetup((current) => ({ ...current, appUrl: event.target.value }))} placeholder="http://175.183.34.91" /></label>
+            <label>其他允許網址（選填，以逗號分隔）<input value={setup.additionalOrigins} onChange={(event) => setSetup((current) => ({ ...current, additionalOrigins: event.target.value }))} placeholder="http://192.168.1.86" /></label>
             <hr />
             <h3>建立第一位系統管理員</h3>
             <div className="two-column"><label>帳號<input required autoComplete="username" value={setup.username} onChange={(event) => setSetup((current) => ({ ...current, username: event.target.value }))} /></label><label>電子郵件<input required type="email" value={setup.email} onChange={(event) => setSetup((current) => ({ ...current, email: event.target.value }))} /></label></div>
@@ -230,6 +251,7 @@ function Manager() {
           </div>
 
           <section className="panel logs-panel"><div className="panel-heading"><div><p className="eyebrow">SERVICE LOGS</p><h2>服務記錄</h2></div><div className="inline-action"><select value={service} onChange={(event) => { setService(event.target.value); loadLogs(event.target.value); }}><option value="api">API</option><option value="web">前端網站</option><option value="db">資料庫</option><option value="migrate">資料庫初始化</option></select><button className="secondary-button" onClick={() => loadLogs()}>重新載入</button></div></div><pre className="log-viewer">{logs || '按「重新載入」檢視最近服務記錄。'}</pre></section>
+          <section className="panel settings-panel"><div className="panel-heading"><div><p className="eyebrow">NETWORK SETTINGS</p><h2>主系統網址與連接埠</h2></div></div><form className="settings-form" onSubmit={saveNetworkSettings}><label>主要使用者網址<input required value={networkSettings.appUrl} onChange={(event) => setNetworkSettings((current) => ({ ...current, appUrl: event.target.value }))} placeholder="http://175.183.34.91" /></label><label>主機連接埠<input required type="number" min="80" max="65535" value={networkSettings.appPort} onChange={(event) => setNetworkSettings((current) => ({ ...current, appPort: event.target.value }))} /></label><label>其他允許網址（逗號分隔）<input value={networkSettings.additionalOrigins} onChange={(event) => setNetworkSettings((current) => ({ ...current, additionalOrigins: event.target.value }))} placeholder="http://192.168.1.86" /></label><button className="secondary-button" disabled={busy}>套用連線設定</button></form><p className="muted">要使用公網 IP 不顯示連接埠，主機連接埠設為 80；路由器須將外部 80 轉送到此 Ubuntu 主機的 80。變更後 API 和網站容器會重建。</p></section>
           <section className="panel settings-panel"><div className="panel-heading"><div><p className="eyebrow">SOURCE SETTINGS</p><h2>GitHub 來源</h2></div></div><form className="settings-form" onSubmit={async (event) => { event.preventDefault(); try { await api('/api/settings/repository', { method: 'PUT', body: JSON.stringify({ repositoryUrl }) }); setMessage('GitHub 來源已更新。'); } catch (failure) { setError(failure.message); } }}><label>SSH repository<input required value={repositoryUrl} onChange={(event) => setRepositoryUrl(event.target.value)} /></label><button className="secondary-button">儲存來源</button></form><p className="muted">SSH 私鑰由主機保管，管理中心不會提供下載。</p></section>
           <JobPanel job={job} />
         </>
