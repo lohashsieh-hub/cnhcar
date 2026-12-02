@@ -2,6 +2,7 @@ name: cnhcar-manager
 
 services:
   manager:
+    image: cnhcar-manager:local
     build:
       context: ..
       dockerfile: deploy/manager/Dockerfile
@@ -10,6 +11,7 @@ services:
     environment:
       NODE_ENV: production
       MANAGER_PORT: 3000
+      MANAGER_IMAGE: cnhcar-manager:local
       MANAGER_BIND_ADDRESS: ${MANAGER_BIND_ADDRESS}
       MANAGER_PUBLIC_URL: ${MANAGER_PUBLIC_URL}
       MANAGER_STATE_DIR: /var/lib/cnhcar-manager

@@ -9,7 +9,11 @@ const api = async (path, options = {}) => {
     ...options,
   });
   const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
-  if (!response.ok) throw new Error(body?.error || `要求失敗（HTTP ${response.status}）`);
+  if (!response.ok) {
+    const failure = new Error(body?.error || `要求失敗（HTTP ${response.status}）`);
+    failure.status = response.status;
+    throw failure;
+  }
   return body;
 };
 
@@ -133,6 +137,33 @@ function Manager() {
     await runAction('更新系統', () => api('/api/deploy', { method: 'POST', body: JSON.stringify({ tag: selectedTag }) }));
   };
 
+  const updateManager = async () => {
+    if (!window.confirm('要從 GitHub main 更新部署管理中心嗎？管理中心會短暫重新啟動，頁面將自動等待重新連線。')) return;
+    setBusy(true); setError(''); setMessage(''); setJob({ status: 'running', output: '正在準備管理中心更新…' });
+    try {
+      const { jobId } = await api('/api/manager/update', { method: 'POST', body: '{}' });
+      let completed = false;
+      for (let attempt = 0; attempt < 180; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        let result;
+        try { result = await api(`/api/manager-update/${encodeURIComponent(jobId)}`); }
+        catch (failure) {
+          if (failure.status && failure.status !== 502 && failure.status !== 503) throw failure;
+          setJob((current) => current?.status === 'running' ? { ...current, message: '管理中心正在重新啟動，稍候自動重新連線。' } : current);
+          continue;
+        }
+        setJob(result.job);
+        if (result.job.status === 'failed') throw new Error(result.job.error || '管理中心更新失敗，請查看作業記錄。');
+        if (result.job.status === 'succeeded') { completed = true; break; }
+      }
+      if (!completed) throw new Error('管理中心更新後尚未恢復連線；更新狀態已保存在主機，請稍後重新整理頁面。');
+      setMessage('部署管理中心已更新。');
+      await refreshState();
+      await refreshDashboard();
+    } catch (failure) { setError(failure.message); }
+    finally { setBusy(false); }
+  };
+
   const createBackup = async () => runAction('建立資料庫備份', () => api('/api/backups', { method: 'POST', body: '{}' }));
   const restoreBackup = async (filename) => {
     if (!window.confirm(`此操作會以 ${filename} 覆蓋目前資料庫，確定繼續？`)) return;
@@ -184,7 +215,8 @@ function Manager() {
           </section>
 
           <div className="dashboard-grid">
-            <section className="panel deploy-panel"><div className="panel-heading"><div><p className="eyebrow">RELEASE MANAGEMENT</p><h2>版本部署</h2></div><button className="quiet-button" disabled={busy} onClick={() => runAction('重新整理狀態', async () => { await refreshDashboard(); return null; })}>重新整理</button></div>
+            <section className="panel deploy-panel"><div className="panel-heading"><div><p className="eyebrow">RELEASE MANAGEMENT</p><h2>版本部署</h2></div><div className="button-row"><button className="secondary-button" disabled={busy} onClick={updateManager}>更新管理中心</button><button className="quiet-button" disabled={busy} onClick={() => runAction('重新整理狀態', async () => { await refreshDashboard(); return null; })}>重新整理</button></div></div>
+              <p className="muted">更新管理中心會從 GitHub main 取得程式並短暫重新啟動；完成後本頁會自動重新連線。</p>
               <p className="muted">GitHub repository：<code>{repositoryUrl || state.repositoryUrl}</code></p>
               <label>選擇要部署的版本<select value={selectedTag} onChange={(event) => setSelectedTag(event.target.value)}><option value="">選擇版本標籤</option>{tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select></label>
               <div className="button-row"><button className="secondary-button" disabled={busy} onClick={async () => { try { const result = await api('/api/tags'); setTags(result.tags); if (result.tags?.[0]) setSelectedTag(result.tags[0]); } catch (failure) { setError(failure.message); } }}>重新讀取版本</button><button className="primary-button" disabled={busy || !selectedTag} onClick={deploy}>備份並更新</button></div>

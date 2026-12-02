@@ -16,6 +16,10 @@ const appEnvFile = process.env.APP_ENV_FILE || path.join(stateDir, 'app.env');
 const controlRepoDir = process.env.CONTROL_REPO_DIR || '/opt/cnhcar/control';
 const backupDir = process.env.BACKUP_DIR || '/var/backups/cnhcar';
 const manageScript = path.join(controlRepoDir, 'deploy', 'manage.sh');
+const managerUpdaterScript = path.join('/manager', 'update-manager.sh');
+const managerImage = process.env.MANAGER_IMAGE || 'cnhcar-manager:local';
+const managerUpdateStatusFile = path.join(stateDir, 'manager-update.json');
+const managerUpdateLogFile = path.join(stateDir, 'manager-update.log');
 const managerSecret = process.env.SESSION_SECRET;
 const expectedRepository = /^git@github\.com:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\.git$/;
 const validTag = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
@@ -39,6 +43,23 @@ function saveState(next) {
   const temp = `${statePath()}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temp, statePath());
+}
+function saveManagerUpdateStatus(job) {
+  const temp = `${managerUpdateStatusFile}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(job)}\n`, { mode: 0o600 });
+  fs.renameSync(temp, managerUpdateStatusFile);
+}
+function readManagerUpdateStatus(jobId) {
+  try {
+    const job = JSON.parse(fs.readFileSync(managerUpdateStatusFile, 'utf8'));
+    if (jobId && job.id !== jobId) return null;
+    const output = fs.existsSync(managerUpdateLogFile) ? fs.readFileSync(managerUpdateLogFile, 'utf8').slice(-120_000) : '';
+    return { ...job, output, error: job.status === 'failed' ? job.message : '' };
+  } catch { return null; }
+}
+function managerUpdateIsRunning() {
+  const job = readManagerUpdateStatus();
+  return job?.status === 'running' && Date.now() - Date.parse(job.updatedAt) < 45 * 60 * 1000;
 }
 function readAppConfig() {
   if (!fs.existsSync(appEnvFile)) return {};
@@ -182,7 +203,7 @@ function addOutput(job, chunk) {
   job.updatedAt = new Date().toISOString();
 }
 function startJob(label, runner) {
-  if (operationRunning) throw new Error('另一項部署作業正在執行，請稍後再試。');
+  if (operationRunning || managerUpdateIsRunning()) throw new Error('另一項作業正在執行，請稍後再試。');
   operationRunning = true;
   const id = crypto.randomUUID();
   const job = { id, label, status: 'running', output: '', error: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
@@ -423,6 +444,42 @@ app.post('/api/deploy', requireAdmin, allowedOrigin, (req, res) => {
     });
     res.status(202).json({ jobId: job.id });
   } catch (error) { res.status(409).json({ error: error.message }); }
+});
+app.post('/api/manager/update', requireAdmin, allowedOrigin, async (_req, res) => {
+  if (operationRunning || managerUpdateIsRunning()) return res.status(409).json({ error: '另一項作業正在執行，請稍後再試。' });
+  if (!fs.existsSync(managerUpdaterScript)) return res.status(503).json({ error: '目前管理中心版本不支援網頁更新，請先更新管理中心程式。' });
+  const jobId = crypto.randomUUID();
+  const job = { id: jobId, status: 'running', message: '正在啟動管理中心更新作業。', updatedAt: new Date().toISOString() };
+  saveManagerUpdateStatus(job);
+  fs.writeFileSync(managerUpdateLogFile, '正在啟動獨立更新作業。\n', { mode: 0o600 });
+  const updaterName = `cnhcar-manager-updater-${jobId.slice(0, 8)}`;
+  const args = [
+    'run', '--detach', '--rm', '--name', updaterName,
+    '--volume', '/var/run/docker.sock:/var/run/docker.sock',
+    '--volume', `${controlRepoDir}:${controlRepoDir}`,
+    '--volume', `${stateDir}:${stateDir}`,
+    '--volume', '/root/.ssh:/root/.ssh:ro',
+    '--env', `CONTROL_REPO_DIR=${controlRepoDir}`,
+    '--env', `MANAGER_STATE_DIR=${stateDir}`,
+    '--env', `MANAGER_ENV_FILE=${path.join(stateDir, 'manager.env')}`,
+    '--env', `MANAGER_COMPOSE_FILE=${path.join(controlRepoDir, 'deploy', 'manager-compose.yml')}`,
+    '--env', `SSH_KEY_NAME=${process.env.SSH_KEY_NAME || 'id_ed25519'}`,
+    managerImage, '/bin/bash', managerUpdaterScript, jobId,
+  ];
+  try {
+    await runCapture('docker', args);
+    res.status(202).json({ jobId });
+  } catch (error) {
+    const failed = { ...job, status: 'failed', message: error.message || '無法啟動管理中心更新作業。', updatedAt: new Date().toISOString() };
+    saveManagerUpdateStatus(failed);
+    fs.appendFileSync(managerUpdateLogFile, `${failed.message}\n`);
+    res.status(503).json({ error: failed.message });
+  }
+});
+app.get('/api/manager-update/:id', requireAdmin, (req, res) => {
+  const job = readManagerUpdateStatus(req.params.id);
+  if (!job) return res.status(404).json({ error: '找不到管理中心更新作業。' });
+  res.json({ job });
 });
 app.post('/api/services/:action', requireAdmin, allowedOrigin, (req, res) => {
   const action = req.params.action;

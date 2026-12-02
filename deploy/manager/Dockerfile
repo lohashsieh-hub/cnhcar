@@ -11,6 +11,7 @@ WORKDIR /manager
 COPY backend/package*.json ./
 RUN npm ci --omit=dev && npm pkg set type=commonjs && npm cache clean --force
 COPY deploy/manager/server.js ./server.js
+COPY deploy/manager/update-manager.sh ./update-manager.sh
 COPY deploy/manage.sh ./manage.sh
 COPY --from=ui-build /workspace/frontend/dist-manager ./public
 ENV NODE_ENV=production
