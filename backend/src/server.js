@@ -26,6 +26,12 @@ if (process.env.NODE_ENV === 'production') {
   app.set('trust proxy', 1);
 }
 
+const secureCookie = process.env.COOKIE_SECURE === 'true'
+  ? true
+  : process.env.COOKIE_SECURE === 'false'
+    ? false
+    : process.env.NODE_ENV === 'production';
+
 app.use(cors({
   origin(origin, callback) {
     if (!origin || allowedOrigins.has(origin)) {
@@ -48,7 +54,7 @@ app.use(session({
   cookie: {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    secure: secureCookie,
     maxAge: 8 * 60 * 60 * 1000,
   },
 }));
@@ -2561,7 +2567,8 @@ app.use((err, _req, res, _next) => {
 const PORT = Number(process.env.PORT || 4000);
 
 if (process.env.NODE_ENV !== 'test' && process.env.AUTO_START !== 'false') {
-  initDb()
+  const initializeDatabase = process.env.DB_INIT_ON_START !== 'false' ? initDb() : Promise.resolve();
+  initializeDatabase
     .then(() => {
       app.listen(PORT, () => {
         console.log(`API listening on http://localhost:${PORT}`);
@@ -2574,7 +2581,7 @@ if (process.env.NODE_ENV !== 'test' && process.env.AUTO_START !== 'false') {
 }
 
 export async function startServer() {
-  await initDb();
+  if (process.env.DB_INIT_ON_START !== 'false') await initDb();
   return app.listen(PORT, () => {
     console.log(`API listening on http://localhost:${PORT}`);
   });
