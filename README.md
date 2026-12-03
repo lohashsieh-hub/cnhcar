@@ -22,7 +22,7 @@
 - 開發環境：可在 Windows 本機開發，使用 Docker PostgreSQL；部署主機為 Ubuntu VM 或安裝 Ubuntu 的獨立主機。
 - 部署管理中心：瀏覽器介面，可設定 GitHub SSH repository、建立初始系統管理員、部署主系統、更新管理中心本身、設定主系統網址和 port、檢查狀態、檢視記錄與管理備份。
 
-部署主機初始只需 Ubuntu、網路及可讀取 GitHub 私有 repository 的 SSH 部署金鑰。一次性 bootstrap 會安裝 Docker 與管理中心；之後主系統部署和管理中心更新都可由網頁操作。詳見[部署操作說明](deploy/README.md)。
+Windows 本機負責開發、測試、提交並發布 GitHub 版本；本機管理中心可選擇版本，透過受限 SSH 部署到 Ubuntu。Ubuntu 只執行正式系統與資料庫。詳見[部署操作說明](deploy/README.md)與[本機管理中心操作說明](deploy/LOCAL-MANAGER.md)。
 
 目前版本的部署更新來源為 GitHub 標籤（tag）。因此正式使用前，需先將本機 Git repository 推送到可供伺服器透過 SSH 讀取的 GitHub repository，並為欲部署版本建立標籤。只有本機 Git、尚未推送遠端時，網頁管理中心無法取得伺服器所需的版本。
 

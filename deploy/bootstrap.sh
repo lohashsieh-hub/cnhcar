@@ -1,28 +1,41 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-CONTROL_DIR="/opt/cnhcar/control"
-APP_DIR="/opt/cnhcar/releases"
-STATE_DIR="/var/lib/cnhcar-manager"
-BACKUP_DIR="/var/backups/cnhcar"
+CONTROL_DIR=/opt/cnhcar/control
+APP_DIR=/opt/cnhcar/releases
+STATE_DIR=/var/lib/cnhcar-manager
+BACKUP_DIR=/var/backups/cnhcar
 
-fail() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
+fail() { printf 'Setup failed: %s\n' "$*" >&2; exit 1; }
 prompt() {
   local label="$1" default="$2" answer
   read -r -p "$label [$default]: " answer
   printf '%s' "${answer:-$default}"
 }
+validate_origin() {
+  local value="$1" origin_port
+  [[ "$value" =~ ^http://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$ ]] || return 1
+  origin_port="${BASH_REMATCH[3]:-80}"
+  [[ "$origin_port" == "$APP_PORT" ]]
+}
+normalize_origin() {
+  local value="$1"
+  validate_origin "$value" || return 1
+  if [[ "$APP_PORT" == 80 && "$value" == *:80 ]]; then value="${value%:80}"; fi
+  printf '%s' "$value"
+}
 
-[[ "${EUID}" -eq 0 ]] || fail "請在 Ubuntu 主機執行：sudo bash bootstrap.sh"
-[[ -r /etc/os-release ]] || fail "無法辨識作業系統。"
+[[ "$EUID" -eq 0 ]] || fail 'Run with sudo: sudo bash deploy/bootstrap.sh'
+[[ -r /etc/os-release ]] || fail 'Cannot read OS release information.'
 . /etc/os-release
-[[ "${ID:-}" == ubuntu ]] || fail "目前只支援 Ubuntu。"
-[[ "${VERSION_ID:-}" =~ ^(22\.04|24\.04|26\.04)$ ]] || fail "支援 Ubuntu 22.04、24.04 或 26.04 LTS。"
-[[ "$(dpkg --print-architecture)" =~ ^(amd64|arm64)$ ]] || fail "目前支援 amd64 與 arm64。"
-[[ ! -e /opt/cnhcar ]] || fail "/opt/cnhcar 已存在；請先檢查主機，避免覆蓋既有資料。"
+[[ "${ID:-}" == ubuntu ]] || fail 'This installer supports Ubuntu only.'
+[[ "${VERSION_ID:-}" =~ ^(22\.04|24\.04|26\.04)$ ]] || fail 'Supported releases are Ubuntu 22.04, 24.04, and 26.04 LTS.'
+[[ "$(dpkg --print-architecture)" =~ ^(amd64|arm64)$ ]] || fail 'Supported architectures are amd64 and arm64.'
+[[ ! -e /opt/cnhcar ]] || fail '/opt/cnhcar already exists; refusing to overwrite an installation.'
 
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git openssh-client openssl
+DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git openssh-client openssh-server openssl
+systemctl enable --now ssh
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
@@ -39,52 +52,65 @@ EOF
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 systemctl enable --now docker
-docker compose version >/dev/null || fail "Docker Compose 安裝失敗。"
+docker compose version >/dev/null || fail 'Docker Compose installation failed.'
 
-SSH_KEY="$(prompt 'GitHub 唯讀 SSH 私鑰路徑' '/root/.ssh/id_ed25519')"
-[[ "$SSH_KEY" == /root/.ssh/* ]] || fail "請先將專用唯讀金鑰放在 /root/.ssh/。"
-[[ -r "$SSH_KEY" ]] || fail "無法讀取 SSH 私鑰：$SSH_KEY。"
-SSH_KEY_NAME="$(basename -- "$SSH_KEY")"
-[[ "$SSH_KEY_NAME" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "SSH 金鑰檔名包含不支援的字元。"
-REPOSITORY="$(prompt 'GitHub SSH repository 位址' 'git@github.com:OWNER/REPOSITORY.git')"
-[[ "$REPOSITORY" =~ ^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$ ]] || fail "請使用 git@github.com:OWNER/REPOSITORY.git 格式。"
-MANAGER_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')"
-MANAGER_IP="${MANAGER_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-MANAGER_IP="$(prompt '管理中心區網 IPv4 位址' "${MANAGER_IP:-127.0.0.1}")"
-[[ "$MANAGER_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "請輸入 IPv4 位址。"
-ip -4 addr show | grep -Fq "$MANAGER_IP/" || fail "此 IPv4 位址不是目前主機的網路位址。"
-MANAGER_PORT="$(prompt '管理中心連接埠' '9090')"
-[[ "$MANAGER_PORT" =~ ^[0-9]+$ ]] && (( 10#$MANAGER_PORT >= 1024 && 10#$MANAGER_PORT <= 65535 )) || fail "連接埠需介於 1024 至 65535。"
-MANAGER_URL="http://${MANAGER_IP}:${MANAGER_PORT}"
+GITHUB_KEY="$(prompt 'GitHub read-only SSH private key path' '/root/.ssh/id_ed25519')"
+[[ "$GITHUB_KEY" == /root/.ssh/* && -r "$GITHUB_KEY" ]] || fail 'Place the GitHub read-only key under /root/.ssh first.'
+GITHUB_KEY_NAME="$(basename -- "$GITHUB_KEY")"
+[[ "$GITHUB_KEY_NAME" =~ ^[A-Za-z0-9_.-]+$ ]] || fail 'Unsupported SSH key filename.'
+REPOSITORY="$(prompt 'GitHub SSH repository' 'git@github.com:OWNER/REPOSITORY.git')"
+[[ "$REPOSITORY" =~ ^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$ ]] || fail 'Repository must use git@github.com:OWNER/REPOSITORY.git format.'
+LOCAL_PUBLIC_KEY="$(prompt 'Windows local manager SSH public key path on Ubuntu' '/root/.ssh/cnhcar_deploy.pub')"
+[[ -r "$LOCAL_PUBLIC_KEY" ]] || fail 'Copy the Windows local manager public key to Ubuntu before setup.'
+
+HOST_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')"
+HOST_IP="${HOST_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+APP_BIND_ADDRESS="$(prompt 'Application bind IPv4 address' "${HOST_IP:-0.0.0.0}")"
+[[ "$APP_BIND_ADDRESS" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail 'Enter a valid IPv4 address.'
+[[ "$APP_BIND_ADDRESS" == 0.0.0.0 ]] || ip -4 addr show | grep -Fq "$APP_BIND_ADDRESS/" || fail 'Bind address is not assigned to this Ubuntu host.'
+APP_PORT="$(prompt 'Application HTTP port' '80')"
+[[ "$APP_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$APP_PORT == 80 || (10#$APP_PORT >= 1024 && 10#$APP_PORT <= 65535) )) || fail 'Port must be 80 or in the range 1024-65535.'
+APP_PORT=$((10#$APP_PORT))
+APP_URL="$(prompt 'Primary application origin' "http://${HOST_IP:-127.0.0.1}")"
+APP_URL="$(normalize_origin "$APP_URL")" || fail 'Primary origin must be an http origin using the configured port.'
+ADDITIONAL_ORIGINS="$(prompt 'Additional allowed origins (comma-separated, optional)' '')"
+if [[ -n "$ADDITIONAL_ORIGINS" ]]; then
+  IFS=',' read -r -a origin_list <<< "$ADDITIONAL_ORIGINS"
+  normalized_origins=()
+  for origin in "${origin_list[@]}"; do
+    normalized="$(normalize_origin "$origin")" || fail "Invalid additional origin: $origin"
+    normalized_origins+=("$normalized")
+  done
+  ADDITIONAL_ORIGINS="$(IFS=,; printf '%s' "${normalized_origins[*]}")"
+fi
+INITIAL_TAG="$(prompt 'Initial GitHub release tag' 'v1.0.7')"
+[[ "$INITIAL_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Release tag must use vX.Y.Z format.'
 
 install -d -m 0750 "$CONTROL_DIR" "$APP_DIR"
 install -d -m 0700 "$STATE_DIR" "$BACKUP_DIR" /root/.ssh
-install -d -m 0755 /usr/local/lib/docker/cli-plugins
-GIT_SSH_COMMAND="ssh -i /root/.ssh/${SSH_KEY_NAME} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${STATE_DIR}/known_hosts"
+chmod 0600 "$GITHUB_KEY"
+GIT_SSH_COMMAND="ssh -i /root/.ssh/${GITHUB_KEY_NAME} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${STATE_DIR}/known_hosts"
 export GIT_SSH_COMMAND
-git ls-remote --exit-code "$REPOSITORY" HEAD >/dev/null || fail "無法讀取 GitHub repository，請檢查 SSH 金鑰權限。"
+git ls-remote --exit-code "$REPOSITORY" HEAD >/dev/null || fail 'Cannot read the GitHub repository with the configured SSH key.'
 git clone "$REPOSITORY" "$CONTROL_DIR"
 git -C "$CONTROL_DIR" config core.sshCommand "$GIT_SSH_COMMAND"
 git clone --no-checkout "$REPOSITORY" "$APP_DIR"
 git -C "$APP_DIR" config core.sshCommand "$GIT_SSH_COMMAND"
+git -C "$APP_DIR" fetch --tags --prune origin
+git -C "$APP_DIR" rev-parse -q --verify "refs/tags/$INITIAL_TAG^{commit}" >/dev/null || fail "Release tag $INITIAL_TAG was not found on GitHub."
 
 docker network inspect cnhcar_default >/dev/null 2>&1 || docker network create cnhcar_default >/dev/null
-BOOTSTRAP_CODE="$(openssl rand -hex 24)"
-BOOTSTRAP_HASH="$(printf '%s' "$BOOTSTRAP_CODE" | sha256sum | awk '{print $1}')"
-MANAGER_SECRET="$(openssl rand -hex 48)"
-cat > "$STATE_DIR/control-state.json" <<EOF
-{"setupComplete":false,"repositoryUrl":"$REPOSITORY","activationHash":"$BOOTSTRAP_HASH"}
+DB_PASSWORD="$(openssl rand -hex 32)"
+SESSION_SECRET="$(openssl rand -hex 48)"
+cat > "$STATE_DIR/app.env" <<EOF
+APP_BIND_ADDRESS=$APP_BIND_ADDRESS
+APP_PORT=$APP_PORT
+APP_ORIGINS=$APP_URL${ADDITIONAL_ORIGINS:+,$ADDITIONAL_ORIGINS}
+DB_PASSWORD=$DB_PASSWORD
+DATABASE_URL=postgresql://postgres:$DB_PASSWORD@db:5432/cnhcar
+SESSION_SECRET=$SESSION_SECRET
 EOF
-chmod 0600 "$STATE_DIR/control-state.json"
-cat > "$STATE_DIR/manager.env" <<EOF
-MANAGER_BIND_ADDRESS=$MANAGER_IP
-MANAGER_PUBLIC_URL=$MANAGER_URL
-MANAGER_PORT=$MANAGER_PORT
-REPOSITORY_URL=$REPOSITORY
-SSH_KEY_NAME=$SSH_KEY_NAME
-MANAGER_SESSION_SECRET=$MANAGER_SECRET
-EOF
-chmod 0600 "$STATE_DIR/manager.env"
+chmod 0600 "$STATE_DIR/app.env"
 
 cat > /usr/local/bin/cnhcar-recovery <<'EOF'
 #!/usr/bin/env bash
@@ -96,7 +122,10 @@ exec bash /opt/cnhcar/control/deploy/manage.sh "$@"
 EOF
 chmod 0755 /usr/local/bin/cnhcar-recovery
 
-docker compose --env-file "$STATE_DIR/manager.env" -f "$CONTROL_DIR/deploy/manager-compose.yml" up -d --build
-printf '\n管理中心已啟動：%s\n' "$MANAGER_URL"
-printf '請在瀏覽器開啟管理中心，並輸入一次性啟用碼：\n%s\n' "$BOOTSTRAP_CODE"
-printf '\n啟用碼只會顯示這一次。主系統安裝、更新、狀態與備份復原都可在管理中心操作。\n'
+bash "$CONTROL_DIR/deploy/remote-control/install.sh" "$LOCAL_PUBLIC_KEY"
+APP_REPO_DIR="$APP_DIR" APP_ENV_FILE="$STATE_DIR/app.env" BACKUP_DIR="$BACKUP_DIR" bash "$CONTROL_DIR/deploy/manage.sh" install "$INITIAL_TAG"
+docker compose --project-name cnhcar --env-file "$STATE_DIR/app.env" -f "$APP_DIR/deploy/compose.yml" exec -it api node scripts/create-admin.js
+
+printf '\nUbuntu application deployed at %s\n' "$APP_URL"
+printf 'Start the Windows local manager with deploy/start-local-manager.ps1 and configure SSH user cnhcar-deploy.\n'
+printf 'The Ubuntu web control panel is not installed; keep the restricted SSH gateway and cnhcar-recovery for management.\n'

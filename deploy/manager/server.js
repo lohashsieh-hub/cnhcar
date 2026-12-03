@@ -442,46 +442,6 @@ app.get('/api/me', requireAdmin, (req, res) => {
 app.get('/api/tags', requireAdmin, async (_req, res) => {
   try { res.json({ tags: await listTags() }); } catch (error) { res.status(400).json({ error: error.message }); }
 });
-app.get('/api/releases/source', requireAdmin, async (_req, res) => {
-  try {
-    await runCapture('git', ['-C', appRepoDir, 'fetch', '--prune', 'origin', 'main', '--tags']);
-    const [{ stdout: commit }, { stdout: subject }] = await Promise.all([
-      runCapture('git', ['-C', appRepoDir, 'rev-parse', 'origin/main']),
-      runCapture('git', ['-C', appRepoDir, 'log', '-1', '--format=%s', 'origin/main']),
-    ]);
-    res.json({ branch: 'main', commit: commit.trim(), subject: subject.trim(), repositoryUrl: readState().repositoryUrl || process.env.REPOSITORY_URL || '' });
-  } catch (error) { res.status(400).json({ error: error.message }); }
-});
-app.post('/api/releases', requireAdmin, allowedOrigin, async (req, res) => {
-  const requestedVersion = String(req.body?.version || '').trim();
-  const version = requestedVersion.replace(/^V/, 'v');
-  if (!/^v\d+\.\d+\.\d+$/.test(version)) return res.status(400).json({ error: 'Version must use the format vX.Y.Z, for example v1.0.7.' });
-  try {
-    const job = startJob(`Publish ${version}`, async (currentJob) => {
-      await runCapture('git', ['-C', appRepoDir, 'fetch', '--prune', 'origin', 'main', '--tags']);
-      const { stdout: commitOutput } = await runCapture('git', ['-C', appRepoDir, 'rev-parse', 'origin/main']);
-      const commit = commitOutput.trim();
-      let tagExists = false;
-      try {
-        await runCapture('git', ['-C', appRepoDir, 'show-ref', '--verify', '--quiet', `refs/tags/${version}`]);
-        tagExists = true;
-      } catch (error) {
-        if (error.code !== 1) throw error;
-      }
-      if (tagExists) throw new Error(`Version ${version} already exists and cannot be changed.`);
-      addOutput(currentJob, `Tagging origin/main ${commit.slice(0, 12)}\n`);
-      await runCapture('git', ['-C', appRepoDir, 'tag', '-a', version, commit, '-m', `Release ${version}`]);
-      try {
-        await runCapture('git', ['-C', appRepoDir, 'push', 'origin', `refs/tags/${version}`]);
-      } catch (error) {
-        await runCapture('git', ['-C', appRepoDir, 'tag', '-d', version]).catch(() => {});
-        throw error;
-      }
-      addOutput(currentJob, `Published ${version} from ${commit}\n`);
-    });
-    res.status(202).json({ jobId: job.id, version });
-  } catch (error) { res.status(409).json({ error: error.message }); }
-});
 app.get('/api/status', requireAdmin, async (_req, res) => {
   try {
     const { stdout } = await runCapture('docker', ['compose', '--project-name', 'cnhcar', '--env-file', appEnvFile, '-f', path.join(appRepoDir, 'deploy/compose.yml'), 'ps', '--all', '--format', 'json']);

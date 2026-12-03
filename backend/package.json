@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "manager:local": "node src/localManager.js",
     "start": "cross-env AUTO_START=true node src/server.js",
     "dev": "cross-env AUTO_START=true node --watch src/server.js",
     "test": "cross-env AUTO_START=false NODE_ENV=test TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/cnhcar_test node --test --test-concurrency=1",

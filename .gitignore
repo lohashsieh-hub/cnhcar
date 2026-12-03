@@ -4,6 +4,7 @@
 # Build and test output
 **/dist/
 **/dist-manager/
+**/dist-local-manager/
 **/coverage/
 
 # Local configuration and secrets
