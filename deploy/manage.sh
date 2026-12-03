@@ -4,6 +4,7 @@ set -Eeuo pipefail
 APP_REPO_DIR="${APP_REPO_DIR:-/opt/cnhcar/releases}"
 APP_ENV_FILE="${APP_ENV_FILE:-/var/lib/cnhcar-manager/app.env}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/cnhcar}"
+CONTROL_REPO_DIR="${CONTROL_REPO_DIR:-/opt/cnhcar/control}"
 COMPOSE_FILE="$APP_REPO_DIR/deploy/compose.yml"
 KEEP_BACKUPS=7
 
@@ -12,6 +13,20 @@ compose() { docker compose --project-name cnhcar --env-file "$APP_ENV_FILE" -f "
 require_env() { [[ -r "$APP_ENV_FILE" && -f "$APP_ENV_FILE" ]] || fail "主系統尚未完成首次設定。"; }
 require_config() { require_env; [[ -f "$COMPOSE_FILE" ]] || fail "主系統程式目錄缺少 deploy/compose.yml。"; }
 read_env() { awk -F= -v key="$1" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$APP_ENV_FILE"; }
+sync_control_main() {
+  local dirty current remote
+  [[ -d "$CONTROL_REPO_DIR/.git" ]] || fail "找不到 Ubuntu 控制 repository：$CONTROL_REPO_DIR"
+  dirty="$(git -C "$CONTROL_REPO_DIR" status --porcelain --untracked-files=all)" || fail "無法檢查 Ubuntu 控制 repository。"
+  [[ -z "$dirty" ]] || fail "Ubuntu 控制 repository 有未提交修改；為避免覆蓋，已停止部署。請先檢查：$dirty"
+  git -C "$CONTROL_REPO_DIR" fetch --quiet --prune origin main || fail "無法取得 GitHub main，已停止部署。"
+  current="$(git -C "$CONTROL_REPO_DIR" rev-parse HEAD)" || fail "無法讀取 Ubuntu 控制版本。"
+  remote="$(git -C "$CONTROL_REPO_DIR" rev-parse FETCH_HEAD)" || fail "無法讀取 GitHub 控制版本。"
+  if [[ "$current" != "$remote" ]]; then
+    git -C "$CONTROL_REPO_DIR" checkout --detach FETCH_HEAD || fail "無法更新 Ubuntu 控制程式；主系統尚未開始部署。"
+    export CNHCAR_CONTROL_SYNCED=1
+    exec bash "$CONTROL_REPO_DIR/deploy/manage.sh" "$@"
+  fi
+}
 wait_healthy() {
   local url tries=60
   url="${CNHCAR_HEALTH_URL:-http://$(read_env APP_BIND_ADDRESS):$(read_env APP_PORT)/api/health}"
@@ -96,6 +111,7 @@ case "$command" in
   update)
     require_config
     [[ $# -eq 2 ]] || fail "用法：manage.sh update <tag>"
+    if [[ "${CNHCAR_CONTROL_SYNCED:-0}" != 1 ]]; then sync_control_main "$@"; fi
     update_release "$2"
     ;;
   start)
@@ -119,8 +135,7 @@ case "$command" in
     ;;
   status)
     require_config
-    compose ps --all
-    wait_healthy
+    compose ps --all --format json
     ;;
   logs)
     require_config

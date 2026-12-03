@@ -1,66 +1,32 @@
 # Git Workflow
 
-## Repository Scope
+## Standard update routine
 
-This repository is local to `D:\cnhcar`. It does not include or modify the pet management system repository. No remote is configured; add one only after the agency approves a Git hosting service.
+For each update you want to keep, use the same sequence in the Windows local manager:
 
-## Start a Feature
+1. Open **整理工作樹**, review the changed files, and choose **全選可提交檔案**. Credential and environment files are blocked from selection.
+2. Enter one commit message and confirm. The manager commits the selected files and pushes `main` to GitHub.
+3. Confirm the working tree is clean. Any file not selected remains uncommitted and blocks publishing a version tag.
+4. Publish a new, unique version tag such as `v1.0.8`. The tag points at the `main` commit already pushed to GitHub.
+5. Deploy that tag to Ubuntu. Deployment synchronizes the Ubuntu control repository to GitHub `main`, backs up the database, deploys the selected app tag, and checks health.
 
-From PowerShell:
+Use this routine for every update, including changes to the Windows local manager. Its interface is built locally by `deploy/start-local-manager.ps1`; Ubuntu deployment does not replace the Windows tool.
 
-```powershell
-Set-Location D:\cnhcar
-git status --short
-git switch -c feature/short-name
-```
+## Working tree rules
 
-Use a descriptive branch name such as `feature/trip-mileage` or `fix/request-scope`. Keep each branch focused on one feature or fix.
+- The local manager only commits from `main`; switch back to `main` before using it.
+- Review file diffs before committing. A clean working tree means there are no remaining changed or untracked files.
+- Selecting only some files is allowed, but the other changes remain visible and prevent publishing until you handle them.
+- The manager refuses pre-staged files, non-fast-forward pushes, and credential files. Do not force-add secrets to work around these protections.
+- Publishing requires local `main` to match GitHub `main`; version tags are immutable.
+- Ubuntu control synchronization stops if `/opt/cnhcar/control` contains local changes, so it never silently overwrites them.
 
-## Review and Commit
+## Repository and local data
 
-Before committing, run the relevant backend tests and front-end build, then inspect exactly what will be committed:
+- The Windows repository uses the configured GitHub `origin` for commits, tags, and deployment releases.
+- Never commit `.env`, passwords, session secrets, database data, SSH private keys, `node_modules`, or build output.
+- Local settings for the Windows manager are stored outside the repository in the current Windows user's application data directory.
 
-```powershell
-git status --short
-git diff
-git add backend/src/server.js frontend/src/App.jsx
-git diff --cached
-git commit -m "feat: add trip mileage recording"
-```
+## Test database isolation
 
-Stage only files belonging to the change. Never commit `.env`, passwords, session secrets, database data, `node_modules`, or build output.
-
-## Finish a Feature
-
-After the feature is verified:
-
-```powershell
-git switch main
-git merge --no-ff feature/short-name
-git branch -d feature/short-name
-```
-
-If the merge has conflicts, resolve them and rerun the affected tests before continuing.
-
-## Parallel Worktrees
-
-`git worktree` requires at least one commit in the repository. After reviewing and making the initial baseline commit, a second feature can use a separate directory:
-
-```powershell
-git worktree add ..\cnhcar-trip-mileage -b feature/trip-mileage main
-git worktree list
-git worktree remove ..\cnhcar-trip-mileage
-```
-
-Each worktree shares the same Git history but has its own files and branch. Do not remove a worktree with uncommitted changes unless you intend to discard them.
-
-## Test Database Isolation
-
-The integration tests clear test tables. Do not run test suites concurrently against the same PostgreSQL database. Give each worktree a separate test database and set its `DATABASE_URL` in an ignored local `.env` file, or serialize test runs.
-
-## Current Setup
-
-- Default branch: `main`; create a focused feature branch for each task
-- Remote: none
-- Initial baseline and feature commits exist
-- LINE/Google authentication and production Git hosting: not configured
+Integration tests clear test tables. Do not run test suites concurrently against the same PostgreSQL database. Give each worktree a separate test database and set its `DATABASE_URL` in an ignored local `.env` file, or serialize test runs.

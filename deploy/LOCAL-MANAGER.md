@@ -14,10 +14,10 @@ npm.cmd --prefix backend ci
 Start the local manager from the project directory:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\start-local-manager.ps1
+powershell.exe -NoExit -ExecutionPolicy Bypass -File .\deploy\start-local-manager.ps1
 ```
 
-It opens `http://127.0.0.1:4178`. Keep the PowerShell window open while using the manager. The application binds to localhost and stores its connection settings under the current Windows user's application data directory.
+The script keeps a visible PowerShell window open, shows build and server messages, and opens `http://127.0.0.1:4178` when the manager is ready. Keep the window open while using the manager; press `Ctrl+C` to stop it. If startup fails or port 4178 is already occupied, the message stays visible. The application binds to localhost and stores its connection settings under the current Windows user's application data directory.
 
 ## Pair it with Ubuntu once
 
@@ -57,8 +57,26 @@ ssh admin@UBUNTU_HOST "sudo bash /tmp/disable-web-manager.sh"
 ## Release and deploy
 
 1. Modify and test the application locally.
-2. In the local manager, review the changed file list, select the files to commit, enter a commit message, and confirm. The manager commits and pushes `main`; it refuses non-`main` branches, pre-staged changes, and non-fast-forward pushes.
-3. Enter a new version such as `V1.0.8`. The manager checks that local `main` exactly matches GitHub `main`, creates the immutable `v1.0.8` tag, and pushes the tag.
-4. Select the tag and choose **備份並部署**. Ubuntu fetches that tag, backs up the database, deploys it, checks health, and uses its existing rollback flow if deployment fails.
+2. In **整理工作樹**, review the changed files and choose **全選可提交檔案**. Enter one commit message for this update and confirm. The manager commits and pushes `main`; credentials and environment files remain blocked.
+3. In **建立版本標籤**, enter a new version such as `V1.0.8`. Publishing requires `main` to match GitHub and the working tree to be clean. The immutable tag points at the pushed commit.
+4. In **部署版本**, select the new tag and choose **備份資料庫並部署**. Ubuntu first synchronizes its control repository to GitHub `main`, then backs up the database, deploys the selected application tag, and checks health. It uses the existing rollback flow if application deployment fails.
 
-The manager intentionally does not automatically run arbitrary test commands or delete working-tree files. Review the changed files and test locally before publishing. Credentials and environment files are excluded from selection.
+This is the standard workflow for every update, including changes that only affect the Windows local manager. The local manager UI is rebuilt by `start-local-manager.ps1`; Ubuntu deployment does not replace the Windows tool.
+
+### One-time setup for an existing Ubuntu host
+
+Fresh installations already have the synchronization logic. Before the first deployment from an existing host, update its control checkout once using an administrator SSH session. First verify the control repository has no local changes:
+
+```bash
+sudo git -C /opt/cnhcar/control status --short
+```
+
+Only if the output is empty, synchronize it:
+
+```bash
+sudo git -C /opt/cnhcar/control fetch origin main && sudo git -C /opt/cnhcar/control checkout --detach FETCH_HEAD
+```
+
+If status shows changes, stop and review them before synchronizing. Future deployments perform this check and synchronization automatically; they stop safely if the control checkout is modified.
+
+The manager does not automatically run arbitrary test commands or delete working-tree files. Review the changes and test locally before publishing. Files containing credentials are excluded from selection.

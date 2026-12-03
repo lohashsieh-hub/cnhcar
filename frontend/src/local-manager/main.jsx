@@ -9,6 +9,83 @@ async function api(url, options = {}) {
   return body;
 }
 
+const featureInfo = {
+  worktree: { title: '整理工作樹', eyebrow: 'LOCAL WORKTREE', description: '檢查本機修改、查看差異，並提交及推送至 GitHub。' },
+  versions: { title: '建立版本標籤', eyebrow: 'PUBLISH VERSION', description: '確認 main 已同步，再建立 GitHub 版本標籤。' },
+  deploy: { title: '部署版本', eyebrow: 'UBUNTU DEPLOYMENT', description: '選擇已發布的版本，更新 Ubuntu 上執行的系統。' },
+  services: { title: 'Ubuntu 維護', eyebrow: 'SERVICE OPERATIONS', description: '查看服務狀態和日誌，或啟動、停止及重新啟動服務。' },
+  backups: { title: '備份與還原', eyebrow: 'DATABASE BACKUPS', description: '管理資料庫備份，並在需要時還原資料。' },
+  settings: { title: '系統設定', eyebrow: 'CONNECTION SETTINGS', description: '設定本機專案目錄、Ubuntu SSH 連線及系統網址。' },
+};
+
+const serviceInfo = [
+  { id: 'api', label: 'API' },
+  { id: 'web', label: 'Web' },
+  { id: 'db', label: '資料庫' },
+  { id: 'migrate', label: '資料庫遷移' },
+];
+
+function parseComposeStatus(raw) {
+  const source = String(raw || '').trim();
+  if (!source) return [];
+  let records;
+  try {
+    const parsed = JSON.parse(source);
+    records = Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    records = source.split(/\r?\n/).filter(Boolean).flatMap((line) => {
+      try { return [JSON.parse(line)]; } catch { return []; }
+    });
+  }
+  return records.map((record) => {
+    const service = String(record.Service || record.service || record.Name || record.name || '').replace(/^cnhcar[-_]/, '').replace(/[-_]\d+$/, '');
+    return {
+      service,
+      state: String(record.State || record.state || record.Status || record.status || '').toLowerCase(),
+      health: String(record.Health || record.health || '').toLowerCase(),
+      exitCode: Number(record.ExitCode ?? record.exitCode ?? NaN),
+      raw: record,
+    };
+  }).filter((record) => record.service);
+}
+
+function describeService(record) {
+  if (!record) return { label: '尚無狀態資料', tone: 'unknown' };
+  if (record.service === 'migrate') {
+    if (record.state === 'running' || record.state === 'restarting') return { label: '執行中', tone: 'working' };
+    if (record.state === 'exited' && record.exitCode === 0) return { label: '最近一次已完成', tone: 'good' };
+    if (record.state === 'exited' && Number.isFinite(record.exitCode) && record.exitCode !== 0) return { label: '最近一次失敗', tone: 'bad' };
+  }
+  if (record.health === 'unhealthy' || ['dead', 'restarting'].includes(record.state)) return { label: '異常', tone: 'bad' };
+  if (record.health === 'starting' || ['created', 'paused'].includes(record.state)) return { label: '啟動中', tone: 'working' };
+  if (record.state === 'running' && record.health === 'healthy') return { label: '運作正常', tone: 'good' };
+  if (record.state === 'running') return { label: '執行中', tone: 'working' };
+  if (record.state === 'exited') return { label: '已停止', tone: record.exitCode === 0 ? 'muted' : 'bad' };
+  return { label: '狀態未知', tone: 'unknown' };
+}
+
+function summarizeLogs(raw) {
+  const lines = String(raw || '').split(/\r?\n/).filter((line) => line.trim());
+  const errorLines = lines.filter((line) => /\b(error|fatal|panic|failed|failure|exception)\b/i.test(line));
+  const warningLines = lines.filter((line) => /\b(warn|warning)\b/i.test(line));
+  const explanations = [
+    [/ECONNREFUSED|connection refused/i, '連線被拒絕：目標服務可能尚未啟動，或連線位置設定不正確。'],
+    [/password authentication failed/i, '資料庫拒絕登入：請檢查資料庫連線設定。'],
+    [/\bETIMEDOUT\b|timed? ?out/i, '連線或作業逾時：服務可能沒有及時回應。'],
+    [/EADDRINUSE|address already in use/i, '連接埠已被占用：可能有另一個程式正在使用相同連接埠。'],
+    [/relation .* does not exist|table .* does not exist/i, '找不到資料表：資料庫結構可能尚未完成更新。'],
+    [/out of memory|heap out of memory/i, '記憶體不足：服務可能因可用記憶體不足而中斷。'],
+  ];
+  const matched = explanations.filter(([pattern]) => pattern.test(raw || '')).map(([, message]) => message);
+  let headline;
+  if (errorLines.length || warningLines.length) {
+    headline = `最近 ${lines.length} 行日誌中，找到 ${errorLines.length} 行錯誤、${warningLines.length} 行警告。`;
+  } else {
+    headline = `已讀取最近 ${lines.length} 行日誌，沒有辨識到常見的錯誤或警告標記。`;
+  }
+  return { headline, explanations: matched, errorLines: errorLines.slice(-3), warningLines: warningLines.slice(-3), lineCount: lines.length };
+}
+
 function LocalManager() {
   const [config, setConfig] = useState(null);
   const [git, setGit] = useState(null);
@@ -17,13 +94,18 @@ function LocalManager() {
   const [message, setMessage] = useState('');
   const [version, setVersion] = useState('');
   const [deployTag, setDeployTag] = useState('');
-  const [output, setOutput] = useState('');
-  const [error, setError] = useState('');
+  const [page, setPage] = useState('home');
+  const [results, setResults] = useState({});
+  const [loadError, setLoadError] = useState('');
+  const [backupsLoaded, setBackupsLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [service, setService] = useState('api');
   const [backups, setBackups] = useState([]);
   const [diff, setDiff] = useState(null);
 
+  function setResult(target, result) {
+    setResults((current) => ({ ...current, [target]: result }));
+  }
   async function loadAll() {
     const [settings, status] = await Promise.all([api('/api/local/config'), api('/api/git/status')]);
     setConfig(settings); setGit(status);
@@ -31,106 +113,224 @@ function LocalManager() {
   async function refreshGit() {
     const status = await api('/api/git/refresh', { method: 'POST', body: '{}' });
     setGit(status); setSelected([]);
+    return status;
   }
-  async function loadTags() {
-    await refreshGit();
-    const result = await api('/api/releases'); setTags(result.tags || []);
-    if (result.tags?.[0]) setDeployTag(result.tags[0]);
+  async function loadTags({ sync = false } = {}) {
+    if (sync) await refreshGit();
+    const result = await api('/api/releases');
+    setTags(result.tags || []);
+    if (result.tags?.[0]) setDeployTag((current) => current || result.tags[0]);
+    return result.tags || [];
   }
-  async function readGitHubVersions() {
-    await act('讀取 GitHub 版本', async () => {
-      await refreshGit();
-      const result = await api('/api/releases');
-      const availableTags = result.tags || [];
-      setTags(availableTags);
-      if (availableTags[0]) setDeployTag(availableTags[0]);
-      return { output: `已從 GitHub 同步 ${availableTags.length} 個版本標籤。` };
-    });
+  async function act(target, label, operation) {
+    setBusy(true); setResult(target, { kind: 'pending', message: `${label}中…` });
+    try {
+      const result = await operation();
+      setResult(target, { kind: 'success', action: result?.action || '', message: result?.message || result?.output || `${label}完成。`, raw: result?.raw ?? result?.output ?? '' });
+      await loadAll();
+      return result;
+    } catch (failure) {
+      const [message, ...details] = String(failure.message || '操作失敗。').split(/\r?\n/);
+      setResult(target, { kind: 'error', message, raw: failure.stderr || details.join('\n') });
+      try { await loadAll(); } catch { /* Keep the original operation error visible. */ }
+      return null;
+    } finally { setBusy(false); }
   }
-  async function act(label, operation) {
-    setBusy(true); setError(''); setOutput(`${label}中…`);
-    try { const result = await operation(); setOutput(result?.output || label + '完成。'); await loadAll(); return result; }
-    catch (failure) { setError(failure.message); setOutput(''); try { await loadAll(); } catch { /* Keep the original operation error visible. */ } }
-    finally { setBusy(false); }
-  }
-  useEffect(() => { loadAll().then(loadTags).catch((failure) => setError(failure.message)); }, []);
-  async function showDiff(file) {
-    try { const result = await api(`/api/git/diff?file=${encodeURIComponent(file.path)}`); setDiff({ path: file.path, text: result.diff }); }
-    catch (failure) { setError(failure.message); }
-  }
+  useEffect(() => {
+    Promise.all([loadAll(), loadTags()]).catch((failure) => setLoadError(failure.message));
+  }, []);
 
-  async function saveSettings(event) {
-    event.preventDefault();
-    await act('儲存設定', async () => { const result = await api('/api/local/config', { method: 'PUT', body: JSON.stringify(config) }); setConfig(result); return null; });
-  }
-  async function updateNetwork() {
-    await act('更新主系統網路設定', async () => {
-      const saved = await api('/api/local/config', { method: 'PUT', body: JSON.stringify(config) });
-      setConfig(saved);
-      return api('/api/ubuntu/network', { method: 'POST', body: '{}' });
-    });
+  async function showDiff(file) {
+    try {
+      const result = await api(`/api/git/diff?file=${encodeURIComponent(file.path)}`);
+      setDiff({ path: file.path, text: result.diff });
+    } catch (failure) { setResult('worktree', { kind: 'error', message: failure.message }); }
   }
   async function commitPush() {
-    if (!selected.length || !message.trim()) { setError('請選擇要提交的檔案並輸入 commit 訊息。'); return; }
-    if (!window.confirm(`Confirm committing these files and pushing main to GitHub?\n\n${selected.join('\n')}`)) return;
-    await act('建立 commit 並推送', async () => {
+    if (!selected.length || !message.trim()) { setResult('worktree', { kind: 'error', message: '請選擇要提交的檔案並輸入 commit 訊息。' }); return; }
+    if (!window.confirm(`確認提交所選檔案並推送 main 至 GitHub？\n\n${selected.join('\n')}`)) return;
+    await act('worktree', '提交並推送', async () => {
       const result = await api('/api/git/commit-push', { method: 'POST', body: JSON.stringify({ files: selected, message }) });
-      setMessage(''); setSelected([]); return { output: `已推送 ${result.shortCommit}：${result.message}` };
+      setMessage(''); setSelected([]);
+      return { message: `已推送 ${result.shortCommit}：${result.message}` };
     });
   }
   async function pushExisting() {
     if (!window.confirm('本機 main 有尚未推送的 commit。確認推送現有 commit 至 GitHub？')) return;
-    await act('推送現有 commit', async () => {
+    await act('worktree', '推送現有 commit', async () => {
       const result = await api('/api/git/push', { method: 'POST', body: '{}' });
-      return { output: `已推送 ${result.shortCommit} 至 GitHub main。` };
+      return { message: `已推送 ${result.shortCommit} 至 GitHub main。` };
+    });
+  }
+  async function readGitHubVersions() {
+    await act('versions', '讀取 GitHub 版本', async () => {
+      await refreshGit();
+      const availableTags = await loadTags();
+      return { message: `已從 GitHub 同步 ${availableTags.length} 個版本標籤。` };
     });
   }
   async function publish() {
     if (!window.confirm(`確認將 ${version} 標記在 GitHub main，並發布版本標籤？`)) return;
-    await act('發布版本', async () => {
+    await act('versions', '發布版本', async () => {
       const result = await api('/api/releases/publish', { method: 'POST', body: JSON.stringify({ version }) });
       setVersion(''); await loadTags(); setDeployTag(result.version);
-      return { output: `版本 ${result.version} 已發布，來源提交 ${result.shortCommit}。` };
+      return { message: `版本 ${result.version} 已發布，來源提交 ${result.shortCommit}。` };
     });
   }
-  async function remoteAction(action, extra = {}) {
-    return act(action, async () => {
+  async function remoteAction(action, extra = {}, target = 'services') {
+    return act(target, action === 'status' ? '讀取服務狀態' : action === 'logs' ? '讀取日誌' : ({ backup: '建立資料庫備份', backups: '讀取備份清單', restore: '還原資料庫', start: '啟動服務', restart: '重新啟動服務', stop: '停止服務' }[action] || action), async () => {
       const result = await api('/api/ubuntu/action', { method: 'POST', body: JSON.stringify({ action, ...extra }) });
-      if (action === 'backups') setBackups(result.output.split(/\r?\n/).filter(Boolean).map((line) => { const [filename, size, createdAt] = line.split('\t'); return { filename, size, createdAt }; }));
-      return result;
+      if (action === 'backups') {
+        const items = result.output.split(/\r?\n/).filter(Boolean).map((line) => {
+          const [filename, size, createdAt] = line.split('\t');
+          return { filename, size: Number(size) || 0, createdAt };
+        });
+        setBackups(items);
+        setBackupsLoaded(true);
+        return { action, message: items.length ? `找到 ${items.length} 份資料庫備份。` : '目前沒有資料庫備份。', raw: result.output };
+      }
+      if (action === 'backup' || action === 'restore') {
+        const list = await api('/api/ubuntu/action', { method: 'POST', body: JSON.stringify({ action: 'backups' }) });
+        setBackups(list.output.split(/\r?\n/).filter(Boolean).map((line) => {
+          const [filename, size, createdAt] = line.split('\t');
+          return { filename, size: Number(size) || 0, createdAt };
+        }));
+        setBackupsLoaded(true);
+      }
+      const message = action === 'status' ? '已讀取各服務目前狀態。'
+        : action === 'backup' ? '資料庫備份已建立，備份清單已更新。'
+          : action === 'restore' ? '資料庫已還原，備份清單已更新。'
+            : undefined;
+      return { action, message, output: result.output };
     });
   }
   async function deploy() {
-    if (!deployTag || !window.confirm(`確定備份並將 Ubuntu 更新至 ${deployTag}？`)) return;
-    await act(`部署 ${deployTag}`, () => api('/api/ubuntu/deploy', { method: 'POST', body: JSON.stringify({ tag: deployTag }) }));
+    if (!deployTag || !window.confirm(`確定先同步 Ubuntu 控制程式、備份資料庫，並將 Ubuntu 更新至 ${deployTag}？`)) return;
+    await act('deploy', `部署 ${deployTag}`, async () => {
+      const result = await api('/api/ubuntu/deploy', { method: 'POST', body: JSON.stringify({ tag: deployTag }) });
+      return { message: result.output || `已完成 ${deployTag} 部署。`, raw: result.output };
+    });
+  }
+  async function saveSettings(event) {
+    event.preventDefault();
+    await act('settings', '儲存設定', async () => {
+      const result = await api('/api/local/config', { method: 'PUT', body: JSON.stringify(config) });
+      setConfig(result);
+      return { message: '連線設定已儲存。' };
+    });
+  }
+  async function updateNetwork() {
+    await act('settings', '更新主系統網路設定', async () => {
+      const saved = await api('/api/local/config', { method: 'PUT', body: JSON.stringify(config) });
+      setConfig(saved);
+      const result = await api('/api/ubuntu/network', { method: 'POST', body: '{}' });
+      return { message: result.output || '主系統網路設定已更新。', raw: result.output };
+    });
+  }
+  const commitCandidates = git?.files.filter((file) => !file.blocked) || [];
+  const allCandidatesSelected = commitCandidates.length > 0 && commitCandidates.every((file) => selected.includes(file.path));
+  function openPage(next) {
+    setPage(next); setLoadError('');
+    if (next === 'deploy') loadTags().catch((failure) => setResult('deploy', { kind: 'error', message: failure.message }));
+    if (next === 'backups') remoteAction('backups', {}, 'backups');
   }
 
-  if (!config || !git) return <main className="local-shell"><section className="local-panel">正在載入本機工作目錄…{error && <p className="error">{error}</p>}</section></main>;
-  return <main className="local-shell">
-    <header className="local-header"><div><p className="eyebrow">WINDOWS · LOCAL DEVELOPMENT / RELEASE</p><h1>CNHCAR 本機發布管理中心</h1><p>先在本機完成修改和測試，再提交至 GitHub；Ubuntu 僅負責執行選定版本。</p></div><button disabled={busy} onClick={() => act('重新整理', async () => { await loadAll(); await loadTags(); return null; })}>重新整理</button></header>
-    {(error || output) && <div className={error ? 'local-alert error' : 'local-alert'}>{error || output}</div>}
-    <section className="local-panel"><div className="section-title"><div><p className="eyebrow">STEP 1 · LOCAL WORKTREE</p><h2>整理工作樹、提交並推送 main</h2></div><button disabled={busy} onClick={() => refreshGit().catch((failure) => setError(failure.message))}>重新檢查</button></div>
+  if (!config || !git) return <main className="local-shell"><section className="local-panel">正在載入管理中心…{loadError && <p className="local-alert error">{loadError}</p>}</section></main>;
+
+  function renderResult(target) {
+    const result = results[target];
+    if (!result) return null;
+    const showRaw = Boolean(result.raw && (result.action === 'logs' || result.action === 'status' || result.kind === 'error' || (result.action !== 'backups' && result.raw !== result.message)));
+    const statusRecords = target === 'services' && result.action === 'status' ? parseComposeStatus(result.raw) : [];
+    const logSummary = target === 'services' && result.action === 'logs' ? summarizeLogs(result.raw) : null;
+    return <section className={`feature-result ${result.kind === 'error' ? 'is-error' : ''} ${result.kind === 'pending' ? 'is-pending' : ''}`} aria-live="polite">
+      <p className="eyebrow">{result.kind === 'pending' ? '正在處理' : result.kind === 'error' ? '操作未完成' : '操作結果'}</p>
+      {logSummary ? <>
+        <h3>{logSummary.headline}</h3>
+        {logSummary.explanations.length > 0 && <ul className="plain-explanations">{logSummary.explanations.map((item) => <li key={item}>{item}</li>)}</ul>}
+        {logSummary.errorLines.length > 0 && <div className="log-highlights"><strong>錯誤行摘錄</strong>{logSummary.errorLines.map((line, index) => <p key={`e-${index}`}>{line}</p>)}</div>}
+        {logSummary.warningLines.length > 0 && <div className="log-highlights"><strong>警告行摘錄</strong>{logSummary.warningLines.map((line, index) => <p key={`w-${index}`}>{line}</p>)}</div>}
+      </> : <p className="result-message">{result.message}</p>}
+      {statusRecords.length > 0 && <div className="service-status-grid">{serviceInfo.map((item) => {
+        const record = statusRecords.find((entry) => entry.service === item.id);
+        const state = describeService(record);
+        return <article className="service-status-card" key={item.id}><span>{item.label}</span><strong className={`status-${state.tone}`}>{state.label}</strong>{record && <small>{[record.state, record.health && `健康檢查：${record.health}`].filter(Boolean).join(' · ')}</small>}</article>;
+      })}</div>}
+      {target === 'services' && result.action === 'status' && statusRecords.length === 0 && <p className="help">無法辨識服務狀態資料，請展開技術輸出查看詳細內容。</p>}
+      {showRaw && <details className="raw-output"><summary>{result.kind === 'error' ? '查看錯誤細節' : '查看原始日誌／技術輸出'}</summary><pre>{result.raw || '沒有額外輸出。'}</pre></details>}
+    </section>;
+  }
+
+  if (page === 'home') {
+    const cards = [
+      { id: 'worktree', icon: '01', meta: git.files.length ? `${git.files.length} 項尚未提交` : '工作樹乾淨', description: '一次整理、提交並推送' },
+      { id: 'versions', icon: '02', meta: `${tags.length} 個版本標籤`, description: '建立 GitHub 發布版本' },
+      { id: 'deploy', icon: '03', meta: deployTag || '選擇發布版本', description: '更新 Ubuntu 上的系統' },
+      { id: 'services', icon: '04', meta: '狀態、日誌與啟停', description: '查看及維護 Ubuntu 服務' },
+      { id: 'backups', icon: '05', meta: backupsLoaded ? `${backups.length} 份資料庫備份` : '建立、下載或還原資料', description: '管理資料庫備份' },
+      { id: 'settings', icon: '06', meta: config.ubuntuHost ? `${config.ubuntuUser}@${config.ubuntuHost}` : '尚未設定 Ubuntu', description: '管理 SSH 連線與系統網址' },
+    ];
+    return <main className="local-shell home-shell">
+      <header className="home-header"><div><p className="eyebrow">CNHCAR · LOCAL RELEASE MANAGER</p><h1>管理中心</h1><p>選擇要處理的工作，操作結果會留在各自的功能頁。</p></div></header>
+      {loadError && <div className="local-alert error">{loadError}</div>}
+      <nav className="feature-grid" aria-label="管理功能">
+        {cards.map((card) => <button className="feature-card" key={card.id} onClick={() => openPage(card.id)}>
+          <span className="feature-number">{card.icon}</span><span className="feature-card-title">{featureInfo[card.id].title}</span><span className="feature-card-description">{card.description}</span><span className="feature-card-meta">{card.meta}</span><span className="feature-card-arrow" aria-hidden="true">→</span>
+        </button>)}
+      </nav>
+    </main>;
+  }
+
+  const current = featureInfo[page];
+  return <main className="local-shell feature-shell">
+    <header className="feature-header"><button className="back-button" disabled={busy} onClick={() => setPage('home')}>← 所有功能</button><div><p className="eyebrow">{current.eyebrow}</p><h1>{current.title}</h1><p>{current.description}</p></div></header>
+
+    {page === 'worktree' && <section className="local-panel">
+      <div className="section-title"><div><h2>本機修改</h2><p className="help">固定發布流程：全選可提交的修改並推送 main → 建立版本標籤 → 部署。請先查看差異；禁止提交的憑證檔會排除。</p></div><div className="button-row"><button disabled={busy || !commitCandidates.length} onClick={() => setSelected(allCandidatesSelected ? [] : commitCandidates.map((file) => file.path))}>{allCandidatesSelected ? '取消全選' : '全選可提交檔案'}</button><button disabled={busy} onClick={() => act('worktree', '重新檢查工作樹', async () => { const status = await refreshGit(); return { message: `檢查完成，目前有 ${status.files.length} 個待處理檔案。` }; })}>重新檢查</button></div></div>
+      {git.files.length > 0 && <p className="selection-count">已選 {selected.length} / {commitCandidates.length} 個可提交檔案；工作樹還有 {git.files.length} 項未提交修改。</p>}
       <div className="repo-meta"><span>專案：<code>{git.repoDir}</code></span><span>分支：<strong>{git.branch}</strong></span><span>目前提交：<code>{git.head}</code></span><span>相對 GitHub main：領先 {git.ahead}、落後 {git.behind}</span></div>
       {git.branch !== 'main' && <p className="warning">目前不是 main 分支；請先在本機切換至 main，系統不會自動切換。</p>}
-      <div className="file-list">{git.files.length ? git.files.map((file) => <div className="file-item" key={file.path}><input type="checkbox" disabled={file.blocked || busy} checked={selected.includes(file.path)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, file.path] : current.filter((item) => item !== file.path))} /><span className="file-code">{file.code}</span><span className="file-path">{file.path}</span><button type="button" disabled={file.blocked || busy} onClick={() => showDiff(file)}>查看差異</button>{file.blocked && <b>禁止提交憑證檔</b>}</div>) : <p className="empty">工作樹乾淨。修改並測試功能後，回到此處檢查。</p>}</div>
+      <div className="file-list">{git.files.length ? git.files.map((file) => <div className="file-item" key={file.path}><input type="checkbox" disabled={file.blocked || busy} checked={selected.includes(file.path)} onChange={(event) => setSelected((items) => event.target.checked ? [...items, file.path] : items.filter((item) => item !== file.path))} /><span className="file-code">{file.code}</span><span className="file-path">{file.path}</span><button type="button" disabled={file.blocked || busy} onClick={() => showDiff(file)}>查看差異</button>{file.blocked && <b>禁止提交憑證檔</b>}</div>) : <p className="empty">工作樹乾淨。修改並測試功能後，回到此處檢查。</p>}</div>
       {diff && <div className="diff-view"><div><strong>{diff.path}</strong><button onClick={() => setDiff(null)}>關閉</button></div><pre>{diff.text || '沒有文字差異。'}</pre></div>}
-      <label className="field-label">Commit 訊息<input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="描述這次修改" maxLength={160} /></label>
-      <button className="primary" disabled={busy || !selected.length || git.branch !== 'main'} onClick={commitPush}>確認檔案並推送 main 至 GitHub</button>
+      <div className="publish-row"><label className="field-label">Commit 訊息<input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="描述這次修改" maxLength={160} /></label><button className="primary" disabled={busy || !selected.length || git.branch !== 'main'} onClick={commitPush}>提交所選檔案並推送 main</button></div>
       {!git.files.length && git.ahead > 0 && <button disabled={busy || git.branch !== 'main'} onClick={pushExisting}>推送本機尚未發布的 commit</button>}
-    </section>
-    <section className="local-panel"><div className="section-title"><div><p className="eyebrow">STEP 2 · PUBLISH VERSION</p><h2>建立 GitHub 版本標籤</h2></div><button disabled={busy} onClick={readGitHubVersions}>{busy ? '讀取中…' : '讀取 GitHub 版本'}</button></div>
-      <p className="help">只有本機 main 與 GitHub main 完全同步、工作樹乾淨時才能發布。輸入 V1.0.8 會建立不可覆寫的 v1.0.8 標籤。</p>
-      <div className="publish-row"><label className="field-label">新版本號<input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="V1.0.8" pattern="[vV][0-9]+\.[0-9]+\.[0-9]+" /></label><button disabled={busy || !version} onClick={publish}>建立並推送版本標籤</button></div>
-    </section>
-    <section className="local-panel"><div className="section-title"><div><p className="eyebrow">STEP 3 · UBUNTU DEPLOYMENT</p><h2>選擇 GitHub 版本並部署至 Ubuntu</h2></div><button disabled={busy} onClick={() => loadTags().catch((failure) => setError(failure.message))}>重新讀取</button></div>
-      <div className="publish-row"><label className="field-label">部署版本<select value={deployTag} onChange={(event) => setDeployTag(event.target.value)}><option value="">請選擇版本</option>{tags.map((tag) => <option key={tag}>{tag}</option>)}</select></label><button className="primary" disabled={busy || !deployTag} onClick={deploy}>備份並部署</button></div>
-    </section>
-    <section className="local-panel"><div className="section-title"><div><p className="eyebrow">REMOTE OPERATIONS</p><h2>Ubuntu 維護</h2></div><div className="button-row"><button disabled={busy} onClick={() => remoteAction('status')}>服務狀態</button><button disabled={busy} onClick={() => remoteAction('backup')}>建立備份</button><button disabled={busy} onClick={() => remoteAction('start')}>啟動</button><button disabled={busy} onClick={() => remoteAction('restart')}>重新啟動</button><button disabled={busy} onClick={() => window.confirm('確定停止 Ubuntu 上的系統服務？') && remoteAction('stop')}>停止</button></div></div>
-      <div className="inline-controls"><select value={service} onChange={(event) => setService(event.target.value)}><option value="api">API</option><option value="web">Web</option><option value="db">資料庫</option><option value="migrate">資料庫遷移</option></select><button disabled={busy} onClick={() => remoteAction('logs', { service })}>讀取日誌</button><button disabled={busy} onClick={() => remoteAction('backups')}>列出備份</button></div>
-      {backups.map((backup) => <div className="backup-row" key={backup.filename}><span>{backup.filename} · {backup.createdAt}</span><a href={`/api/ubuntu/backups/${encodeURIComponent(backup.filename)}/download`}>下載</a><button disabled={busy} onClick={() => window.confirm(`確定還原 ${backup.filename}？此操作會覆蓋目前資料。`) && window.prompt('請輸入 RESTORE 確認') === 'RESTORE' && remoteAction('restore', { filename: backup.filename, confirmation: 'RESTORE' })}>還原</button></div>)}
-      <h3>連線與主系統設定</h3><div className="settings-grid"><label className="field-label">本機專案目錄<input value={config.repoDir} onChange={(event) => setConfig({ ...config, repoDir: event.target.value })} /></label><label className="field-label">Ubuntu 主機<input value={config.ubuntuHost} onChange={(event) => setConfig({ ...config, ubuntuHost: event.target.value })} placeholder="範例（請自行輸入）：192.168.1.86" required /></label><label className="field-label">SSH 使用者<input value={config.ubuntuUser} onChange={(event) => setConfig({ ...config, ubuntuUser: event.target.value })} placeholder="範例（請自行輸入）：cnhcar-deploy" required /></label><label className="field-label">SSH Port<input type="number" min="1" max="65535" value={config.ubuntuPort} onChange={(event) => setConfig({ ...config, ubuntuPort: event.target.value })} /></label><label className="field-label">SSH 私鑰路徑（留空使用 ssh-agent）<input value={config.sshKeyPath} onChange={(event) => setConfig({ ...config, sshKeyPath: event.target.value })} placeholder="C:\\Users\\...\\.ssh\\cnhcar_deploy" /></label><label className="field-label">系統網址<input value={config.appUrl} onChange={(event) => setConfig({ ...config, appUrl: event.target.value })} placeholder="範例（請自行輸入）：http://192.168.1.86" required /></label><label className="field-label">系統 Port<input type="number" min="80" max="65535" value={config.appPort} onChange={(event) => setConfig({ ...config, appPort: event.target.value })} /></label><label className="field-label">其他允許網址（逗號分隔）<input value={config.additionalOrigins} onChange={(event) => setConfig({ ...config, additionalOrigins: event.target.value })} placeholder="選填範例（請自行輸入）：http://175.183.34.91" /></label></div>
-      <div className="button-row"><button disabled={busy} onClick={saveSettings}>儲存設定</button><button disabled={busy} onClick={updateNetwork}>更新主系統網路設定</button></div><p className="help">請先在 Ubuntu 安裝受限 SSH 命令閘道，並在 Windows 信任 Ubuntu SSH 主機指紋。管理中心不會上傳私鑰。</p>
-    </section>
+      {renderResult('worktree')}
+    </section>}
+
+    {page === 'versions' && <section className="local-panel">
+      <div className="section-title"><div><h2>發布版本標籤</h2><p className="help">每次更新都依序發布新標籤並部署。發布內容是已推送至 GitHub 的 main；發布前請先整理完所有修改並確認工作樹乾淨。標籤發布後不可覆寫。</p></div><button disabled={busy} onClick={readGitHubVersions}>{busy ? '讀取中…' : '同步 GitHub 版本'}</button></div>
+      {git.files.length > 0 && <p className="warning release-blocker">還有 {git.files.length} 項未提交修改，現在不能發布。請回到「整理工作樹」，全選可提交檔案並推送 main。{git.files.some((file) => file.blocked) && ' 被保護的憑證檔不能提交，請先移出工作目錄或還原。'} <button type="button" onClick={() => setPage('worktree')}>前往整理</button></p>}
+      <div className="publish-row"><label className="field-label">新版本號<input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="V1.0.8" pattern="[vV][0-9]+\.[0-9]+\.[0-9]+" /></label><button className="primary" disabled={busy || !version || git.files.length > 0 || git.branch !== 'main'} onClick={publish}>建立並推送版本標籤</button></div>
+      {tags.length > 0 && <div className="tag-list"><strong>目前版本</strong>{tags.slice(0, 8).map((tag) => <span key={tag}>{tag}</span>)}</div>}
+      {renderResult('versions')}
+    </section>}
+
+    {page === 'deploy' && <section className="local-panel">
+      <div className="section-title"><div><h2>選擇要部署的版本</h2><p className="help">每次部署會先同步 Ubuntu 控制程式，再建立資料庫備份；若主系統更新失敗，系統會嘗試回復。</p></div><button disabled={busy} onClick={() => act('deploy', '讀取發布版本', async () => { const list = await loadTags({ sync: true }); return { message: `已同步 ${list.length} 個可部署版本。` }; })}>重新讀取版本</button></div>
+      <div className="publish-row"><label className="field-label">部署版本<select value={deployTag} onChange={(event) => setDeployTag(event.target.value)}><option value="">請選擇版本</option>{tags.map((tag) => <option key={tag}>{tag}</option>)}</select></label><button className="primary" disabled={busy || !deployTag} onClick={deploy}>備份資料庫並部署</button></div>
+      {renderResult('deploy')}
+    </section>}
+
+    {page === 'services' && <section className="local-panel">
+      <div className="section-title"><div><h2>服務操作</h2><p className="help">查狀態不會等待健康檢查完成；日誌顯示最近 120 行。</p></div></div>
+      <div className="button-row service-actions"><button disabled={busy} onClick={() => remoteAction('status')}>服務狀態</button><button disabled={busy} onClick={() => remoteAction('start')}>啟動</button><button disabled={busy} onClick={() => remoteAction('restart')}>重新啟動</button><button disabled={busy} onClick={() => window.confirm('確定停止 Ubuntu 上的系統服務？') && remoteAction('stop')}>停止</button></div>
+      <div className="inline-controls"><label className="field-label">要查看日誌的服務<select value={service} onChange={(event) => setService(event.target.value)}>{serviceInfo.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><button disabled={busy} onClick={() => remoteAction('logs', { service })}>讀取日誌</button></div>
+      {renderResult('services')}
+    </section>}
+
+    {page === 'backups' && <section className="local-panel">
+      <div className="section-title"><div><h2>資料庫備份</h2><p className="help">備份內容只有資料庫資料，不包含 Ubuntu 主機、程式碼或系統設定。備份先存放在 Ubuntu；若要防範主機或硬碟故障，請下載並另存到其他位置。</p></div><button disabled={busy} onClick={() => remoteAction('backups', {}, 'backups')}>重新整理清單</button></div>
+      <button className="primary" disabled={busy} onClick={() => remoteAction('backup', {}, 'backups')}>建立資料庫備份</button>
+      <div className="backup-list">{backups.length ? backups.map((backup) => <div className="backup-item" key={backup.filename}><div><strong>{backup.createdAt || backup.filename}</strong><span>{backup.filename} · {backup.size ? `${(backup.size / 1024 / 1024).toFixed(2)} MB` : '大小未知'}</span></div><div className="backup-actions"><a className="button-link" href={`/api/ubuntu/backups/${encodeURIComponent(backup.filename)}/download`} download>下載到其他位置</a><button disabled={busy} onClick={() => window.confirm(`還原 ${backup.filename} 會覆蓋目前資料庫內容。若要繼續，請在下一步輸入 RESTORE。`) && window.prompt('請輸入 RESTORE 確認還原') === 'RESTORE' && remoteAction('restore', { filename: backup.filename, confirmation: 'RESTORE' }, 'backups')}>還原</button></div></div>) : <p className="empty">目前沒有備份。建立備份後，這裡會出現下載與還原選項。</p>}</div>
+      <p className="recovery-note"><strong>主機故障時：</strong>同一台 Ubuntu 上的備份可能一起遺失。請下載備份另存；重建系統時也需要重新部署程式與設定。</p>
+      {renderResult('backups')}
+    </section>}
+
+    {page === 'settings' && <section className="local-panel">
+      <form onSubmit={saveSettings}><h2>連線與系統設定</h2><div className="settings-grid"><label className="field-label">本機專案目錄<input value={config.repoDir} onChange={(event) => setConfig({ ...config, repoDir: event.target.value })} /></label><label className="field-label">Ubuntu 主機<input value={config.ubuntuHost} onChange={(event) => setConfig({ ...config, ubuntuHost: event.target.value })} placeholder="例如：192.168.1.86" required /></label><label className="field-label">SSH 使用者<input value={config.ubuntuUser} onChange={(event) => setConfig({ ...config, ubuntuUser: event.target.value })} placeholder="例如：cnhcar-deploy" required /></label><label className="field-label">SSH Port<input type="number" min="1" max="65535" value={config.ubuntuPort} onChange={(event) => setConfig({ ...config, ubuntuPort: event.target.value })} /></label><label className="field-label">SSH 私鑰路徑（留空使用 ssh-agent）<input value={config.sshKeyPath} onChange={(event) => setConfig({ ...config, sshKeyPath: event.target.value })} placeholder="C:\\Users\\…\\.ssh\\cnhcar_deploy" /></label><label className="field-label">系統網址<input value={config.appUrl} onChange={(event) => setConfig({ ...config, appUrl: event.target.value })} placeholder="例如：http://192.168.1.86" required /></label><label className="field-label">系統 Port<input type="number" min="80" max="65535" value={config.appPort} onChange={(event) => setConfig({ ...config, appPort: event.target.value })} /></label><label className="field-label">其他允許網址（逗號分隔）<input value={config.additionalOrigins} onChange={(event) => setConfig({ ...config, additionalOrigins: event.target.value })} placeholder="選填，例如：http://175.183.34.91" /></label></div><div className="button-row"><button className="primary" disabled={busy} type="submit">儲存設定</button><button disabled={busy} type="button" onClick={updateNetwork}>更新主系統網路設定</button></div></form>
+      <p className="help">請先在 Ubuntu 安裝受限 SSH 命令閘道，並在 Windows 信任 Ubuntu SSH 主機指紋。管理中心不會上傳私鑰。</p>
+      {renderResult('settings')}
+    </section>}
   </main>;
 }
 
