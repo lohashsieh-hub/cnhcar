@@ -111,7 +111,7 @@ app.put('/api/local/config', (req, res) => {
 });
 app.get('/api/git/status', async (_req, res) => { try { res.json(await status()); } catch (error) { res.status(400).json({ error: error.message }); } });
 app.post('/api/git/refresh', async (_req, res) => {
-  try { await withBusy(async () => { await git(['fetch', '--prune', 'origin', 'main', '--tags']); }); res.json(await status()); }
+  try { await withBusy(async () => { await git(['fetch', '--prune', 'origin', 'main', '--tags'], { timeout: 120_000 }); }); res.json(await status()); }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/git/push', async (_req, res) => {

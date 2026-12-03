@@ -37,6 +37,16 @@ function LocalManager() {
     const result = await api('/api/releases'); setTags(result.tags || []);
     if (result.tags?.[0]) setDeployTag(result.tags[0]);
   }
+  async function readGitHubVersions() {
+    await act('讀取 GitHub 版本', async () => {
+      await refreshGit();
+      const result = await api('/api/releases');
+      const availableTags = result.tags || [];
+      setTags(availableTags);
+      if (availableTags[0]) setDeployTag(availableTags[0]);
+      return { output: `已從 GitHub 同步 ${availableTags.length} 個版本標籤。` };
+    });
+  }
   async function act(label, operation) {
     setBusy(true); setError(''); setOutput(`${label}中…`);
     try { const result = await operation(); setOutput(result?.output || label + '完成。'); await loadAll(); return result; }
@@ -108,7 +118,7 @@ function LocalManager() {
       <button className="primary" disabled={busy || !selected.length || git.branch !== 'main'} onClick={commitPush}>確認檔案並推送 main 至 GitHub</button>
       {!git.files.length && git.ahead > 0 && <button disabled={busy || git.branch !== 'main'} onClick={pushExisting}>推送本機尚未發布的 commit</button>}
     </section>
-    <section className="local-panel"><div className="section-title"><div><p className="eyebrow">STEP 2 · PUBLISH VERSION</p><h2>建立 GitHub 版本標籤</h2></div><button disabled={busy} onClick={() => loadTags().catch((failure) => setError(failure.message))}>讀取 GitHub 版本</button></div>
+    <section className="local-panel"><div className="section-title"><div><p className="eyebrow">STEP 2 · PUBLISH VERSION</p><h2>建立 GitHub 版本標籤</h2></div><button disabled={busy} onClick={readGitHubVersions}>{busy ? '讀取中…' : '讀取 GitHub 版本'}</button></div>
       <p className="help">只有本機 main 與 GitHub main 完全同步、工作樹乾淨時才能發布。輸入 V1.0.8 會建立不可覆寫的 v1.0.8 標籤。</p>
       <div className="publish-row"><label className="field-label">新版本號<input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="V1.0.8" pattern="[vV][0-9]+\.[0-9]+\.[0-9]+" /></label><button disabled={busy || !version} onClick={publish}>建立並推送版本標籤</button></div>
     </section>
