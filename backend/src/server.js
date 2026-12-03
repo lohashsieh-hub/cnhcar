@@ -496,7 +496,7 @@ app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
     const {
       unitId, requesterName, bookingType = 'dispatch', selfDriveDriverName, hasInfectiousDisease = false,
       requestedVehicleType, tripType = 'single', requestCategory, residentName, medicalInstitutionId, caseNo,
-      paymentType, useDate, startTime, endTime, destination, passengerCount, notes,
+      paymentType, otherMedicalInstitutionName, useDate, startTime, endTime, destination, passengerCount, notes,
     } = req.body || {};
     if (!unitId || !String(requesterName || '').trim() || !useDate || !startTime || !endTime || !requestedVehicleType || !requestCategory || !passengerCount) {
       return res.status(400).json({ message: 'unit, requester, date/time, vehicle type, category and passenger count are required' });
@@ -530,7 +530,11 @@ app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
       const institution = await query("SELECT id,name FROM medical_institutions WHERE id=$1 AND status='active'", [Number(medicalInstitutionId)]);
       if (!institution.rows[0]) return res.status(400).json({ message: 'an active medical institution is required' });
       institutionId = Number(medicalInstitutionId);
-      institutionName = institution.rows[0].name;
+      const customInstitutionName = String(otherMedicalInstitutionName || '').trim();
+      if (institution.rows[0].name === '其他' && !customInstitutionName) {
+        return res.status(400).json({ message: 'a medical institution name is required when selecting other' });
+      }
+      institutionName = institution.rows[0].name === '其他' ? `其他-${customInstitutionName.slice(0, 120)}` : institution.rows[0].name;
       resolvedDestination = institutionName;
     } else if (requestCategory === 'daycare') {
       resolvedDestination = '市區';
@@ -634,7 +638,11 @@ app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
     if (!residentName||!body.medicalInstitutionId||!['public','private'].includes(paymentType)) return res.status(400).json({message:'醫療行程請填寫住民、院所及費用類別。'});
     const institution=await query("SELECT id,name FROM medical_institutions WHERE id=$1 AND status='active'",[Number(body.medicalInstitutionId)]);
     if (!institution.rows[0]) return res.status(400).json({message:'請選擇有效院所。'});
-    medicalInstitutionId=Number(body.medicalInstitutionId); medicalInstitutionName=institution.rows[0].name; destination=medicalInstitutionName;
+    medicalInstitutionId=Number(body.medicalInstitutionId);
+    const customInstitutionName=String(body.otherMedicalInstitutionName||'').trim();
+    if (institution.rows[0].name==='其他'&&!customInstitutionName) return res.status(400).json({message:'選擇其他院所時請填寫院所名稱。'});
+    medicalInstitutionName=institution.rows[0].name==='其他'?`其他-${customInstitutionName.slice(0,120)}`:institution.rows[0].name;
+    destination=medicalInstitutionName;
   } else if (requestCategory==='daycare') destination='日照';
   else if (!destination) return res.status(400).json({message:'請填寫目的地。'});
   const caseNo=['official_business','daycare'].includes(requestCategory)?'':String(body.caseNo||'').trim().slice(0,80);

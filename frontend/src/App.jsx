@@ -152,6 +152,7 @@ const emptyBookingForm = {
   caseNo: '',
   residentName: '',
   medicalInstitutionId: '',
+  otherMedicalInstitutionName: '',
   paymentType: '',
   destination: '',
   passengerCount: '1',
@@ -182,6 +183,8 @@ function PublicBookingForm() {
   useEffect(() => { fetch('/api/public/booking-options').then(async (response) => { if (!response.ok) throw new Error('無法載入派車單選項'); setOptions(await response.json()); }).catch((failure) => setError(failure.message)); }, []);
   const medicalCategory = medicalCategoryCodes.has(values.requestCategory);
   const locationCategory = ['official_business', 'daycare'].includes(values.requestCategory);
+  const selectedMedicalInstitution = options.medicalInstitutions.find((item) => String(item.id) === String(values.medicalInstitutionId));
+  const otherMedicalInstitutionSelected = medicalCategory && selectedMedicalInstitution?.name === '其他';
   const updateValue = (event) => setValues((current) => ({ ...current, [event.target.name]: event.target.value }));
   async function lookupRequestsByFields(event) {
     event.preventDefault(); setLookupError(''); setLookupRequests([]);
@@ -212,6 +215,7 @@ function PublicBookingForm() {
         hasInfectiousDisease:saved.hasInfectiousDisease ? 'yes' : 'no', useDate:start.date, startTime:start.time, endTime:end.time,
         requestedVehicleType:saved.requestedVehicleType || '', tripType:saved.tripType || 'single', requestCategory:saved.requestCategory || '',
         caseNo:saved.caseNo || '', residentName:saved.residentName || '', medicalInstitutionId:String(saved.medicalInstitutionId || ''),
+        otherMedicalInstitutionName: saved.medicalInstitutionName?.startsWith('其他-') ? saved.medicalInstitutionName.slice(3) : '',
         paymentType:saved.paymentType || '', destination:saved.destination || '', passengerCount:String(outbound.passengerCount || saved.passengerCount || 1), notes:saved.notes || '',
       });
       setCorrectionRequest(saved); setLookupMode(false);
@@ -230,6 +234,7 @@ function PublicBookingForm() {
         caseNo: ['official_business', 'daycare'].includes(values.requestCategory) ? '' : values.caseNo.trim(),
         purpose: categoryLabel, residentName: medicalCategory ? values.residentName.trim() : '',
         medicalInstitutionId: medicalCategory ? Number(values.medicalInstitutionId) : null,
+        otherMedicalInstitutionName: medicalCategory && otherMedicalInstitutionSelected ? values.otherMedicalInstitutionName.trim() : '',
         paymentType: medicalCategory ? values.paymentType : null,
         destination: values.requestCategory === 'daycare' ? '市區' : values.destination.trim(),
         passengerCount: Number(values.passengerCount), notes: values.notes.trim(),
@@ -254,7 +259,10 @@ function PublicBookingForm() {
       if (!result || typeof result !== 'object' || !result.requestNo) {
         throw new Error('伺服器未回傳派車單確認資料。請先聯絡調度室確認是否已建立，避免重複送出。');
       }
-      setSubmittedRequest({ request: result, values: { ...values }, unitName: options.units.find((unit) => Number(unit.id) === Number(values.unitId))?.name || '', medicalInstitutionName: options.medicalInstitutions.find((item) => Number(item.id) === Number(values.medicalInstitutionId))?.name || '', vehicles: options.vehicles || [], corrected: Boolean(correctionRequest) });
+      const selectedInstitutionName = options.medicalInstitutions.find((item) => Number(item.id) === Number(values.medicalInstitutionId))?.name || '';
+      const enteredInstitutionName = values.otherMedicalInstitutionName.trim();
+      const submittedInstitutionName = result.medicalInstitutionName || result.medical_institution_name || (selectedInstitutionName === '其他' && enteredInstitutionName ? `其他-${enteredInstitutionName}` : selectedInstitutionName);
+      setSubmittedRequest({ request: result, values: { ...values }, unitName: options.units.find((unit) => Number(unit.id) === Number(values.unitId))?.name || '', medicalInstitutionName: submittedInstitutionName, vehicles: options.vehicles || [], corrected: Boolean(correctionRequest) });
       setMessage(correctionRequest ? `補件已送出，派車單號：${result.requestNo}。` : `派車單已建立，單號：${result.requestNo}。可列印後進行紙本簽核。`);
       setValues(emptyBookingForm);
       setCorrectionRequest(null);
@@ -293,7 +301,8 @@ function PublicBookingForm() {
     {values.requestCategory && !['official_business', 'daycare'].includes(values.requestCategory) && <label className="form-field"><span className="field-label">住民案號 <b>*</b></span><input className="form-control" name="caseNo" value={values.caseNo} onChange={updateValue} maxLength="80" required /></label>}
     {medicalCategory && <>
       <label className="form-field"><span className="field-label">住民姓名 <b>*</b></span><input className="form-control" name="residentName" value={values.residentName} onChange={updateValue} maxLength="80" required /></label>
-      <label className="form-field"><span className="field-label">醫療院所 <b>*</b></span><select className="form-select" name="medicalInstitutionId" value={values.medicalInstitutionId} onChange={updateValue} required><option value="">請選擇院所</option>{options.medicalInstitutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <label className="form-field"><span className="field-label">醫療院所 <b>*</b></span><select className="form-select" name="medicalInstitutionId" value={values.medicalInstitutionId} onChange={(event) => setValues((current) => ({ ...current, medicalInstitutionId: event.target.value, otherMedicalInstitutionName: '' }))} required><option value="">請選擇院所</option>{options.medicalInstitutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      {otherMedicalInstitutionSelected && <label className="form-field"><span className="field-label">其他院所名稱 <b>*</b></span><input className="form-control" name="otherMedicalInstitutionName" value={values.otherMedicalInstitutionName} onChange={updateValue} maxLength="120" placeholder="請輸入院所名稱" required /></label>}
       <label className="form-field"><span className="field-label">身分 <b>*</b></span><select className="form-select" name="paymentType" value={values.paymentType} onChange={updateValue} required><option value="">請選擇</option><option value="public">公費</option><option value="private">自費</option></select></label>
     </>}
     {locationCategory && <label className="form-field"><span className="field-label">地點 <b>*</b></span>{values.requestCategory === 'daycare' ? <input className="form-control" value="市區" readOnly /> : <input className="form-control" name="destination" value={values.destination} onChange={updateValue} maxLength="160" required />}</label>}
