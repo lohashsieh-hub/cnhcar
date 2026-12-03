@@ -432,6 +432,16 @@ export async function initDb() {
     await client.query('ALTER TABLE execution_leg_dispatches DROP CONSTRAINT IF EXISTS execution_leg_dispatches_dispatch_leg_id_key');
     await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE');
     await client.query('CREATE UNIQUE INDEX IF NOT EXISTS execution_leg_dispatches_active_unique_idx ON execution_leg_dispatches(dispatch_leg_id) WHERE active=TRUE');
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS execution_leg_shares (
+        execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,
+        shared_execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (execution_leg_id, shared_execution_leg_id),
+        CHECK (execution_leg_id < shared_execution_leg_id)
+      );
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS execution_leg_shares_shared_idx ON execution_leg_shares(shared_execution_leg_id)');
     await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_vehicle_time_idx ON execution_legs(vehicle_id, scheduled_start_time, scheduled_end_time)`);
     await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_driver_time_idx ON execution_legs(driver_person_id, scheduled_start_time, scheduled_end_time)`);
 

@@ -8,7 +8,7 @@
 - 可部署在 Ubuntu VM 或安裝 Ubuntu 的獨立主機。網頁管理中心和應用程式預設只綁定此主機的 LAN IPv4 位址。
 - 伺服器初始不需安裝 Docker、Docker Compose、Node.js 或 PostgreSQL；bootstrap 會安裝 Docker Engine、Compose plugin 及必要工具。
 - 需要網路連線，以及可透過 SSH 讀取 GitHub repository 的部署金鑰。
-- 版本從 GitHub repository 的 tag 部署。本機 Git 不會自動出現在伺服器；需先推送至 GitHub，建立 release tag，伺服器才可安裝該版本。
+- 版本從 GitHub repository 的 tag 部署。本機 Git 不會自動出現在伺服器；先在本機提交並推送 `main`，再於管理中心建立 GitHub release tag，最後選擇該 tag 部署。
 
 管理中心預設網址格式為 `http://主機區域網路IP:9090`，主系統預設使用 HTTP 80 port，網址格式為 `http://主機IP`，不需輸入 `:80`。初始安裝時可修改連接埠及主要網址，也可新增其他允許的網址來源。
 

@@ -30,6 +30,8 @@ function Manager() {
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState(null);
   const [selectedTag, setSelectedTag] = useState('');
+  const [releaseVersion, setReleaseVersion] = useState('');
+  const [releaseSource, setReleaseSource] = useState(null);
   const [login, setLogin] = useState({ username: '', password: '' });
   const [setupCode, setSetupCode] = useState('');
   const [setup, setSetup] = useState({ repositoryUrl: '', appPort: '80', appUrl: '', additionalOrigins: '', tag: '', username: '', email: '', password: '', passwordConfirm: '' });
@@ -146,6 +148,26 @@ function Manager() {
     catch (failure) { setError(failure.message); }
   };
 
+  const loadReleaseSource = async () => {
+    try { setReleaseSource(await api('/api/releases/source')); }
+    catch (failure) { setError(failure.message); }
+  };
+
+  const publishRelease = async () => {
+    const version = releaseVersion.trim();
+    if (!version || !window.confirm(`??? ${version} ??? GitHub main ?????????`)) return;
+    await runAction('????', async () => {
+      const result = await api('/api/releases', { method: 'POST', body: JSON.stringify({ version }) });
+      await pollJob(result.jobId);
+      const refreshed = await api('/api/tags');
+      setTags(refreshed.tags || []);
+      setSelectedTag(result.version);
+      setReleaseVersion('');
+      await loadReleaseSource();
+      return null;
+    });
+  };
+
   const deploy = async () => {
     if (!selectedTag || !window.confirm(`確定部署版本 ${selectedTag}？更新前會先建立資料庫備份。`)) return;
     await runAction('更新系統', () => api('/api/deploy', { method: 'POST', body: JSON.stringify({ tag: selectedTag }) }));
@@ -239,6 +261,13 @@ function Manager() {
             <section className="panel deploy-panel"><div className="panel-heading"><div><p className="eyebrow">RELEASE MANAGEMENT</p><h2>版本部署</h2></div><div className="button-row"><button className="secondary-button" disabled={busy} onClick={updateManager}>更新管理中心</button><button className="quiet-button" disabled={busy} onClick={() => runAction('重新整理狀態', async () => { await refreshDashboard(); return null; })}>重新整理</button></div></div>
               <p className="muted">更新管理中心會從 GitHub main 取得程式並短暫重新啟動；完成後本頁會自動重新連線。</p>
               <p className="muted">GitHub repository：<code>{repositoryUrl || state.repositoryUrl}</code></p>
+              <div className="release-workflow">
+                <h3>發布部署版本</h3>
+                <p className="muted">先在本機整理工作樹、建立 Git commit，並將 main 推送至 GitHub。管理中心接著會從 GitHub main 最新提交建立版本標籤並推送；發布後即可在下方選擇版本部署。</p>
+                <div className="button-row"><button className="secondary-button" disabled={busy} onClick={loadReleaseSource}>查看 GitHub main 最新提交</button>{releaseSource && <span className="muted">{releaseSource.commit.slice(0, 12)} · {releaseSource.subject}</span>}</div>
+                <div className="release-publish-row"><label>版本號<input value={releaseVersion} onChange={(event) => setReleaseVersion(event.target.value)} placeholder="V1.0.7" pattern="[vV][0-9]+\.[0-9]+\.[0-9]+" /></label><button className="secondary-button" disabled={busy || !releaseVersion} onClick={publishRelease}>發布至 GitHub</button></div>
+              </div>
+
               <label>選擇要部署的版本<select value={selectedTag} onChange={(event) => setSelectedTag(event.target.value)}><option value="">選擇版本標籤</option>{tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select></label>
               <div className="button-row"><button className="secondary-button" disabled={busy} onClick={async () => { try { const result = await api('/api/tags'); setTags(result.tags); if (result.tags?.[0]) setSelectedTag(result.tags[0]); } catch (failure) { setError(failure.message); } }}>重新讀取版本</button><button className="primary-button" disabled={busy || !selectedTag} onClick={deploy}>備份並更新</button></div>
               <div className="service-list"><h3>服務狀態</h3>{(dashboard?.services || []).map((item) => <div className="service-row" key={item.name}><span className={`state-dot ${item.state === 'running' ? 'online' : ''}`} /><strong>{serviceLabels[item.name] || item.name}</strong><span>{item.status || item.state}</span></div>)}</div>

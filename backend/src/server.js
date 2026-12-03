@@ -716,6 +716,7 @@ app.post('/api/admin/reset-test-data', requireRoles('admin'), async (req, res) =
       executions,
       execution_legs,
       execution_leg_dispatches,
+      execution_leg_shares,
       driver_leave_requests,
       driver_overtime_records,
       notifications,
@@ -1544,6 +1545,13 @@ async function getExecutionRecord(executionId) {
         'scheduledStartTime',el.scheduled_start_time,'scheduledEndTime',el.scheduled_end_time,
         'startMileage',el.start_mileage,'endMileage',el.end_mileage,
         'fuelLiters',el.fuel_liters,'transportFee',el.transport_fee,'overtimeHours',el.overtime_hours,'overtimeTime',el.overtime_time,'coPassengers',el.co_passengers,'actualTime',el.actual_time,
+        'sharedExecutions',(SELECT COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
+          'executionId',shared_e.id,'executionNo',shared_e.execution_no,'status',shared_e.status,'legType',shared_el.leg_type
+        )),'[]'::jsonb)
+          FROM execution_leg_shares share_link
+          JOIN execution_legs shared_el ON shared_el.id=CASE WHEN share_link.execution_leg_id=el.id THEN share_link.shared_execution_leg_id ELSE share_link.execution_leg_id END
+          JOIN executions shared_e ON shared_e.id=shared_el.execution_id
+          WHERE share_link.execution_leg_id=el.id OR share_link.shared_execution_leg_id=el.id),
         'dispatches',(SELECT COALESCE(json_agg(json_build_object(
           'id',d.id,'dispatchLegId',dl.id,'requestNo',r.request_no,
           'departureLocation',dl.departure_location,'destination',dl.destination,
@@ -1624,9 +1632,10 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
         const entry=normalized.get(Number(leg.id));
         if (!latestByVehicle.has(Number(leg.vehicle_id))) {
           const latest=await client.query(`SELECT GREATEST(
-            COALESCE((SELECT MAX(GREATEST(COALESCE(el.start_mileage,0),COALESCE(el.end_mileage,0))) FROM execution_legs el JOIN executions e ON e.id=el.execution_id WHERE el.vehicle_id=$1 AND el.execution_id<>$2 AND e.status IN ('in_progress','completed')),0),
+            COALESCE((SELECT MAX(GREATEST(COALESCE(el.start_mileage,0),COALESCE(el.end_mileage,0))) FROM execution_legs el JOIN executions e ON e.id=el.execution_id WHERE el.vehicle_id=$1 AND el.execution_id<>$2 AND e.status IN ('in_progress','completed')
+              AND NOT EXISTS (SELECT 1 FROM execution_leg_shares share_link WHERE (share_link.execution_leg_id=el.id AND share_link.shared_execution_leg_id=ANY($4::int[])) OR (share_link.shared_execution_leg_id=el.id AND share_link.execution_leg_id=ANY($4::int[])))),0),
             COALESCE((SELECT MAX(GREATEST(COALESCE(d.start_mileage,0),COALESCE(d.end_mileage,0))) FROM dispatches d WHERE d.vehicle_id=$1 AND d.id<>ALL($3::int[])),0),
-            COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id=$1),0))::int AS mileage`,[leg.vehicle_id,execution.id,linkedDispatchIds]);
+            COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id=$1),0))::int AS mileage`,[leg.vehicle_id,execution.id,linkedDispatchIds,existing.map((item)=>Number(item.id))]);
           latestByVehicle.set(Number(leg.vehicle_id),Number(latest.rows[0].mileage));
         }
         const prior=latestByVehicle.get(Number(leg.vehicle_id));
@@ -1669,90 +1678,135 @@ app.get('/api/executions', requireRoles('admin', 'administrative_admin', 'dispat
 
 app.post('/api/dispatches/:id/executions', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
   const { sharedDispatchLegIds = {} } = req.body || {};
-  if (!sharedDispatchLegIds || typeof sharedDispatchLegIds !== 'object' || Array.isArray(sharedDispatchLegIds)) return res.status(400).json({ message: '共乘派車方向資料格式無效。' });
+  if (!sharedDispatchLegIds || typeof sharedDispatchLegIds !== 'object' || Array.isArray(sharedDispatchLegIds)) return res.status(400).json({ message: 'Invalid shared dispatch leg selection.' });
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
     const mainResult=await client.query(`SELECT d.*,v.vehicle_type,v.seats,v.status AS vehicle_status FROM dispatches d JOIN vehicles v ON v.id=d.vehicle_id WHERE d.id=$1 FOR UPDATE OF d`,[req.params.id]);
     const main=mainResult.rows[0];
-    if (!main) { await client.query('ROLLBACK'); return res.status(404).json({message:'找不到派車單。'}); }
-    if (!['assigned','in_progress'].includes(main.dispatch_status)) { await client.query('ROLLBACK'); return res.status(409).json({message:'此派車單目前狀態不可建立執行單。'}); }
-    const mainLegIds=await client.query('SELECT id FROM dispatch_legs WHERE dispatch_id=$1 ORDER BY CASE leg_type WHEN \'outbound\' THEN 1 ELSE 2 END FOR UPDATE',[req.params.id]);
-    if (!mainLegIds.rows.length) throw new Error('派車單沒有可建立執行單的行程。');
-    const mainLegIdSet=new Set(mainLegIds.rows.map((row)=>Number(row.id)));
-    const existingLinks=await client.query('SELECT dispatch_leg_id FROM execution_leg_dispatches WHERE dispatch_leg_id=ANY($1::int[]) AND active=TRUE',[mainLegIds.rows.map((row)=>Number(row.id))]);
-    const linkedMainIds=new Set(existingLinks.rows.map((row)=>Number(row.dispatch_leg_id)));
-    const eligibleMainLegs=await client.query(`SELECT dl.id,dl.leg_type FROM dispatch_legs dl WHERE dl.dispatch_id=$1 ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END`,[req.params.id]);
-    const availableDirections=eligibleMainLegs.rows.filter((leg)=>!linkedMainIds.has(Number(leg.id)));
-    if (!availableDirections.length) throw new Error('派車單的去程與回程都已關聯執行單。');
+    if (!main) { await client.query('ROLLBACK'); return res.status(404).json({message:'Dispatch order not found.'}); }
+    if (!['assigned','in_progress'].includes(main.dispatch_status)) { await client.query('ROLLBACK'); return res.status(409).json({message:'This dispatch order is not ready for execution.'}); }
+    if (main.vehicle_status!=='available') throw new Error('The assigned vehicle is not available.');
+
+    const legQuery=`SELECT dl.id,dl.dispatch_id,dl.leg_type,dl.scheduled_start_time,dl.scheduled_end_time,dl.departure_location,dl.destination,
+      d.dispatch_status,d.vehicle_id,d.driver_person_id,d.assigned_driver_name,v.vehicle_type,v.seats,v.status AS vehicle_status,
+      COALESCE((SELECT SUM(trl.passenger_count) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE x.dispatch_leg_id=dl.id),0)::int AS passenger_count,
+      COALESCE((SELECT BOOL_AND(r.status IN ('submitted','pending','approved')) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests r ON r.id=trl.request_id WHERE x.dispatch_leg_id=dl.id),FALSE) AS requests_available
+      FROM dispatch_legs dl JOIN dispatches d ON d.id=dl.dispatch_id JOIN vehicles v ON v.id=d.vehicle_id`;
+    const mainLegResult=await client.query(`${legQuery} WHERE dl.dispatch_id=$1 ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END FOR UPDATE OF dl`,[req.params.id]);
+    const mainLegs=mainLegResult.rows;
+    if (!mainLegs.length) throw new Error('The dispatch order has no trip legs.');
     for (const [direction,ids] of Object.entries(sharedDispatchLegIds)) {
-      if (!['outbound','return'].includes(direction) || !Array.isArray(ids)) throw new Error('共乘派車方向資料格式無效。');
-      const leg=eligibleMainLegs.rows.find((row)=>row.leg_type===direction);
-      if ((!leg || linkedMainIds.has(Number(leg.id))) && ids.length) throw new Error('所選共乘方向已建立執行單或不屬於此派車單。');
+      if (!['outbound','return'].includes(direction)||!Array.isArray(ids)) throw new Error('Invalid shared dispatch leg selection.');
+      if (ids.length&&!mainLegs.some((leg)=>leg.leg_type===direction)) throw new Error('The selected shared direction is not on this dispatch.');
     }
-    const createdExecutionIds=[];
-    for (const mainLeg of availableDirections) {
-      const selectedPeerIds=(sharedDispatchLegIds[mainLeg.leg_type] || []).map(Number);
-      if (selectedPeerIds.some((id)=>!Number.isInteger(id)||id<1)||new Set(selectedPeerIds).size!==selectedPeerIds.length||selectedPeerIds.some((id)=>mainLegIdSet.has(id))) throw new Error('共乘派車單選擇無效或重複。');
-      const selectedIds=[Number(mainLeg.id),...selectedPeerIds];
-      await client.query('SELECT id FROM dispatch_legs WHERE id=ANY($1::int[]) FOR UPDATE',[selectedIds]);
-      const details=await client.query(`SELECT dl.id,dl.dispatch_id,dl.leg_type,dl.scheduled_start_time,dl.scheduled_end_time,d.dispatch_status,
-        d.vehicle_id AS current_vehicle_id,d.driver_person_id AS current_driver_id,d.assigned_driver_name,
-        COALESCE(SUM(trl.passenger_count),0)::int AS passenger_count,
-        COALESCE(BOOL_AND(r.status IN ('submitted','pending','approved')),FALSE) AS requests_available
-        FROM dispatch_legs dl JOIN dispatches d ON d.id=dl.dispatch_id
-        LEFT JOIN dispatch_leg_requests x ON x.dispatch_leg_id=dl.id
-        LEFT JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id
-        LEFT JOIN travel_requests r ON r.id=trl.request_id
-        WHERE dl.id=ANY($1::int[]) GROUP BY dl.id,d.id`,[selectedIds]);
-      if (details.rows.length!==selectedIds.length) throw new Error('部分共乘派車資料已不存在，請重新整理後再試。');
-      const activeLinks=await client.query('SELECT dispatch_leg_id FROM execution_leg_dispatches WHERE dispatch_leg_id=ANY($1::int[]) AND active=TRUE',[selectedIds]);
-      if (activeLinks.rows.length) throw new Error('部分去程或回程已關聯其他執行單，請重新整理後選擇。');
-      const selected=details.rows.find((row)=>Number(row.id)===Number(mainLeg.id));
-      if (details.rows.some((row)=>row.leg_type!==mainLeg.leg_type)) throw new Error('共乘派車單必須選擇相同方向的行程。');
-      if (details.rows.some((row)=>row.dispatch_status!=='assigned'&&row.dispatch_status!=='in_progress'||!row.requests_available)) throw new Error('只能選擇有效且已安排的共乘派車單。');
-      if (selectedPeerIds.length && main.vehicle_type!=='復康巴士') throw new Error('只有復康巴士可以建立共乘執行單。');
-      if (main.vehicle_status!=='available') throw new Error('主派車單的車輛目前不可用，請先調整派車。');
-      if (details.rows.reduce((sum,row)=>sum+Number(row.passenger_count),0)>Number(main.seats)) throw new Error('共乘人數超過復康巴士可乘載人數。');
-      const driverId=main.driver_person_id ? Number(main.driver_person_id) : null;
+    const mainLegIds=new Set(mainLegs.map((leg)=>Number(leg.id)));
+    const peerIdsByDirection=new Map();
+    const selectedPeerIds=[];
+    for (const direction of ['outbound','return']) {
+      const ids=(sharedDispatchLegIds[direction]||[]).map(Number);
+      if (ids.some((id)=>!Number.isInteger(id)||id<1)||new Set(ids).size!==ids.length||ids.some((id)=>mainLegIds.has(id))) throw new Error('Invalid or duplicate shared dispatch leg selection.');
+      peerIdsByDirection.set(direction,ids);
+      selectedPeerIds.push(...ids);
+    }
+    if (new Set(selectedPeerIds).size!==selectedPeerIds.length) throw new Error('A dispatch leg cannot be selected as a carpool partner more than once.');
+    if (selectedPeerIds.length&&main.vehicle_type!=='\u5fa9\u5eb7\u5df4\u58eb') throw new Error('Only an accessible van can create a carpool execution.');
+
+    const participantIds=[Number(req.params.id)];
+    if (selectedPeerIds.length) {
+      const peerDispatches=await client.query('SELECT DISTINCT dispatch_id FROM dispatch_legs WHERE id=ANY($1::int[])',[selectedPeerIds]);
+      participantIds.push(...peerDispatches.rows.map((row)=>Number(row.dispatch_id)));
+    }
+    const allLegResult=await client.query(`${legQuery} WHERE dl.dispatch_id=ANY($1::int[]) ORDER BY dl.dispatch_id,CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END FOR UPDATE OF dl`,[participantIds]);
+    const allLegs=allLegResult.rows;
+    if (!allLegs.length||allLegs.some((leg)=>!['assigned','in_progress'].includes(leg.dispatch_status)||!leg.requests_available)) throw new Error('All participating dispatch orders must be assigned and open.');
+    if (allLegs.some((leg)=>leg.vehicle_status!=='available')) throw new Error('A vehicle assigned to a participating dispatch is unavailable.');
+    const activeLinks=await client.query('SELECT dispatch_leg_id FROM execution_leg_dispatches WHERE dispatch_leg_id=ANY($1::int[]) AND active=TRUE',[allLegs.map((leg)=>Number(leg.id))]);
+    if (activeLinks.rows.length) throw new Error('participant dispatch already has an execution; handle its current execution first.');
+    const legById=new Map(allLegs.map((leg)=>[Number(leg.id),leg]));
+    const mainByDirection=new Map(mainLegs.map((leg)=>[leg.leg_type,leg]));
+    const sharedGroups=[];
+    for (const direction of ['outbound','return']) {
+      const primary=mainByDirection.get(direction);
+      const peerIds=peerIdsByDirection.get(direction)||[];
+      if (!peerIds.length) continue;
+      const peerLegs=peerIds.map((id)=>legById.get(id));
+      if (peerLegs.some((leg)=>!leg||leg.leg_type!==direction||Number(leg.dispatch_id)===Number(req.params.id))) throw new Error('Carpool partners must be different dispatch orders with matching trip directions.');
+      if (peerLegs.some((leg)=>new Date(leg.scheduled_start_time).getTime()!==new Date(primary.scheduled_start_time).getTime()||new Date(leg.scheduled_end_time).getTime()!==new Date(primary.scheduled_end_time).getTime())) throw new Error('Carpool trips must have matching scheduled start and end times.');
+      if ([primary,...peerLegs].reduce((sum,leg)=>sum+Number(leg.passenger_count),0)>Number(main.seats)) throw new Error('Carpool passenger count exceeds the assigned vehicle capacity.');
+      sharedGroups.push({direction,dispatchLegIds:[Number(primary.id),...peerIds]});
+    }
+
+    const plannedLegs=[];
+    for (const leg of allLegs) {
+      const sharedGroup=sharedGroups.find((group)=>group.dispatchLegIds.includes(Number(leg.id)));
+      const primary=sharedGroup?mainByDirection.get(sharedGroup.direction):null;
+      const vehicleId=sharedGroup?Number(main.vehicle_id):Number(leg.vehicle_id);
+      const driverId=sharedGroup?(main.driver_person_id?Number(main.driver_person_id):null):(leg.driver_person_id?Number(leg.driver_person_id):null);
+      const start=sharedGroup?primary.scheduled_start_time:leg.scheduled_start_time;
+      const end=sharedGroup?primary.scheduled_end_time:leg.scheduled_end_time;
+      const vehicle=sharedGroup?main:leg;
+      if (!sharedGroup&&Number(leg.passenger_count)>Number(vehicle.seats)) throw new Error('Trip passenger count exceeds vehicle capacity.');
       if (driverId) {
         const driver=await client.query(`SELECT p.id,p.name,p.status,${driverEligibilitySql} AS is_eligible_driver FROM persons p WHERE p.id=$1`,[driverId]);
-        if (!driver.rows[0]||driver.rows[0].status!=='active'||driver.rows[0].is_eligible_driver!==true) throw new Error('主派車單駕駛目前無法執行此行程，請先調整派車。');
-        const leave=await client.query("SELECT 1 FROM driver_leave_requests WHERE driver_person_id=$1 AND status='approved' AND start_date <= $3::date AND end_date >= $2::date LIMIT 1",[driverId,selected.scheduled_start_time,selected.scheduled_end_time]);
-        if (leave.rows.length) throw new Error(`駕駛「${driver.rows[0].name}」於執行時間已有核准假別。`);
+        if (!driver.rows[0]||driver.rows[0].status!=='active'||driver.rows[0].is_eligible_driver!==true) throw new Error('An assigned driver is inactive or no longer eligible.');
+        const leave=await client.query("SELECT 1 FROM driver_leave_requests WHERE driver_person_id=$1 AND status='approved' AND start_date <= $3::date AND end_date >= $2::date LIMIT 1",[driverId,start,end]);
+        if (leave.rows.length) throw new Error(`Driver ${driver.rows[0].name} has approved leave during the scheduled trip.`);
       }
-      const dispatchIds=[...new Set(details.rows.map((row)=>Number(row.dispatch_id)))];
       const executionConflict=await client.query(`SELECT 1 FROM execution_legs el JOIN executions e ON e.id=el.execution_id
         WHERE e.status IN ('assigned','in_progress') AND el.scheduled_start_time<$2 AND el.scheduled_end_time>$1
-          AND (el.vehicle_id=$3 OR ($4::int IS NOT NULL AND el.driver_person_id=$4)) LIMIT 1`,[selected.scheduled_start_time,selected.scheduled_end_time,Number(main.vehicle_id),driverId]);
-      if (executionConflict.rows.length) throw new Error('所選車輛或駕駛在此時段已有其他執行單。');
+          AND (el.vehicle_id=$3 OR ($4::int IS NOT NULL AND el.driver_person_id=$4)) LIMIT 1`,[start,end,vehicleId,driverId]);
+      if (executionConflict.rows.length) throw new Error('overlapping execution: the selected vehicle or driver has another execution at this time.');
       const dispatchConflict=await client.query(`SELECT 1 FROM dispatches d WHERE d.dispatch_status NOT IN ('cancelled','rejected','completed')
         AND NOT (d.id=ANY($5::int[])) AND d.scheduled_start_time<$3 AND d.scheduled_end_time>$2
-        AND (d.vehicle_id=$1 OR ($4::int IS NOT NULL AND d.driver_person_id=$4)) LIMIT 1`,
-      [Number(main.vehicle_id),selected.scheduled_start_time,selected.scheduled_end_time,driverId,dispatchIds]);
-      if (dispatchConflict.rows.length) throw new Error('所選車輛或駕駛在此時段已安排其他派車。');
+        AND (d.vehicle_id=$1 OR ($4::int IS NOT NULL AND d.driver_person_id=$4)) LIMIT 1`,[vehicleId,start,end,driverId,participantIds]);
+      if (dispatchConflict.rows.length) throw new Error('overlapping dispatch assignment: the selected vehicle or driver has another dispatch at this time.');
+      plannedLegs.push({...leg,vehicleId,driverId,start,end,assignedDriverName:sharedGroup?main.assigned_driver_name:leg.assigned_driver_name,sharedDirection:sharedGroup?.direction||null});
+    }
+    for (let i=0;i<plannedLegs.length;i++) for (let j=i+1;j<plannedLegs.length;j++) {
+      const left=plannedLegs[i],right=plannedLegs[j];
+      const sharedSameTrip=left.sharedDirection&&left.sharedDirection===right.sharedDirection;
+      const overlaps=new Date(left.start)<new Date(right.end)&&new Date(left.end)>new Date(right.start);
+      if (!sharedSameTrip&&overlaps&&(left.vehicleId===right.vehicleId||(left.driverId&&left.driverId===right.driverId))) throw new Error('The same vehicle or driver cannot have overlapping trips.');
+    }
+
+    const executionIdByDispatch=new Map();
+    for (const dispatchId of participantIds) {
       const executionNo=await generateDocumentNo(client,'B');
-      const execution=await client.query('INSERT INTO executions (execution_no,notes) VALUES ($1,$2) RETURNING id',[executionNo,'']);
-      const createdLeg=await client.query(`INSERT INTO execution_legs (execution_id,leg_type,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time)
-        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[execution.rows[0].id,mainLeg.leg_type,Number(main.vehicle_id),driverId,driverId?null:main.assigned_driver_name,selected.scheduled_start_time,selected.scheduled_end_time]);
-      for (const dispatchLegId of selectedIds) await client.query('INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id) VALUES ($1,$2)',[createdLeg.rows[0].id,dispatchLegId]);
-      const requestIds=await client.query('SELECT DISTINCT trl.request_id FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE x.dispatch_leg_id=ANY($1::int[])',[selectedIds]);
-      await client.query("UPDATE travel_requests SET status='approved',actual_driver_person_id=$1,updated_at=NOW() WHERE id=ANY($2::int[]) AND status NOT IN ('cancelled','rejected')",[driverId,requestIds.rows.map((row)=>Number(row.request_id))]);
-      createdExecutionIds.push(Number(execution.rows[0].id));
+      const inserted=await client.query('INSERT INTO executions (execution_no,notes) VALUES ($1,$2) RETURNING id',[executionNo,'']);
+      executionIdByDispatch.set(dispatchId,Number(inserted.rows[0].id));
+    }
+    const executionLegIdByDispatchLeg=new Map();
+    for (const leg of plannedLegs) {
+      const executionId=executionIdByDispatch.get(Number(leg.dispatch_id));
+      const inserted=await client.query(`INSERT INTO execution_legs (execution_id,leg_type,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[executionId,leg.leg_type,leg.vehicleId,leg.driverId,leg.driverId?null:leg.assignedDriverName,leg.start,leg.end]);
+      const executionLegId=Number(inserted.rows[0].id);
+      executionLegIdByDispatchLeg.set(Number(leg.id),executionLegId);
+      await client.query('INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id) VALUES ($1,$2)',[executionLegId,Number(leg.id)]);
+      const requestIds=await client.query('SELECT DISTINCT trl.request_id FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE x.dispatch_leg_id=$1',[Number(leg.id)]);
+      await client.query("UPDATE travel_requests SET status='approved',actual_driver_person_id=$1,updated_at=NOW() WHERE id=ANY($2::int[]) AND status NOT IN ('cancelled','rejected')",[leg.driverId,requestIds.rows.map((row)=>Number(row.request_id))]);
+    }
+    for (const group of sharedGroups) {
+      const executionLegIds=group.dispatchLegIds.map((dispatchLegId)=>executionLegIdByDispatchLeg.get(dispatchLegId));
+      for (let i=0;i<executionLegIds.length;i++) for (let j=i+1;j<executionLegIds.length;j++) {
+        const pair=executionLegIds[i]<executionLegIds[j]?[executionLegIds[i],executionLegIds[j]]:[executionLegIds[j],executionLegIds[i]];
+        await client.query('INSERT INTO execution_leg_shares (execution_leg_id,shared_execution_leg_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',pair);
+      }
     }
     await client.query('COMMIT');
-    const records=await Promise.all(createdExecutionIds.map((id)=>getExecutionRecord(id)));
+    const records=await Promise.all([...executionIdByDispatch.values()].map((id)=>getExecutionRecord(id)));
     res.status(201).json({executions:records.filter(Boolean)});
   } catch(error) {
     await client.query('ROLLBACK');
-    const conflict=['已建立執行單','已關聯其他執行單','已有其他執行單','已安排其他派車'].some((message)=>error.message?.includes(message));
+    const conflict=['participant dispatch already has an execution','overlapping execution','overlapping dispatch assignment'].some((message)=>error.message?.includes(message));
     res.status(conflict?409:400).json({message:error.message});
   } finally { client.release(); }
 });
 
 app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   const { notes = '', legs } = req.body || {};
-  if (!Array.isArray(legs) || legs.length !== 1) return res.status(400).json({ message: '一筆執行單只能記錄一趟去程或回程' });
+  if (!Array.isArray(legs) || legs.length < 1 || legs.length > 2) return res.status(400).json({ message: '一張執行單需包含一至兩個行程方向。' });
   const validLegs = legs.filter((leg) => Array.isArray(leg.dispatchLegIds) && leg.dispatchLegIds.length);
   if (!validLegs.length || validLegs.some((leg) => !['outbound','return'].includes(leg.legType) || !leg.vehicleId || !leg.scheduledStartTime || !leg.scheduledEndTime || new Date(leg.scheduledEndTime) <= new Date(leg.scheduledStartTime))) return res.status(400).json({ message: '每筆行駛紀錄都需選擇車輛，並填寫正確的起訖時間。' });
   if (new Set(validLegs.map((leg) => leg.legType)).size !== validLegs.length) return res.status(400).json({ message: '去程或回程不可重複選取。' });
@@ -1842,7 +1896,9 @@ app.put('/api/executions/:id', requireRoles('admin','administrative_admin','disp
     const current=await client.query('SELECT * FROM executions WHERE id=$1 FOR UPDATE',[req.params.id]);
     if (!current.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({message:'找不到執行單。'}); }
     if (current.rows[0].status!=='assigned') { await client.query('ROLLBACK'); return res.status(409).json({message:'執行單已開始或完成，無法修改安排。'}); }
-    const existing=await client.query(`SELECT el.*,array_agg(eld.dispatch_leg_id ORDER BY eld.dispatch_leg_id) AS dispatch_leg_ids FROM execution_legs el LEFT JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE WHERE el.execution_id=$1 GROUP BY el.id`,[req.params.id]);
+    const existing=await client.query(`SELECT el.*,array_agg(eld.dispatch_leg_id ORDER BY eld.dispatch_leg_id) AS dispatch_leg_ids,
+      EXISTS (SELECT 1 FROM execution_leg_shares share_link WHERE share_link.execution_leg_id=el.id OR share_link.shared_execution_leg_id=el.id) AS is_shared
+      FROM execution_legs el LEFT JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE WHERE el.execution_id=$1 GROUP BY el.id`,[req.params.id]);
     const changes=new Map(legs.map((leg)=>[leg.legType,leg]));
     if (changes.size!==legs.length || existing.rows.some((leg)=>!changes.has(leg.leg_type)) || existing.rows.length!==changes.size) throw new Error('修改時需保留原有的行駛方向。');
     for (let i=0;i<existing.rows.length;i++) for (let j=i+1;j<existing.rows.length;j++) {
@@ -1852,6 +1908,7 @@ app.put('/api/executions/:id', requireRoles('admin','administrative_admin','disp
     }
     for (const currentLeg of existing.rows) {
       const next=changes.get(currentLeg.leg_type);
+      if (currentLeg.is_shared && (Number(next.vehicleId)!==Number(currentLeg.vehicle_id) || (next.driverPersonId ? Number(next.driverPersonId) : null)!==(currentLeg.driver_person_id ? Number(currentLeg.driver_person_id) : null) || new Date(next.scheduledStartTime).getTime()!==new Date(currentLeg.scheduled_start_time).getTime() || new Date(next.scheduledEndTime).getTime()!==new Date(currentLeg.scheduled_end_time).getTime())) throw new Error('共乘趟次已與其他執行單關聯，請取消後重新建立共乘安排再調整車輛、駕駛或時間。');
       const original=(currentLeg.dispatch_leg_ids||[]).map(Number).sort((a,b)=>a-b);
       const requested=(next.dispatchLegIds||[]).map(Number).sort((a,b)=>a-b);
       if (original.join(',')!==requested.join(',')) throw new Error('執行單建立後不可變更關聯的派車資料。');
