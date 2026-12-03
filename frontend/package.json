@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:manager": "vite build --config vite.manager.config.js",
     "build:local-manager": "vite build --config vite.local-manager.config.js",
     "test": "node --test src/dispatchCalendar.test.js",
     "preview": "vite preview"

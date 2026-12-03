@@ -84,6 +84,30 @@ async function runRemote(action, args = []) {
   try { return await execFileAsync('ssh', sshArgs(action, args), { windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: 45 * 60 * 1000 }); }
   catch (error) { error.message = `${error.message}${error.stderr ? `\n${error.stderr}` : ''}`; throw error; }
 }
+function sshAgentHint(error) {
+  const message = `${error.message || ''}\n${error.stderr || ''}`;
+  if (/Identity file .* not accessible|FETCH_HEAD.*Permission denied|\.git[\\/]FETCH_HEAD/i.test(message)) return false;
+  return /Permission denied \(publickey\)|could not open a connection to your authentication agent|The agent has no identities|sign_and_send_pubkey: signing failed|agent refused operation/i.test(message);
+}
+function sendOperationError(res, error, statusCode = 400) {
+  res.status(statusCode).json({ error: error.message, ...(sshAgentHint(error) ? { sshAgentHint: true } : {}) });
+}
+async function getSshAgentStatus() {
+  if (process.platform !== 'win32') return { supported: false, service: 'unsupported', identities: 0, loaded: false };
+  const script = "$s=Get-Service ssh-agent -ErrorAction SilentlyContinue; if($s){$state=$s.Status.ToString();$start=(Get-CimInstance Win32_Service -Filter \"Name='ssh-agent'\" -ErrorAction SilentlyContinue).StartMode}else{$state='NotInstalled';$start='Unknown'}; $out=& ssh-add -l 2>&1; $code=$LASTEXITCODE; $count=0; if($code -eq 0){$count=@($out).Count}; [pscustomobject]@{service=$state; startup=$start; identities=$count; loaded=($count -gt 0); detail=if($code -eq 2){'agent-unavailable'}elseif($code -eq 1){'no-identities'}else{'ready'}}|ConvertTo-Json -Compress";
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024 });
+  return { supported: true, ...JSON.parse(stdout.trim()) };
+}
+async function launchSshAgentHelper() {
+  if (process.platform !== 'win32') throw new Error('SSH Agent 視窗功能僅支援 Windows。');
+  const keyPath = readConfig().sshKeyPath;
+  if (!keyPath) throw new Error('請先在系統設定填入 SSH 私鑰路徑，再啟動 Agent。');
+  if (!fs.existsSync(keyPath)) throw new Error('找不到設定的 SSH 私鑰檔案，請確認路徑正確。');
+  const helper = path.join(projectRoot, 'deploy', 'start-ssh-agent.ps1');
+  const keyPathBase64 = Buffer.from(keyPath, 'utf16le').toString('base64');
+  const command = `Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${helper}','-KeyPathBase64','${keyPathBase64}')`;
+  await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 15_000 });
+}
 function requireLocalOrigin(req, res, next) {
   const host = req.get('host') || '';
   const origin = req.get('origin');
@@ -95,6 +119,14 @@ app.use(express.json({ limit: '256kb' }));
 app.use(requireLocalOrigin);
 app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Cache-Control', 'no-store'); next(); });
 app.get('/api/local/config', (_req, res) => res.json(readConfig()));
+app.get('/api/local/ssh-agent', async (_req, res) => {
+  try { res.json({ ...await getSshAgentStatus(), keyConfigured: Boolean(readConfig().sshKeyPath) }); }
+  catch (error) { res.status(500).json({ error: error.message }); }
+});
+app.post('/api/local/ssh-agent/start', async (_req, res) => {
+  try { await launchSshAgentHelper(); res.status(202).json({ started: true }); }
+  catch (error) { sendOperationError(res, error); }
+});
 app.put('/api/local/config', (req, res) => {
   const body = req.body || {};
   const repoDir = path.resolve(String(body.repoDir || ''));
@@ -112,7 +144,7 @@ app.put('/api/local/config', (req, res) => {
 app.get('/api/git/status', async (_req, res) => { try { res.json(await status()); } catch (error) { res.status(400).json({ error: error.message }); } });
 app.post('/api/git/refresh', async (_req, res) => {
   try { await withBusy(async () => { await git(['fetch', '--prune', 'origin', 'main', '--tags'], { timeout: 120_000 }); }); res.json(await status()); }
-  catch (error) { res.status(400).json({ error: error.message }); }
+  catch (error) { sendOperationError(res, error); }
 });
 app.post('/api/git/push', async (_req, res) => {
   try {
@@ -129,7 +161,7 @@ app.post('/api/git/push', async (_req, res) => {
       return { commit: head, shortCommit: head.slice(0, 12) };
     });
     res.json(result);
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { sendOperationError(res, error); }
 });
 app.get('/api/git/diff', async (req, res) => {
   try {
@@ -147,7 +179,7 @@ app.get('/api/git/diff', async (req, res) => {
       }
     }
     res.json({ diff: text.slice(0, 100_000) });
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { sendOperationError(res, error); }
 });
 app.post('/api/git/commit-push', async (req, res) => {
   try {
@@ -182,7 +214,7 @@ app.post('/api/git/commit-push', async (req, res) => {
       return { commit: head, shortCommit: head.slice(0, 12), message };
     });
     res.json(result);
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { sendOperationError(res, error); }
 });
 app.post('/api/releases/publish', async (req, res) => {
   try {
@@ -201,7 +233,7 @@ app.post('/api/releases/publish', async (req, res) => {
       return { version, commit: head, shortCommit: head.slice(0, 12) };
     });
     res.json(result);
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { sendOperationError(res, error); }
 });
 app.get('/api/releases', async (_req, res) => {
   try {
@@ -222,7 +254,7 @@ app.post('/api/ubuntu/action', async (req, res) => {
     }
     const { stdout, stderr } = await withBusy(() => runRemote(action, args));
     res.json({ output: `${stdout}${stderr}` });
-  } catch (error) { res.status(502).json({ error: error.message }); }
+  } catch (error) { sendOperationError(res, error, 502); }
 });
 app.post('/api/ubuntu/network', async (req, res) => {
   const settings = readConfig();
@@ -244,14 +276,14 @@ app.post('/api/ubuntu/network', async (req, res) => {
   try {
     const { stdout, stderr } = await withBusy(() => runRemote('configure-network', [String(appPort), origins[0], additional || '-']));
     res.json({ output: `${stdout}${stderr}` });
-  } catch (error) { res.status(502).json({ error: error.message }); }
+  } catch (error) { sendOperationError(res, error, 502); }
 });
 app.post('/api/ubuntu/deploy', async (req, res) => {
   try {
     const version = validateReleaseVersion(req.body?.tag);
     const { stdout, stderr } = await withBusy(() => runRemote('deploy', [version]));
     res.json({ tag: version, output: `${stdout}${stderr}` });
-  } catch (error) { res.status(502).json({ error: error.message }); }
+  } catch (error) { sendOperationError(res, error, 502); }
 });
 app.get('/api/ubuntu/backups/:filename/download', (req, res) => {
   const filename = req.params.filename;

@@ -47,7 +47,7 @@ In the local manager, enter the Ubuntu host, SSH user `cnhcar-deploy`, port `22`
 
 For a passphrase-protected key, load it into the Windows OpenSSH agent with `ssh-add "$env:USERPROFILE\.ssh\cnhcar_deploy"`, then leave the private-key path blank in the manager.
 
-After confirming deployments and maintenance work from the local manager, remove the old Ubuntu web manager while preserving the application and backups:
+The former Ubuntu web manager on port 9090 is no longer used. After confirming the Windows local manager can connect and perform maintenance, remove the legacy manager container, image, and manager-only settings. This standalone cleanup script keeps the main application settings (`app.env`), application containers, database, releases, and backups. Copy it to Ubuntu before the control repository is updated to a version that removes the old manager files:
 
 ```powershell
 scp .\deploy\remote-control\disable-web-manager.sh admin@UBUNTU_HOST:/tmp/

@@ -5,7 +5,12 @@ import './local-manager.css';
 async function api(url, options = {}) {
   const response = await fetch(url, { credentials: 'same-origin', headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}) }, ...options });
   const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
-  if (!response.ok) throw new Error(body?.error || `操作失敗（HTTP ${response.status}）`);
+  if (!response.ok) {
+    const failure = new Error(body?.error || `操作失敗（HTTP ${response.status}）`);
+    failure.sshAgentHint = Boolean(body?.sshAgentHint);
+    failure.stderr = body?.stderr || '';
+    throw failure;
+  }
   return body;
 }
 
@@ -50,9 +55,9 @@ function parseComposeStatus(raw) {
 }
 
 function describeService(record) {
-  if (!record) return { label: '尚無狀態資料', tone: 'unknown' };
+  if (!record) return { label: '沒有回報狀態', tone: 'bad' };
   if (record.service === 'migrate') {
-    if (record.state === 'running' || record.state === 'restarting') return { label: '執行中', tone: 'working' };
+    if (record.state === 'running') return { label: '執行中', tone: 'working' };
     if (record.state === 'exited' && record.exitCode === 0) return { label: '最近一次已完成', tone: 'good' };
     if (record.state === 'exited' && Number.isFinite(record.exitCode) && record.exitCode !== 0) return { label: '最近一次失敗', tone: 'bad' };
   }
@@ -62,6 +67,29 @@ function describeService(record) {
   if (record.state === 'running') return { label: '執行中', tone: 'working' };
   if (record.state === 'exited') return { label: '已停止', tone: record.exitCode === 0 ? 'muted' : 'bad' };
   return { label: '狀態未知', tone: 'unknown' };
+}
+
+function summarizeServiceHealth(records, failed = false) {
+  if (failed || !records.length) return { tone: 'unknown', label: '無法判定', message: '無法取得可辨識的 Ubuntu 服務狀態，請確認連線後重新檢查。' };
+  const byService = new Map(records.map((record) => [record.service, record]));
+  const states = serviceInfo.map((item) => {
+    const record = byService.get(item.id);
+    if (!record) return { tone: 'bad' };
+    if (item.id === 'migrate') {
+      if (record.state === 'exited' && record.exitCode === 0) return { tone: 'good' };
+      if (record.state === 'running') return { tone: 'working' };
+      if (record.state === 'exited' || ['dead', 'restarting'].includes(record.state)) return { tone: 'bad' };
+      return { tone: 'unknown' };
+    }
+    if (record.health === 'unhealthy' || ['exited', 'dead', 'restarting', 'paused'].includes(record.state)) return { tone: 'bad' };
+    if (record.state === 'running' && record.health === 'healthy') return { tone: 'good' };
+    if (record.state === 'created' || record.health === 'starting') return { tone: 'working' };
+    return { tone: 'unknown' };
+  });
+  if (states.some((item) => item.tone === 'bad')) return { tone: 'bad', label: '服務異常', message: '有服務停止、健康檢查失敗或遷移作業未成功。請查看標紅服務的日誌。' };
+  if (states.some((item) => item.tone === 'unknown')) return { tone: 'unknown', label: '無法完整判定', message: '部分服務狀態資料不足；請重新檢查或查看該服務日誌。' };
+  if (states.some((item) => item.tone === 'working')) return { tone: 'working', label: '服務啟動中', message: '服務正在啟動或執行遷移，請稍後重新檢查。' };
+  return { tone: 'good', label: '服務運作正常', message: '所有服務健康，資料庫遷移也已成功完成；目前不需要查看日誌。' };
 }
 
 function summarizeLogs(raw) {
@@ -102,6 +130,7 @@ function LocalManager() {
   const [service, setService] = useState('api');
   const [backups, setBackups] = useState([]);
   const [diff, setDiff] = useState(null);
+  const [agentStatus, setAgentStatus] = useState(null);
 
   function setResult(target, result) {
     setResults((current) => ({ ...current, [target]: result }));
@@ -109,6 +138,29 @@ function LocalManager() {
   async function loadAll() {
     const [settings, status] = await Promise.all([api('/api/local/config'), api('/api/git/status')]);
     setConfig(settings); setGit(status);
+  }
+  async function checkSshAgent() {
+    const status = await api('/api/local/ssh-agent');
+    setAgentStatus(status);
+    return status;
+  }
+  async function startSshAgent(target = 'settings') {
+    try {
+      await api('/api/local/ssh-agent/start', { method: 'POST', body: '{}' });
+      setResult(target, { kind: 'pending', message: '已開啟系統權限視窗。請在新視窗確認，並輸入私鑰密碼（如果有）。' });
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const status = await checkSshAgent();
+        if (status.loaded) {
+          setResult(target, { kind: 'success', message: `SSH Agent 已載入 ${status.identities} 把金鑰。管理中心的私鑰路徑設定保持不變。` });
+          return;
+        }
+      }
+      setResult(target, { kind: 'error', message: '尚未偵測到已載入的金鑰。請確認新開啟的 PowerShell 視窗是否完成載入；若取消了權限提示，請再按一次啟動。' });
+    } catch (failure) {
+      setResult(target, { kind: 'error', message: failure.message });
+    }
   }
   async function refreshGit() {
     const status = await api('/api/git/refresh', { method: 'POST', body: '{}' });
@@ -122,7 +174,7 @@ function LocalManager() {
     if (result.tags?.[0]) setDeployTag((current) => current || result.tags[0]);
     return result.tags || [];
   }
-  async function act(target, label, operation) {
+  async function act(target, label, operation, action = '') {
     setBusy(true); setResult(target, { kind: 'pending', message: `${label}中…` });
     try {
       const result = await operation();
@@ -131,7 +183,7 @@ function LocalManager() {
       return result;
     } catch (failure) {
       const [message, ...details] = String(failure.message || '操作失敗。').split(/\r?\n/);
-      setResult(target, { kind: 'error', message, raw: failure.stderr || details.join('\n') });
+      setResult(target, { kind: 'error', action, message, raw: failure.stderr || details.join('\n'), sshAgentHint: failure.sshAgentHint });
       try { await loadAll(); } catch { /* Keep the original operation error visible. */ }
       return null;
     } finally { setBusy(false); }
@@ -202,7 +254,7 @@ function LocalManager() {
           : action === 'restore' ? '資料庫已還原，備份清單已更新。'
             : undefined;
       return { action, message, output: result.output };
-    });
+    }, action);
   }
   async function deploy() {
     if (!deployTag || !window.confirm(`確定先同步 Ubuntu 控制程式、備份資料庫，並將 Ubuntu 更新至 ${deployTag}？`)) return;
@@ -231,7 +283,9 @@ function LocalManager() {
   const allCandidatesSelected = commitCandidates.length > 0 && commitCandidates.every((file) => selected.includes(file.path));
   function openPage(next) {
     setPage(next); setLoadError('');
+    if (next === 'settings') checkSshAgent().catch(() => setAgentStatus(null));
     if (next === 'deploy') loadTags().catch((failure) => setResult('deploy', { kind: 'error', message: failure.message }));
+    if (next === 'services') remoteAction('status');
     if (next === 'backups') remoteAction('backups', {}, 'backups');
   }
 
@@ -242,6 +296,8 @@ function LocalManager() {
     if (!result) return null;
     const showRaw = Boolean(result.raw && (result.action === 'logs' || result.action === 'status' || result.kind === 'error' || (result.action !== 'backups' && result.raw !== result.message)));
     const statusRecords = target === 'services' && result.action === 'status' ? parseComposeStatus(result.raw) : [];
+    const isServiceStatus = target === 'services' && result.action === 'status';
+    const serviceHealth = isServiceStatus ? summarizeServiceHealth(statusRecords, result.kind === 'error') : null;
     const logSummary = target === 'services' && result.action === 'logs' ? summarizeLogs(result.raw) : null;
     return <section className={`feature-result ${result.kind === 'error' ? 'is-error' : ''} ${result.kind === 'pending' ? 'is-pending' : ''}`} aria-live="polite">
       <p className="eyebrow">{result.kind === 'pending' ? '正在處理' : result.kind === 'error' ? '操作未完成' : '操作結果'}</p>
@@ -251,12 +307,14 @@ function LocalManager() {
         {logSummary.errorLines.length > 0 && <div className="log-highlights"><strong>錯誤行摘錄</strong>{logSummary.errorLines.map((line, index) => <p key={`e-${index}`}>{line}</p>)}</div>}
         {logSummary.warningLines.length > 0 && <div className="log-highlights"><strong>警告行摘錄</strong>{logSummary.warningLines.map((line, index) => <p key={`w-${index}`}>{line}</p>)}</div>}
       </> : <p className="result-message">{result.message}</p>}
+      {result.sshAgentHint && <div className="agent-help"><p>SSH 公鑰驗證沒有成功。若私鑰有密碼，啟動 Agent 並載入私鑰後可再試一次；若仍失敗，請確認 GitHub／Ubuntu 已登記對應公鑰及帳號。</p><button type="button" disabled={busy} onClick={() => startSshAgent(target)}>啟動 SSH Agent 並載入私鑰</button></div>}
+      {serviceHealth && <div className={`overall-health health-${serviceHealth.tone}`} role="status"><span className="health-light" aria-hidden="true" /><div><strong>{serviceHealth.label}</strong><p>{serviceHealth.message}</p></div></div>}
       {statusRecords.length > 0 && <div className="service-status-grid">{serviceInfo.map((item) => {
         const record = statusRecords.find((entry) => entry.service === item.id);
         const state = describeService(record);
-        return <article className="service-status-card" key={item.id}><span>{item.label}</span><strong className={`status-${state.tone}`}>{state.label}</strong>{record && <small>{[record.state, record.health && `健康檢查：${record.health}`].filter(Boolean).join(' · ')}</small>}</article>;
+        return <article className={`service-status-card ${state.tone === 'bad' ? 'service-is-bad' : ''}`} key={item.id}><span>{item.label}</span><strong className={`status-${state.tone}`}><i className="service-light" aria-hidden="true" />{state.label}</strong>{record && <small>{[record.state, record.health && `健康檢查：${record.health}`].filter(Boolean).join(' · ')}</small>}{state.tone === 'bad' && <button type="button" disabled={busy} onClick={() => remoteAction('logs', { service: item.id })}>查看此服務日誌</button>}</article>;
       })}</div>}
-      {target === 'services' && result.action === 'status' && statusRecords.length === 0 && <p className="help">無法辨識服務狀態資料，請展開技術輸出查看詳細內容。</p>}
+      {isServiceStatus && statusRecords.length === 0 && <p className="help">目前沒有可辨識的服務狀態資料。可重新檢查，或展開技術輸出查看細節。</p>}
       {showRaw && <details className="raw-output"><summary>{result.kind === 'error' ? '查看錯誤細節' : '查看原始日誌／技術輸出'}</summary><pre>{result.raw || '沒有額外輸出。'}</pre></details>}
     </section>;
   }
@@ -301,7 +359,7 @@ function LocalManager() {
       <div className="section-title"><div><h2>發布版本標籤</h2><p className="help">每次更新都依序發布新標籤並部署。發布內容是已推送至 GitHub 的 main；發布前請先整理完所有修改並確認工作樹乾淨。標籤發布後不可覆寫。</p></div><button disabled={busy} onClick={readGitHubVersions}>{busy ? '讀取中…' : '同步 GitHub 版本'}</button></div>
       {git.files.length > 0 && <p className="warning release-blocker">還有 {git.files.length} 項未提交修改，現在不能發布。請回到「整理工作樹」，全選可提交檔案並推送 main。{git.files.some((file) => file.blocked) && ' 被保護的憑證檔不能提交，請先移出工作目錄或還原。'} <button type="button" onClick={() => setPage('worktree')}>前往整理</button></p>}
       <div className="publish-row"><label className="field-label">新版本號<input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="V1.0.8" pattern="[vV][0-9]+\.[0-9]+\.[0-9]+" /></label><button className="primary" disabled={busy || !version || git.files.length > 0 || git.branch !== 'main'} onClick={publish}>建立並推送版本標籤</button></div>
-      {tags.length > 0 && <div className="tag-list"><strong>目前版本</strong>{tags.slice(0, 8).map((tag) => <span key={tag}>{tag}</span>)}</div>}
+      <div className="tag-list"><strong>最新已發布版本</strong>{tags[0] ? <span>{tags[0]}</span> : <span>尚未發布版本</span>}</div>
       {renderResult('versions')}
     </section>}
 
@@ -312,8 +370,8 @@ function LocalManager() {
     </section>}
 
     {page === 'services' && <section className="local-panel">
-      <div className="section-title"><div><h2>服務操作</h2><p className="help">查狀態不會等待健康檢查完成；日誌顯示最近 120 行。</p></div></div>
-      <div className="button-row service-actions"><button disabled={busy} onClick={() => remoteAction('status')}>服務狀態</button><button disabled={busy} onClick={() => remoteAction('start')}>啟動</button><button disabled={busy} onClick={() => remoteAction('restart')}>重新啟動</button><button disabled={busy} onClick={() => window.confirm('確定停止 Ubuntu 上的系統服務？') && remoteAction('stop')}>停止</button></div>
+      <div className="section-title"><div><h2>服務操作</h2><p className="help">進入此頁會自動檢查服務；日誌顯示最近 120 行。</p></div></div>
+      <div className="button-row service-actions"><button disabled={busy} onClick={() => remoteAction('status')}>重新檢查狀態</button><button disabled={busy} onClick={() => remoteAction('start')}>啟動</button><button disabled={busy} onClick={() => remoteAction('restart')}>重新啟動</button><button disabled={busy} onClick={() => window.confirm('確定停止 Ubuntu 上的系統服務？') && remoteAction('stop')}>停止</button></div>
       <div className="inline-controls"><label className="field-label">要查看日誌的服務<select value={service} onChange={(event) => setService(event.target.value)}>{serviceInfo.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><button disabled={busy} onClick={() => remoteAction('logs', { service })}>讀取日誌</button></div>
       {renderResult('services')}
     </section>}
@@ -329,6 +387,7 @@ function LocalManager() {
     {page === 'settings' && <section className="local-panel">
       <form onSubmit={saveSettings}><h2>連線與系統設定</h2><div className="settings-grid"><label className="field-label">本機專案目錄<input value={config.repoDir} onChange={(event) => setConfig({ ...config, repoDir: event.target.value })} /></label><label className="field-label">Ubuntu 主機<input value={config.ubuntuHost} onChange={(event) => setConfig({ ...config, ubuntuHost: event.target.value })} placeholder="例如：192.168.1.86" required /></label><label className="field-label">SSH 使用者<input value={config.ubuntuUser} onChange={(event) => setConfig({ ...config, ubuntuUser: event.target.value })} placeholder="例如：cnhcar-deploy" required /></label><label className="field-label">SSH Port<input type="number" min="1" max="65535" value={config.ubuntuPort} onChange={(event) => setConfig({ ...config, ubuntuPort: event.target.value })} /></label><label className="field-label">SSH 私鑰路徑（留空使用 ssh-agent）<input value={config.sshKeyPath} onChange={(event) => setConfig({ ...config, sshKeyPath: event.target.value })} placeholder="C:\\Users\\…\\.ssh\\cnhcar_deploy" /></label><label className="field-label">系統網址<input value={config.appUrl} onChange={(event) => setConfig({ ...config, appUrl: event.target.value })} placeholder="例如：http://192.168.1.86" required /></label><label className="field-label">系統 Port<input type="number" min="80" max="65535" value={config.appPort} onChange={(event) => setConfig({ ...config, appPort: event.target.value })} /></label><label className="field-label">其他允許網址（逗號分隔）<input value={config.additionalOrigins} onChange={(event) => setConfig({ ...config, additionalOrigins: event.target.value })} placeholder="選填，例如：http://175.183.34.91" /></label></div><div className="button-row"><button className="primary" disabled={busy} type="submit">儲存設定</button><button disabled={busy} type="button" onClick={updateNetwork}>更新主系統網路設定</button></div></form>
       <p className="help">請先在 Ubuntu 安裝受限 SSH 命令閘道，並在 Windows 信任 Ubuntu SSH 主機指紋。管理中心不會上傳私鑰。</p>
+      <section className="agent-panel"><div><h3>SSH Agent</h3><p className="help">只在 SSH 需要私鑰密碼時手動啟動。會開啟 PowerShell 視窗供你輸入密碼，不會在 Windows 開機時自動啟動，也不會變更上方的私鑰路徑。</p>{agentStatus && <p className="agent-status">服務：{agentStatus.service} · 已載入金鑰：{agentStatus.identities ?? 0} 把{agentStatus.keyConfigured ? '' : ' · 尚未設定私鑰路徑'}</p>}</div><div className="button-row"><button type="button" disabled={busy} onClick={() => checkSshAgent().then(() => setResult('settings', { kind: 'success', message: '已更新 SSH Agent 狀態。' })).catch((failure) => setResult('settings', { kind: 'error', message: failure.message }))}>檢查 Agent</button><button type="button" className="primary" disabled={busy || (agentStatus && !agentStatus.keyConfigured)} onClick={() => startSshAgent('settings')}>啟動 Agent 並載入私鑰</button></div></section>
       {renderResult('settings')}
     </section>}
   </main>;
