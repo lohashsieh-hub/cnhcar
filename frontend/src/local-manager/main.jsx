@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Activity, Database, Globe2, RefreshCw } from 'lucide-react';
 import './local-manager.css';
 
 async function api(url, options = {}) {
@@ -24,10 +25,10 @@ const featureInfo = {
 };
 
 const serviceInfo = [
-  { id: 'api', label: 'API' },
-  { id: 'web', label: 'Web' },
-  { id: 'db', label: '資料庫' },
-  { id: 'migrate', label: '資料庫遷移' },
+  { id: 'api', label: 'API', Icon: Activity },
+  { id: 'web', label: '網站', Icon: Globe2 },
+  { id: 'db', label: '資料庫', Icon: Database },
+  { id: 'migrate', label: '資料庫遷移', Icon: RefreshCw },
 ];
 
 function parseComposeStatus(raw) {
@@ -39,17 +40,38 @@ function parseComposeStatus(raw) {
     records = Array.isArray(parsed) ? parsed : [parsed];
   } catch {
     records = source.split(/\r?\n/).filter(Boolean).flatMap((line) => {
-      try { return [JSON.parse(line)]; } catch { return []; }
+      try { const parsed = JSON.parse(line); return Array.isArray(parsed) ? parsed : [parsed]; } catch { return []; }
     });
   }
-  return records.map((record) => {
-    const service = String(record.Service || record.service || record.Name || record.name || '').replace(/^cnhcar[-_]/, '').replace(/[-_]\d+$/, '');
+  if (records.length) {
+    return records.map((record) => {
+      const service = String(record.Service || record.service || record.Name || record.name || '').replace(/^cnhcar[-_]/, '').replace(/[-_]\d+$/, '');
+      const status = String(record.Status || record.status || '').toLowerCase();
+      const state = String(record.State || record.state || '').toLowerCase() || (status.startsWith('up ') ? 'running' : status.startsWith('exited') ? 'exited' : '');
+      const exitMatch = status.match(/exited\s*\((-?\d+)\)/i);
+      return {
+        service,
+        state,
+        health: String(record.Health || record.health || status.match(/\((healthy|unhealthy)\)/i)?.[1] || '').toLowerCase(),
+        exitCode: Number(record.ExitCode ?? record.exitCode ?? exitMatch?.[1] ?? NaN),
+        raw: record,
+      };
+    }).filter((record) => record.service);
+  }
+
+  // Older Compose versions and existing control installs can return the human table instead of JSON.
+  const rows = source.split(/(?=\bcnhcar[-_](?:api|web|db|migrate)[-_]\d+\b)/i).slice(1);
+  return rows.map((row) => {
+    const name = row.match(/^\s*cnhcar[-_]((?:api|web|db|migrate))[-_]\d+\b/i)?.[1]?.toLowerCase();
+    const exited = row.match(/\bExited\s*\((-?\d+)\)/i);
+    const running = /\bUp\s+\d+/i.test(row);
+    const health = row.match(/\((healthy|unhealthy)\)/i)?.[1]?.toLowerCase() || (/(?:health|healthcheck)[:= ]+starting/i.test(row) ? 'starting' : '');
     return {
-      service,
-      state: String(record.State || record.state || record.Status || record.status || '').toLowerCase(),
-      health: String(record.Health || record.health || '').toLowerCase(),
-      exitCode: Number(record.ExitCode ?? record.exitCode ?? NaN),
-      raw: record,
+      service: name,
+      state: exited ? 'exited' : running ? 'running' : '',
+      health,
+      exitCode: Number(exited?.[1] ?? NaN),
+      raw: row.trim(),
     };
   }).filter((record) => record.service);
 }
@@ -312,7 +334,13 @@ function LocalManager() {
       {statusRecords.length > 0 && <div className="service-status-grid">{serviceInfo.map((item) => {
         const record = statusRecords.find((entry) => entry.service === item.id);
         const state = describeService(record);
-        return <article className={`service-status-card ${state.tone === 'bad' ? 'service-is-bad' : ''}`} key={item.id}><span>{item.label}</span><strong className={`status-${state.tone}`}><i className="service-light" aria-hidden="true" />{state.label}</strong>{record && <small>{[record.state, record.health && `健康檢查：${record.health}`].filter(Boolean).join(' · ')}</small>}{state.tone === 'bad' && <button type="button" disabled={busy} onClick={() => remoteAction('logs', { service: item.id })}>查看此服務日誌</button>}</article>;
+        const Icon = item.Icon;
+        return <article className={`service-status-card status-card-${state.tone}`} key={item.id}>
+          <div className="service-card-heading"><span className={`service-icon status-${state.tone}`}><Icon size={19} strokeWidth={2.1} aria-hidden="true" /></span><span className="service-card-name">{item.label}</span></div>
+          <strong className={`status-${state.tone}`}><i className="service-light" aria-hidden="true" />{state.label}</strong>
+          {record && <small>{[record.state === 'running' ? '運作中' : record.state === 'exited' ? '已結束' : record.state, record.health && `健康檢查：${record.health}`, record.service === 'migrate' && record.state === 'exited' && record.exitCode === 0 ? '結束代碼 0' : ''].filter(Boolean).join(' · ')}</small>}
+          {state.tone === 'bad' && item.id !== 'migrate' && <button type="button" disabled={busy} onClick={() => remoteAction('logs', { service: item.id })}>查看此服務日誌</button>}
+        </article>;
       })}</div>}
       {isServiceStatus && statusRecords.length === 0 && <p className="help">目前沒有可辨識的服務狀態資料。可重新檢查，或展開技術輸出查看細節。</p>}
       {showRaw && <details className="raw-output"><summary>{result.kind === 'error' ? '查看錯誤細節' : '查看原始日誌／技術輸出'}</summary><pre>{result.raw || '沒有額外輸出。'}</pre></details>}

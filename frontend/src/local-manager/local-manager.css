@@ -74,8 +74,16 @@ input, select { width: 100%; padding: 10px 11px; border: 1px solid #d7e2da; bord
 .inline-controls .field-label { flex: 0 1 260px; margin: 0; }
 .inline-controls select { width: 100%; }
 .service-status-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-top: 12px; }
-.service-status-card { display: grid; gap: 6px; padding: 12px; border: 1px solid #e2eae4; border-radius: 8px; background: #fff; }
-.service-status-card > span { color: #60756a; font-size: 11px; }
+.service-status-card { display: grid; align-content: start; gap: 9px; min-height: 126px; padding: 13px; border: 1px solid #dfe8e1; border-radius: 10px; background: #fff; box-shadow: 0 2px 7px #153c2410; }
+.service-card-heading { display: flex; align-items: center; gap: 9px; min-height: 35px; }
+.service-icon { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 9px; background: #edf2ee; color: #65776b; }
+.service-card-name { color: #385449; font-size: 12px; font-weight: 700; }
+.service-icon.status-good { background: #e7f5eb; color: #27824d; }
+.service-icon.status-working { background: #fff4d9; color: #a47815; }
+.service-icon.status-bad { background: #fde9e5; color: #c34435; }
+.service-status-card.status-good { border-color: #d0e7d6; }
+.service-status-card.status-working { border-color: #efdfb6; }
+.service-status-card.status-bad { border-color: #efc9c2; background: #fffaf9; }
 .service-status-card strong { font-size: 13px; }
 .service-status-card small { color: #88958d; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
 .service-status-card.service-is-bad { border-color: #efc9c2; background: #fff9f8; }
