@@ -63,6 +63,7 @@ button { cursor: pointer; }
 .breadcrumb-line strong { color: #34443d; font-weight: 700; }
 .topbar-actions { gap: 17px; }
 .signed-in-user { max-width: 180px; overflow: hidden; color: #56655c; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-password-button { min-height: 32px; margin: 0; padding: 0 8px; font-size: 11px; }
 .today-date { color: #7d8983; font-size: 11px; }
 .icon-button { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: white; color: #68766f; }
 .icon-button:hover { border-color: #b7cfc0; color: var(--green); }
@@ -137,6 +138,8 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .person-driver-option { min-height: 42px; padding-top: 4px; }
 .edit-dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 18px; background: rgba(25,39,32,.42); }
 .edit-dialog { width: min(620px, 100%); max-height: min(90vh, 760px); overflow: auto; padding: 24px; border: 1px solid #e1e8e1; border-radius: 8px; background: #fff; box-shadow: 0 24px 70px rgba(20,35,27,.22); }
+.password-change-dialog { width: min(440px, 100%); }
+.password-change-fields { grid-template-columns: 1fr; gap: 12px; }
 .master-list-dialog { width: min(760px, 100%); max-height: min(88vh, 780px); min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .master-list-dialog .panel-heading { flex: 0 0 auto; }
 .master-detail-search { flex: 0 0 auto; width: 100%; margin: 0 0 14px; }
@@ -532,6 +535,9 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 @media (max-width: 420px) {
   .nav-item { padding: 0 8px; }
   .nav-item span:not(.nav-count) { font-size: 10px; }
+  .topbar-actions { gap: 6px; }
+  .topbar-password-button { width: 34px; padding: 0; }
+  .topbar-password-button span { display: none; }
   .metric-grid { grid-template-columns: 1fr 1fr; }
   .metric-note { font-size: 9px; }
   .panel-heading { align-items: flex-start; }

@@ -15,6 +15,7 @@ import {
   DollarSign,
   Fuel,
   History,
+  KeyRound,
   LayoutDashboard,
   List,
   LogOut,
@@ -580,6 +581,10 @@ function App() {
   const [loginForm, setLoginForm] = useState({ username: '', password: '' });
   const [loginMessage, setLoginMessage] = useState('');
   const [loginPending, setLoginPending] = useState(false);
+  const [passwordChangeOpen, setPasswordChangeOpen] = useState(false);
+  const [passwordChangeForm, setPasswordChangeForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [passwordChangeMessage, setPasswordChangeMessage] = useState({ error: '', success: '' });
+  const [savingPasswordChange, setSavingPasswordChange] = useState(false);
   const [dashboard, setDashboard] = useState(null);
   const [requests, setRequests] = useState([]);
   const [printRequest, setPrintRequest] = useState(null);
@@ -774,6 +779,36 @@ function App() {
       setLoginPending(false);
     }
   }
+  async function submitPasswordChange(event) {
+    event.preventDefault();
+    setPasswordChangeMessage({ error: '', success: '' });
+    if (passwordChangeForm.newPassword !== passwordChangeForm.confirmPassword) {
+      setPasswordChangeMessage({ error: '兩次輸入的新密碼不一致。', success: '' });
+      return;
+    }
+    setSavingPasswordChange(true);
+    try {
+      const response = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(passwordChangeForm),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '更改密碼失敗，請稍後再試。');
+      setPasswordChangeForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setPasswordChangeMessage({ error: '', success: result.message || '密碼已更新。' });
+    } catch (failure) {
+      setPasswordChangeMessage({ error: failure.message || '更改密碼失敗，請稍後再試。', success: '' });
+    } finally {
+      setSavingPasswordChange(false);
+    }
+  }
+  function closePasswordChange() {
+    if (savingPasswordChange) return;
+    setPasswordChangeOpen(false);
+    setPasswordChangeForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setPasswordChangeMessage({ error: '', success: '' });
+  }
   async function logout() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setAuthUser(null);
@@ -794,6 +829,9 @@ function App() {
     setExecutionForm(emptyExecutionForm());
     setEntityForm({});
     setEntityMessage({ error: '', success: '' });
+    setPasswordChangeOpen(false);
+    setPasswordChangeForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setPasswordChangeMessage({ error: '', success: '' });
     setActivePage('overview');
     setLoading(false);
   }
@@ -1580,6 +1618,7 @@ function App() {
               <RefreshCw size={17} className={refreshing ? 'is-spinning' : ''} />
             </button>
             <span className="signed-in-user">{authUser.personName || authUser.username}</span>
+            <button className="master-action-button topbar-password-button" type="button" title="更改密碼" aria-label="更改密碼" onClick={() => { setPasswordChangeForm({ currentPassword: '', newPassword: '', confirmPassword: '' }); setPasswordChangeMessage({ error: '', success: '' }); setPasswordChangeOpen(true); }}><KeyRound size={14} /><span>更改密碼</span></button>
             <button className="icon-button" type="button" title="登出" aria-label="登出" onClick={logout}><LogOut size={16} /></button>
           </div>
         </header>
@@ -2398,6 +2437,26 @@ function App() {
           {masterListDetail === 'accounts' && filteredAccounts.map((account) => <article className="master-detail-item" key={account.id}><div><strong>{account.username}</strong><span>{account.email} · {account.role_name || '未指派角色'} · {account.person_name || '未綁定人員'} · {account.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('account', account)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('account', account)}><Power size={14} /><span>{account.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
         </>}
       </MasterListDialog>}
+      {passwordChangeOpen && (
+        <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closePasswordChange(); }}>
+          <section className="edit-dialog password-change-dialog" role="dialog" aria-modal="true" aria-labelledby="password-change-title">
+            <div className="panel-heading">
+              <div><p className="panel-kicker">ACCOUNT SECURITY</p><h2 id="password-change-title">更改密碼</h2></div>
+              <button className="icon-button" type="button" title="關閉" aria-label="關閉更改密碼視窗" onClick={closePasswordChange} disabled={savingPasswordChange}><X size={16} /></button>
+            </div>
+            {passwordChangeMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{passwordChangeMessage.error}</div>}
+            {passwordChangeMessage.success && <div className="success-bar" role="status"><Check size={16} />{passwordChangeMessage.success}</div>}
+            <form className="edit-form" onSubmit={submitPasswordChange}>
+              <div className="edit-form-grid password-change-fields">
+                <label className="form-field"><span className="field-label">目前密碼 <b>*</b></span><input className="form-control" type="password" autoComplete="current-password" value={passwordChangeForm.currentPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, currentPassword: event.target.value }))} required disabled={savingPasswordChange} /></label>
+                <label className="form-field"><span className="field-label">新密碼（8–128 個字元） <b>*</b></span><input className="form-control" type="password" autoComplete="new-password" value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} minLength="8" maxLength="128" required disabled={savingPasswordChange} /></label>
+                <label className="form-field"><span className="field-label">確認新密碼 <b>*</b></span><input className="form-control" type="password" autoComplete="new-password" value={passwordChangeForm.confirmPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, confirmPassword: event.target.value }))} minLength="8" maxLength="128" required disabled={savingPasswordChange} /></label>
+              </div>
+              <div className="edit-dialog-footer"><span>更新後其他裝置需要重新登入。</span><div className="inline-form-actions"><button className="trip-action-button return-action" type="button" onClick={closePasswordChange} disabled={savingPasswordChange}>取消</button><button className="primary-action" type="submit" disabled={savingPasswordChange}><KeyRound size={15} />{savingPasswordChange ? '更新中…' : '更新密碼'}</button></div></div>
+            </form>
+          </section>
+        </div>
+      )}
       {editingRecord && (
         <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingRecord(null); }}>
           <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="edit-dialog-title">

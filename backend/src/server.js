@@ -464,6 +464,49 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   }
 });
 
+const passwordChangeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: '更改密碼嘗試次數過多，請稍後再試。' },
+});
+
+app.post('/api/auth/change-password', requireAuthentication, passwordChangeLimiter, async (req, res) => {
+  const { currentPassword, newPassword, confirmPassword } = req.body || {};
+  if (typeof currentPassword !== 'string' || !currentPassword
+    || typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128
+    || typeof confirmPassword !== 'string' || newPassword !== confirmPassword) {
+    return res.status(400).json({ message: '請確認目前密碼，並輸入相同且長度為 8–128 字元的新密碼。' });
+  }
+
+  const client = await pool.connect();
+  let transactionStarted = false;
+  try {
+    await client.query('BEGIN');
+    transactionStarted = true;
+    const result = await client.query('SELECT password_hash FROM accounts WHERE id=$1 AND status=\'active\' FOR UPDATE', [req.authUser.id]);
+    const account = result.rows[0];
+    if (!account || !(await bcrypt.compare(currentPassword, account.password_hash))) {
+      await client.query('ROLLBACK');
+      transactionStarted = false;
+      return res.status(400).json({ message: '目前密碼不正確。' });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await client.query('UPDATE accounts SET password_hash=$1,updated_at=NOW() WHERE id=$2', [passwordHash, req.authUser.id]);
+    await client.query("DELETE FROM user_sessions WHERE sess->>'accountId'=$1 AND sid<>$2", [String(req.authUser.id), req.sessionID]);
+    await client.query('COMMIT');
+    transactionStarted = false;
+    res.json({ message: '密碼已更新，其他裝置需要重新登入。' });
+  } catch (error) {
+    if (transactionStarted) await client.query('ROLLBACK').catch(() => {});
+    res.status(500).json({ message: error.message });
+  } finally {
+    client.release();
+  }
+});
+
 app.post('/api/auth/logout', (req, res) => {
   if (!req.session) {
     res.clearCookie('cnhcar.sid');
