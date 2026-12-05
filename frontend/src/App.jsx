@@ -12,6 +12,8 @@ import {
   CircleAlert,
   Clock3,
   Database,
+  DollarSign,
+  Fuel,
   History,
   LayoutDashboard,
   List,
@@ -189,8 +191,20 @@ function PublicBookingForm() {
   async function lookupRequestsByFields(event) {
     event.preventDefault(); setLookupError(''); setLookupRequests([]);
     const params = new URLSearchParams();
-    if (lookupForm.requestNo.trim()) params.set('requestNo', lookupForm.requestNo.trim());
-    else { params.set('requestDate', lookupForm.requestDate); params.set('unitId', lookupForm.unitId); params.set('requesterName', lookupForm.requesterName.trim()); }
+    const requestNo = lookupForm.requestNo.trim();
+    if (requestNo) params.set('requestNo', requestNo);
+    else {
+      const requestDate = lookupForm.requestDate.trim();
+      const unitId = lookupForm.unitId.trim();
+      const requesterName = lookupForm.requesterName.trim();
+      if (!requestDate && !unitId && !requesterName) {
+        setLookupError('請輸入派車單號，或至少填寫申請日期、單位、申請人姓名其中一項。');
+        return;
+      }
+      if (requestDate) params.set('requestDate', requestDate);
+      if (unitId) params.set('unitId', unitId);
+      if (requesterName) params.set('requesterName', requesterName);
+    }
     try {
       const response = await fetch(`/api/public/requests/lookup?${params.toString()}`);
       const result = await response.json().catch(() => []);
@@ -271,13 +285,13 @@ function PublicBookingForm() {
     } finally { setSaving(false); }
   }
   return <main className="auth-shell public-booking-screen"><section className={`content-panel booking-panel ${pageMode === 'home' ? 'booking-entry-screen' : ''}`} style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><p className="panel-kicker">DISPATCH ORDER</p><h1>{pageMode === 'home' ? '\u516c\u52d9\u8eca\u9810\u7d04' : submittedRequest ? (submittedRequest.corrected ? '\u88dc\u4ef6\u5b8c\u6210' : '\u6d3e\u8eca\u55ae\u7533\u8acb\u5b8c\u6210') : correctionRequest ? '\u88dc\u4ef6\u4fee\u6539' : lookupMode ? '\u67e5\u8a62\uff0f\u88dc\u4ef6' : '\u516c\u52d9\u8eca\u9810\u7d04\u586b\u5beb'}</h1><div className="booking-entry-actions"><button className="booking-entry-card" type="button" onClick={() => { setPageMode('new'); setLookupMode(false); }}><span className="booking-entry-icon"><Plus size={21} /></span><strong>{'\u65b0\u7533\u8acb'}</strong><span>{'\u586b\u5beb\u8cc7\u6599\u4e26\u5efa\u7acb\u6d3e\u8eca\u55ae'}</span></button><button className="booking-entry-card" type="button" onClick={() => { setPageMode('lookup'); setLookupMode(true); }}><span className="booking-entry-icon"><Search size={20} /></span><strong>{'\u67e5\u8a62\uff0f\u88dc\u4ef6'}</strong><span>{'\u67e5\u8a62\u6d3e\u8eca\u55ae\u9032\u5ea6\u6216\u4fee\u6539\u9000\u56de\u6848\u4ef6'}</span></button><a className="booking-entry-card" href="/" aria-label="回後台管理系統，需登入"><span className="booking-entry-icon"><LayoutDashboard size={20} /></span><strong>回後台管理系統</strong><span>進入系統管理登入頁</span></a></div>{submittedRequest ? <div className="booking-confirmation"><p>{submittedRequest.corrected ? '補件已送出，管理人員會重新審核。' : '派車單已建立，請列印表單進行紙本簽核。'}</p><strong>{submittedRequest.request.requestNo}</strong><button className="primary-action public-print-button" type="button" onClick={() => window.print()}><Printer size={16} />列印派車單</button><button className="text-action" type="button" onClick={() => { setSubmittedRequest(null); setMessage(''); setError(''); setValues(emptyBookingForm); }}>新增另一張派車單</button></div> : lookupMode && !correctionRequest ? <div className="public-lookup-panel">
-    <p>{'\u53ef\u4ee5\u4f7f\u7528\u6d3e\u8eca\u55ae\u865f\u67e5\u8a62\uff1b\u82e5\u6c92\u6709\u55ae\u865f\uff0c\u8acb\u586b\u5beb\u7533\u8acb\u65e5\u671f\u3001\u55ae\u4f4d\u53ca\u7533\u8acb\u4eba\u59d3\u540d\u3002'}</p>
+    <p>{'\u53ef\u4ee5\u4f7f\u7528\u6d3e\u8eca\u55ae\u865f\u67e5\u8a62\uff1b\u82e5\u6c92\u6709\u55ae\u865f\uff0c\u7533\u8acb\u65e5\u671f\u3001\u55ae\u4f4d\u3001\u7533\u8acb\u4eba\u59d3\u540d\u53ef\u4efb\u586b\u4e00\u9805\uff0c\u591a\u586b\u6703\u7e2e\u5c0f\u67e5\u8a62\u7bc4\u570d\u3002'}</p>
     <form className="form-grid" onSubmit={lookupRequestsByFields}>
       <label className="form-field form-field-wide"><span className="field-label">{'\u6d3e\u8eca\u55ae\u865f'}</span><input className="form-control" value={lookupForm.requestNo} onChange={(event)=>setLookupForm((current)=>({...current,requestNo:event.target.value}))} placeholder="A1151130-001" /></label>
       <div className="form-field form-field-wide"><span className="field-label">{'\u6c92\u6709\u55ae\u865f\u6642\uff0c\u4f7f\u7528\u4e0b\u5217\u8cc7\u6599\u67e5\u8a62'}</span></div>
-      <label className="form-field"><span className="field-label">{'\u7533\u8acb\u65e5\u671f'}</span><input className="form-control" type="date" value={lookupForm.requestDate} onChange={(event)=>setLookupForm((current)=>({...current,requestDate:event.target.value}))} required={!lookupForm.requestNo.trim()} /></label>
-      <label className="form-field"><span className="field-label">{'\u55ae\u4f4d'}</span><select className="form-select" value={lookupForm.unitId} onChange={(event)=>setLookupForm((current)=>({...current,unitId:event.target.value}))} required={!lookupForm.requestNo.trim()}><option value="">{'\u9078\u64c7\u55ae\u4f4d'}</option>{options.units.map((unit)=><option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
-      <label className="form-field"><span className="field-label">{'\u7533\u8acb\u4eba\u59d3\u540d'}</span><input className="form-control" value={lookupForm.requesterName} onChange={(event)=>setLookupForm((current)=>({...current,requesterName:event.target.value}))} required={!lookupForm.requestNo.trim()} /></label>
+      <label className="form-field"><span className="field-label">{'\u7533\u8acb\u65e5\u671f'}</span><input className="form-control" type="date" value={lookupForm.requestDate} onChange={(event)=>setLookupForm((current)=>({...current,requestDate:event.target.value}))} /></label>
+      <label className="form-field"><span className="field-label">{'\u55ae\u4f4d'}</span><select className="form-select" value={lookupForm.unitId} onChange={(event)=>setLookupForm((current)=>({...current,unitId:event.target.value}))}><option value="">{'\u9078\u64c7\u55ae\u4f4d'}</option>{options.units.map((unit)=><option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
+      <label className="form-field"><span className="field-label">{'\u7533\u8acb\u4eba\u59d3\u540d'}</span><input className="form-control" value={lookupForm.requesterName} onChange={(event)=>setLookupForm((current)=>({...current,requesterName:event.target.value}))} /></label>
       <div className="form-field form-field-wide inline-form-actions"><button className="primary-action" type="submit">{'\u67e5\u8a62\u6d3e\u8eca\u55ae'}</button>{lookupError&&<span className="form-error" role="alert">{lookupError}</span>}</div>
     </form>
     {!!lookupRequests.length && <div className="public-lookup-results">{lookupRequests.map((request)=><article className="public-lookup-result" key={request.requestNo}>
@@ -1351,6 +1365,62 @@ function App() {
     inProgress: reportRows.filter((request) => ['assigned', 'in_progress'].includes(request.status)).length,
     completed: reportRows.filter((request) => request.status === 'completed').length,
   };
+  const reportExecutionLegs = executions
+    .filter((execution) => execution.status === 'completed')
+    .flatMap((execution) => (execution.legs || []).map((leg) => {
+      const date = String(leg.scheduledStartTime || '').slice(0, 10);
+      const fromDate = reportFilters.startDate;
+      const toDate = reportFilters.endDate;
+      if (fromDate && date && date < fromDate) return null;
+      if (toDate && date && date > toDate) return null;
+      if (reportFilters.vehicleId !== 'all' && String(leg.vehicleId) !== String(reportFilters.vehicleId)) return null;
+
+      const linkedRequests = new Map();
+      for (const dispatch of leg.dispatches || []) {
+        for (const linkedRequest of dispatch.requests || []) {
+          const requestId = Number(linkedRequest.id);
+          if (!Number.isFinite(requestId)) continue;
+          const request = requestsById.get(requestId);
+          if (request && (reportFilters.unitId === 'all' || String(request.unit_id ?? request.unitId) === String(reportFilters.unitId))
+            && (reportFilters.status === 'all' || request.status === reportFilters.status)) {
+            linkedRequests.set(requestId, { ...linkedRequest, ...request });
+          }
+        }
+      }
+      if (!linkedRequests.size) return null;
+
+      const startMileage = leg.startMileage == null ? null : Number(leg.startMileage);
+      const endMileage = leg.endMileage == null ? null : Number(leg.endMileage);
+      const distance = startMileage != null && endMileage != null ? Math.max(0, endMileage - startMileage) : null;
+      return { ...leg, date, distance, linkedRequests: [...linkedRequests.values()] };
+    }))
+    .filter(Boolean);
+  const reportExecutionStats = reportExecutionLegs.reduce((stats, leg) => {
+    if (leg.transportFee !== null && leg.transportFee !== undefined && leg.transportFee !== '') stats.transportFee += Number(leg.transportFee) || 0;
+    stats.trips += 1;
+    if (leg.distance != null) stats.mileage += leg.distance;
+    for (const request of leg.linkedRequests) {
+      if (request.paymentType === 'public') stats.publicTrips += 1;
+      if (request.paymentType === 'private') stats.privateTrips += 1;
+    }
+
+    const driverKey = String(leg.driverPersonId || leg.driverName || 'unassigned');
+    const driver = stats.drivers.get(driverKey) || { key: driverKey, name: leg.driverName || '未指定駕駛', overtimeHours: 0, trips: 0, mileage: 0 };
+    driver.overtimeHours += Number(leg.overtimeHours) || 0;
+    driver.trips += 1;
+    if (leg.distance != null) driver.mileage += leg.distance;
+    stats.drivers.set(driverKey, driver);
+
+    const vehicleKey = String(leg.vehicleId || leg.plateNo || 'unassigned');
+    const vehicle = stats.vehicles.get(vehicleKey) || { key: vehicleKey, plateNo: leg.plateNo || '未指定車輛', trips: 0, mileage: 0, fuelLiters: 0 };
+    vehicle.trips += 1;
+    if (leg.distance != null) vehicle.mileage += leg.distance;
+    vehicle.fuelLiters += Number(leg.fuelLiters) || 0;
+    stats.vehicles.set(vehicleKey, vehicle);
+    return stats;
+  }, { transportFee: 0, publicTrips: 0, privateTrips: 0, trips: 0, mileage: 0, drivers: new Map(), vehicles: new Map() });
+  const reportDriverRows = [...reportExecutionStats.drivers.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'));
+  const reportVehicleRows = [...reportExecutionStats.vehicles.values()].sort((a, b) => a.plateNo.localeCompare(b.plateNo, 'zh-TW'));
   const currentDate = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'full' }).format(new Date());
   if (['/book', '/booking'].includes(window.location.pathname)) return <PublicBookingForm />;
   if (loading && !authUser) {
@@ -1892,6 +1962,34 @@ function App() {
                 <Metric label="執行中" value={reportStats.inProgress} note="已出發／進行中" icon={Clock3} tone="tone-yellow" />
                 <Metric label="已完成" value={reportStats.completed} note="行程已結束" icon={Check} tone="tone-blue" />
               </div>
+              <section className="report-execution-summary">
+                <div className="report-subheading"><div><h3>執行單營運統計</h3><p>僅統計已完成執行單；共乘路段算一趟，交通費依執行單手動輸入金額加總。</p></div></div>
+                <div className="report-metrics report-execution-metrics">
+                  <Metric label="交通費" value={`NT$ ${reportExecutionStats.transportFee.toLocaleString('zh-TW')}`} note="已輸入費用的執行路段" icon={DollarSign} tone="tone-coral" />
+                  <Metric label="公費" value={reportExecutionStats.publicTrips.toLocaleString('zh-TW')} note="關聯派車單筆數" icon={UserRound} tone="tone-blue" />
+                  <Metric label="自費" value={reportExecutionStats.privateTrips.toLocaleString('zh-TW')} note="關聯派車單筆數" icon={UserRound} tone="tone-green" />
+                  <Metric label="總趟次" value={reportExecutionStats.trips.toLocaleString('zh-TW')} note="已完成執行單路段" icon={Truck} tone="tone-yellow" />
+                  <Metric label="總里程" value={`${reportExecutionStats.mileage.toLocaleString('zh-TW')} km`} note="出車至還車里程" icon={Route} tone="tone-coral" />
+                </div>
+                <div className="report-analysis-grid">
+                  <section className="report-analysis-card">
+                    <h4>駕駛統計</h4>
+                    <div className="table-responsive"><table className="data-table full-table report-analysis-table">
+                      <thead><tr><th>駕駛</th><th>加班時數</th><th>趟次</th><th>里程（公里）</th></tr></thead>
+                      <tbody>{reportDriverRows.length ? reportDriverRows.map((row) => <tr key={row.key}><td>{row.name}</td><td>{row.overtimeHours.toLocaleString('zh-TW', { maximumFractionDigits: 2 })}</td><td>{row.trips}</td><td>{row.mileage.toLocaleString('zh-TW')}</td></tr>) : <tr><td colSpan="4" className="report-analysis-empty">目前沒有已完成的執行路段</td></tr>}</tbody>
+                      <tfoot><tr><th>總計</th><td>{reportExecutionLegs.reduce((sum, leg) => sum + (Number(leg.overtimeHours) || 0), 0).toLocaleString('zh-TW', { maximumFractionDigits: 2 })}</td><td>{reportExecutionStats.trips}</td><td>{reportExecutionStats.mileage.toLocaleString('zh-TW')}</td></tr></tfoot>
+                    </table></div>
+                  </section>
+                  <section className="report-analysis-card">
+                    <h4>車輛統計</h4>
+                    <div className="table-responsive"><table className="data-table full-table report-analysis-table">
+                      <thead><tr><th>車號</th><th>趟次</th><th>里程（公里）</th><th>加油（公升）</th></tr></thead>
+                      <tbody>{reportVehicleRows.length ? reportVehicleRows.map((row) => <tr key={row.key}><td>{row.plateNo}</td><td>{row.trips}</td><td>{row.mileage.toLocaleString('zh-TW')}</td><td>{row.fuelLiters.toLocaleString('zh-TW', { maximumFractionDigits: 2 })}</td></tr>) : <tr><td colSpan="4" className="report-analysis-empty">目前沒有已完成的執行路段</td></tr>}</tbody>
+                      <tfoot><tr><th>總計</th><td>{reportExecutionStats.trips}</td><td>{reportExecutionStats.mileage.toLocaleString('zh-TW')}</td><td>{reportExecutionLegs.reduce((sum, leg) => sum + (Number(leg.fuelLiters) || 0), 0).toLocaleString('zh-TW', { maximumFractionDigits: 2 })}</td></tr></tfoot>
+                    </table></div>
+                  </section>
+                </div>
+              </section>
               {reportRows.length ? (
                 <div className="table-responsive">
                   <table className="data-table full-table report-table">
