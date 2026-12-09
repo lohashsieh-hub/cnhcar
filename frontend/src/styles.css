@@ -345,7 +345,40 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .dispatch-list { display: grid; }
 .dispatch-row { min-height: 54px; display: grid; grid-template-columns: 80px minmax(0, 1fr) auto 18px; align-items: center; gap: 12px; border-top: 1px solid #f0f2ef; }
 .reports-panel { display: grid; gap: 18px; }
-.report-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+.report-entry-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.report-entry-card { min-width: 0; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 20px; border: 1px solid #e6ebe6; border-radius: 12px; background: #fff; color: #637169; text-align: center; transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease; }
+.report-entry-card:hover { transform: translateY(-1px); border-color: #aac5b4; box-shadow: 0 5px 14px #263d3010; }
+.report-entry-icon { width: 58px; height: 58px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 14px; background: #eef5ef; color: #34735a; }
+.report-entry-icon svg { width: 27px; height: 27px; }
+.report-entry-copy { min-width: 0; display: grid; gap: 8px; }
+.report-entry-copy strong { color: #34483c; font-size: 18px; }
+.report-entry-copy small { max-width: 220px; color: #7c8981; font-size: 13px; line-height: 1.55; }
+.report-entry-card > svg { display: none; }
+.reports-panel > .panel-heading .secondary-action { min-height: 34px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 1px solid #dfe7e0; border-radius: 7px; background: #fff; color: #4d755e; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.reports-panel > .panel-heading .secondary-action:hover { border-color: #b9cbbd; background: #f7faf7; }
+.reports-panel > .panel-heading h2 { font-size: 22px; }
+.reports-panel > .panel-heading > div > p:not(.panel-kicker) { color: #65746b; font-size: 14px; }
+.report-readable .report-subheading h3 { color: #2e4036; font-size: 20px; }
+.report-readable .report-subheading p { margin-top: 6px; color: #68776e; font-size: 14px; line-height: 1.55; }
+.report-readable .field-label { color: #405449; font-size: 14px; font-weight: 700; }
+.report-readable .form-control, .report-readable .form-select { min-height: 44px; font-size: 15px; }
+.report-readable .report-analysis-empty { padding: 22px 12px; font-size: 14px; }
+.report-summary-table { min-width: 760px; }
+.report-summary-table th { height: 44px; color: #586b60; font-size: 13px; font-weight: 700; }
+.report-summary-table td { height: 58px; color: #3f5047; font-size: 14px; white-space: normal; }
+.report-summary-emphasis { color: #285d4b !important; font-weight: 700; }
+.report-detail-open { min-height: 36px; padding: 0 11px; border: 1px solid #cbdacf; border-radius: 6px; background: #f6faf6; color: #34735a; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.report-detail-open:hover { border-color: #8cad98; background: #edf5ee; }
+.report-detail-dialog { width: min(840px, 100%); max-height: min(90vh, 820px); }
+.report-detail-dialog .panel-heading h2 { font-size: 22px; }
+.report-detail-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 22px; margin: 0; }
+.report-detail-field { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 1.3fr); align-items: start; gap: 12px; padding: 13px 2px; border-bottom: 1px solid #edf0ec; }
+.report-detail-field dt { color: #65746b; font-size: 14px; font-weight: 700; }
+.report-detail-field dd { margin: 0; color: #34463b; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.report-detail-link { display: grid; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid #e9ede8; }
+.report-detail-link > strong { color: #43564a; font-size: 14px; }
+.report-detail-link .attendance-allowance-editor { justify-content: flex-start; }
+.report-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .report-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .report-execution-summary { display: grid; gap: 13px; }
 .report-subheading h3 { margin: 0; color: #33483d; font-size: 13px; }
@@ -472,6 +505,17 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .report-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .report-execution-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .report-analysis-grid { grid-template-columns: 1fr; }
+  .report-entry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .report-summary-table { min-width: 0; }
+  .report-summary-table thead { display: none; }
+  .report-summary-table, .report-summary-table tbody { display: block; width: 100%; }
+  .report-summary-table tbody { display: grid; gap: 10px; }
+  .report-summary-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e5ebe6; border-radius: 8px; background: #fff; }
+  .report-summary-table tbody tr td { min-width: 0; min-height: 62px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; padding: 10px 12px; border-bottom: 1px solid #eef1ee; }
+  .report-summary-table tbody tr td::before { content: attr(data-label); color: #78867d; font-size: 11px; font-weight: 700; }
+  .report-summary-table tbody tr td:last-child { grid-column: 1 / -1; align-items: center; }
+  .report-summary-table tbody tr td:last-child::before { display: none; }
+  .report-detail-fields { grid-template-columns: 1fr; }
   .metric-panel { min-height: 132px; padding: 14px; }
   .metric-label { top: 21px; left: 55px; font-size: 10px; }
   .metric-icon { width: 30px; height: 30px; margin-bottom: 13px; }
@@ -638,6 +682,11 @@ h3, .role-block h3 { font-size: 17px; line-height: 1.4; }
   .attendance-toolbar { align-items: stretch; flex-direction: column; }
   .attendance-toolbar .form-field { width: 100%; }
 }
+.transport-fee-filters { align-items: end; }
+.transport-fee-filters .form-field { min-width: 160px; flex: 1 1 170px; }
+.transport-fee-table { min-width: 980px; }
+.transport-fee-table td .secondary-cell { display: block; margin-top: 4px; }
+.transport-fee-panel > .empty-state { margin-top: 18px; }
 @page { size: landscape; margin: 12mm; }
 .print-only { display: none; }
 @media print {

@@ -374,10 +374,12 @@ export async function initDb() {
       CREATE TABLE IF NOT EXISTS daily_document_counters (
         document_type CHAR(1) NOT NULL CHECK (document_type IN ('A','B')),
         document_date DATE NOT NULL,
-        last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 999),
+        last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 9999),
         PRIMARY KEY (document_type, document_date)
       );
     `);
+    await client.query('ALTER TABLE daily_document_counters DROP CONSTRAINT IF EXISTS daily_document_counters_last_number_check');
+    await client.query('ALTER TABLE daily_document_counters ADD CONSTRAINT daily_document_counters_last_number_check CHECK (last_number BETWEEN 1 AND 9999)');
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS executions (
         id SERIAL PRIMARY KEY,
@@ -394,6 +396,7 @@ export async function initDb() {
         CHECK (end_mileage IS NULL OR start_mileage IS NULL OR end_mileage >= start_mileage)
       );
     `);
+    await client.query('ALTER TABLE driver_overtime_records ADD COLUMN IF NOT EXISTS execution_id INTEGER REFERENCES executions(id)');
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS execution_legs (
         id SERIAL PRIMARY KEY,
@@ -442,6 +445,20 @@ export async function initDb() {
       );
     `);
     await client.query('CREATE INDEX IF NOT EXISTS execution_leg_shares_shared_idx ON execution_leg_shares(shared_execution_leg_id)');
+    await client.query(`
+      UPDATE driver_overtime_records o
+      SET execution_id = linked.execution_id
+      FROM (
+        SELECT dl.dispatch_id, MIN(e.id) AS execution_id
+        FROM execution_legs el
+        JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
+        JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+        JOIN executions e ON e.id=el.execution_id AND e.status='completed'
+        GROUP BY dl.dispatch_id
+        HAVING COUNT(DISTINCT e.id)=1
+      ) linked
+      WHERE o.execution_id IS NULL AND o.dispatch_id=linked.dispatch_id AND linked.execution_id IS NOT NULL
+    `);
     await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_vehicle_time_idx ON execution_legs(vehicle_id, scheduled_start_time, scheduled_end_time)`);
     await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_driver_time_idx ON execution_legs(driver_person_id, scheduled_start_time, scheduled_end_time)`);
 

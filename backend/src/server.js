@@ -314,17 +314,28 @@ function normalizeAuditLog(record) {
 
 async function generateDocumentNo(client, documentType) {
   const dateResult = await client.query(`SELECT (NOW() AT TIME ZONE 'Asia/Taipei')::date AS document_date,
-    lpad((EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Taipei'))::int - 1911)::text,3,'0') ||
-    to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date,'MMDD') AS roc_date`);
-  const { document_date: documentDate, roc_date: rocDate } = dateResult.rows[0];
+    date_trunc('year', NOW() AT TIME ZONE 'Asia/Taipei')::date AS annual_date,
+    (EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Taipei'))::int - 1911)::text AS roc_year,
+    to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date,'MMDD') AS month_day`);
+  const { document_date: documentDate, annual_date: annualDate, roc_year: rocYear, month_day: monthDay } = dateResult.rows[0];
+  const counterDate = documentType === 'A' ? annualDate : documentDate;
+  const counterLimit = documentType === 'A' ? 9999 : 99;
+  const annualRequestCount = documentType === 'A'
+    ? Number((await client.query("SELECT COUNT(*)::int AS total FROM travel_requests WHERE request_no LIKE 'A' || $1::text || '%'", [rocYear])).rows[0].total)
+    : 0;
   const counter = await client.query(`INSERT INTO daily_document_counters (document_type,document_date,last_number)
-    VALUES ($1,$2,1)
+    VALUES ($1,$2,$4)
     ON CONFLICT (document_type,document_date) DO UPDATE
-      SET last_number=daily_document_counters.last_number+1
-      WHERE daily_document_counters.last_number < 999
-    RETURNING last_number`, [documentType, documentDate]);
-  if (!counter.rows[0]) throw new Error('本日此類單號已達 999 筆上限，請隔日再建立。');
-  return `${documentType}${rocDate}-${String(counter.rows[0].last_number).padStart(3, '0')}`;
+      SET last_number=CASE WHEN EXCLUDED.document_type='A' THEN
+        GREATEST(daily_document_counters.last_number,
+          $5::int) + 1
+        ELSE daily_document_counters.last_number+1 END
+      WHERE daily_document_counters.last_number < $3
+    RETURNING last_number`, [documentType, counterDate, counterLimit, annualRequestCount + 1, annualRequestCount]);
+  if (!counter.rows[0]) throw new Error(documentType === 'A' ? '\u672c\u5e74\u5ea6\u6d3e\u8eca\u55ae\u865f\u5df2\u9054 9999 \u7b46\u4e0a\u9650\u3002' : '\u672c\u65e5\u57f7\u884c\u55ae\u865f\u5df2\u9054 99 \u7b46\u4e0a\u9650\u3002');
+  const sequenceWidth = documentType === 'A' ? 4 : 2;
+  const sequence = String(counter.rows[0].last_number).padStart(sequenceWidth, '0');
+  return documentType === 'A' ? `A${rocYear}-${sequence}` : `${monthDay}-${sequence}`;
 }
 
 function validateRequestLegs(legs, fallback) {
@@ -882,10 +893,10 @@ app.patch('/api/driver-leaves/:id/review', requireRoles('admin', 'administrative
   } finally { client.release(); }
 });
 
-app.get('/api/driver-overtime', requireRoles('admin', 'administrative_admin', 'driver'), async (req, res) => {
+app.get('/api/driver-overtime', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     const scope = driverRecordScope(req);
-    const result = await query(`SELECT o.*,p.name AS driver_name FROM driver_overtime_records o JOIN persons p ON p.id=o.driver_person_id ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY work_date DESC,o.id DESC`, scope.params);
+    const result = await query(`SELECT o.*,p.name AS driver_name,e.execution_no FROM driver_overtime_records o JOIN persons p ON p.id=o.driver_person_id LEFT JOIN executions e ON e.id=o.execution_id ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY work_date DESC,o.id DESC`, scope.params);
     res.json(result.rows);
   } catch (error) { res.status(500).json({ message: '讀取加班紀錄失敗。' }); }
 });
@@ -950,19 +961,51 @@ app.put('/api/driver-attendance/allowance', requireRoles('admin', 'administrativ
 app.post('/api/driver-overtime', requireRoles('admin', 'driver'), async (req, res) => {
   const manager = canManageDriverRecords(req);
   const driverId = manager ? req.body?.driverPersonId : req.authUser.personId;
-  const { overtimeType, workDate, startTime, endTime, hours, reason, dispatchId = null } = req.body || {};
+  const { overtimeType, workDate, startTime, endTime, hours, reason, executionId } = req.body || {};
   const numericHours = Number(hours);
-  if (!driverId || !workDate || !startTime || !endTime || !reason?.trim() || !driverOvertimeTypes.has(overtimeType)) return res.status(400).json({ message: '請填寫駕駛、加班類別、日期、起訖時間及加班事由。' });
-  if (!Number.isFinite(numericHours) || numericHours <= 0 || numericHours > 24) return res.status(400).json({ message: '加班時數必須大於 0 且不超過 24 小時。' });
-  if (String(endTime) <= String(startTime)) return res.status(400).json({ message: '結束時間必須晚於開始時間。' });
+  if (!driverId || !executionId || !workDate || !startTime || !endTime || !String(reason || '').trim() || !driverOvertimeTypes.has(overtimeType)) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\uff0c\u4e26\u586b\u5beb\u99d5\u99db\u3001\u52a0\u73ed\u65e5\u671f\u8207\u8d77\u8fc4\u6642\u9593\u53ca\u4e8b\u7531\u3002' });
+  if (!Number.isFinite(numericHours) || numericHours <= 0 || numericHours > 24) return res.status(400).json({ message: '\u52a0\u73ed\u6642\u6578\u5fc5\u9808\u5927\u65bc 0 \u4e14\u4e0d\u5f97\u8d85\u904e 24 \u5c0f\u6642\u3002' });
+  if (String(endTime) <= String(startTime)) return res.status(400).json({ message: '\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002' });
   try {
     const person = await query(`SELECT p.id FROM persons p WHERE p.id=$1 AND p.status='active' AND ${driverEligibilitySql}`, [driverId]);
-    if (!person.rows[0]) return res.status(400).json({ message: '請選擇有效的在職駕駛。' });
+    if (!person.rows[0]) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u6709\u6548\u7684\u5728\u8077\u99d5\u99db\u3002' });
+    const linkedExecution = await query(`SELECT e.id,
+        EXISTS (SELECT 1 FROM execution_legs el WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date) AS driver_matches,
+        (SELECT MIN(dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_id,
+        (SELECT COUNT(DISTINCT dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_count
+      FROM executions e WHERE e.id=$1 AND e.status='completed'`, [Number(executionId), Number(driverId), workDate]);
+    if (!linkedExecution.rows[0] || linkedExecution.rows[0].driver_matches !== true) return res.status(400).json({ message: '\u6240\u9078\u57f7\u884c\u55ae\u5fc5\u9808\u5df2\u5b8c\u6210\uff0c\u4e14\u5305\u542b\u8a72\u99d5\u99db\u5728\u52a0\u73ed\u65e5\u671f\u7684\u884c\u7a0b\u3002' });
     const starts = `${workDate} ${startTime}:00`, ends = `${workDate} ${endTime}:00`;
-    const created = await query(`INSERT INTO driver_overtime_records (driver_person_id,dispatch_id,work_date,start_time,end_time,hours,reason,overtime_type,created_by_account_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [driverId,dispatchId,workDate,starts,ends,numericHours,reason.trim(),overtimeType,req.authUser.id]);
+    const dispatchId = Number(linkedExecution.rows[0].dispatch_count) === 1 ? linkedExecution.rows[0].dispatch_id : null;
+    const created = await query(`INSERT INTO driver_overtime_records (driver_person_id,dispatch_id,execution_id,work_date,start_time,end_time,hours,reason,overtime_type,created_by_account_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [driverId,dispatchId,Number(executionId),workDate,starts,ends,numericHours,String(reason).trim(),overtimeType,req.authUser.id]);
     res.status(201).json(created.rows[0]);
-  } catch (error) { res.status(500).json({ message: '建立加班紀錄失敗。' }); }
+  } catch (error) { res.status(500).json({ message: '\u5efa\u7acb\u52a0\u73ed\u7d00\u9304\u5931\u6557\u3002' }); }
+});
+
+app.patch('/api/driver-overtime/:id/link', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const executionId = Number(req.body?.executionId);
+  if (!Number.isInteger(executionId) || executionId < 1) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u57f7\u884c\u55ae\u3002' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const overtime = await client.query('SELECT * FROM driver_overtime_records WHERE id=$1 FOR UPDATE', [req.params.id]);
+    if (!overtime.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ message: '\u627e\u4e0d\u5230\u52a0\u73ed\u7d00\u9304\u3002' }); }
+    const row = overtime.rows[0];
+    const linked = await client.query(`SELECT e.id,
+        EXISTS (SELECT 1 FROM execution_legs el WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date) AS driver_matches,
+        (SELECT MIN(dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_id,
+        (SELECT COUNT(DISTINCT dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_count
+      FROM executions e WHERE e.id=$1 AND e.status='completed' FOR UPDATE`, [executionId,row.driver_person_id,row.work_date]);
+    if (!linked.rows[0] || linked.rows[0].driver_matches !== true) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u6240\u9078\u57f7\u884c\u55ae\u5fc5\u9808\u5df2\u5b8c\u6210\uff0c\u4e14\u5305\u542b\u8a72\u99d5\u99db\u5728\u52a0\u73ed\u65e5\u671f\u7684\u884c\u7a0b\u3002' }); }
+    const dispatchId = Number(linked.rows[0].dispatch_count) === 1 ? linked.rows[0].dispatch_id : null;
+    const updated = await client.query('UPDATE driver_overtime_records SET execution_id=$1,dispatch_id=$2,updated_at=NOW() WHERE id=$3 RETURNING *', [executionId,dispatchId,req.params.id]);
+    await client.query('COMMIT');
+    res.json(updated.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ message: '\u52a0\u73ed\u7d00\u9304\u95dc\u806f\u57f7\u884c\u55ae\u5931\u6557\u3002' });
+  } finally { client.release(); }
 });
 
 app.patch('/api/driver-overtime/:id/review', requireRoles('admin', 'administrative_admin'), async (req, res) => {
@@ -1729,6 +1772,87 @@ app.get('/api/executions', requireRoles('admin', 'administrative_admin', 'dispat
     const ids = await query('SELECT e.id FROM executions e ORDER BY e.created_at DESC,e.id DESC');
     const records = await Promise.all(ids.rows.map((row) => getExecutionRecord(row.id)));
     res.json(records.filter(Boolean));
+  } catch (error) { res.status(500).json({ message: error.message }); }
+});
+
+app.get('/api/execution-transport-fees', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
+  const { startDate = '', endDate = '', caseNo = '', unitId = '' } = req.query;
+  const isDate = (value) => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  };
+  if ([startDate, endDate, caseNo, unitId].some((value) => typeof value !== 'string')) {
+    return res.status(400).json({ message: '查詢條件格式無效。' });
+  }
+  if ((startDate && !isDate(startDate)) || (endDate && !isDate(endDate))) {
+    return res.status(400).json({ message: '日期格式須為 YYYY-MM-DD。' });
+  }
+  if (unitId && (!/^\d+$/.test(unitId) || Number(unitId) < 1)) {
+    return res.status(400).json({ message: '單位篩選條件無效。' });
+  }
+  if (startDate && endDate && startDate > endDate) {
+    return res.status(400).json({ message: '起始日期不可晚於結束日期。' });
+  }
+  try {
+    const result = await query(
+      `WITH fee_totals AS (
+         SELECT e.id AS execution_id,
+           MAX(el.transport_fee) FILTER (WHERE el.leg_type='outbound') AS outbound_fee,
+           MAX(el.transport_fee) FILTER (WHERE el.leg_type='return') AS return_fee,
+           MAX(el.scheduled_start_time::date) FILTER (WHERE el.leg_type='outbound') AS outbound_date,
+           MAX(el.scheduled_start_time::date) FILTER (WHERE el.leg_type='return') AS return_date,
+           COALESCE(SUM(el.transport_fee),0) AS total_fee
+         FROM executions e JOIN execution_legs el ON el.execution_id=e.id
+         WHERE e.status='completed'
+         GROUP BY e.id
+       ), case_rows AS (
+         SELECT DISTINCT e.id AS execution_id, tr.case_no, tr.unit_id, u.name AS unit_name
+         FROM executions e
+         JOIN execution_legs el ON el.execution_id=e.id
+         JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
+         JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+         JOIN dispatch_leg_requests dlr ON dlr.dispatch_leg_id=dl.id
+         JOIN travel_request_legs trl ON trl.id=dlr.travel_request_leg_id
+         JOIN travel_requests tr ON tr.id=trl.request_id
+         LEFT JOIN units u ON u.id=tr.unit_id
+         WHERE e.status='completed' AND NULLIF(BTRIM(tr.case_no),'') IS NOT NULL
+       )
+       SELECT e.id, e.execution_no, e.status, cr.case_no, cr.unit_id, cr.unit_name,
+         ft.outbound_fee, ft.return_fee, ft.total_fee, ft.outbound_date, ft.return_date,
+         COALESCE((
+           SELECT ARRAY_AGG(DISTINCT peer.execution_no ORDER BY peer.execution_no)
+           FROM execution_legs current_leg
+           JOIN execution_leg_shares s ON s.execution_leg_id=current_leg.id OR s.shared_execution_leg_id=current_leg.id
+           JOIN execution_legs peer_leg ON peer_leg.id=CASE WHEN s.execution_leg_id=current_leg.id THEN s.shared_execution_leg_id ELSE s.execution_leg_id END
+           JOIN executions peer ON peer.id=peer_leg.execution_id
+           WHERE current_leg.execution_id=e.id AND peer.id<>e.id
+         ), ARRAY[]::text[]) AS shared_execution_numbers
+       FROM case_rows cr
+       JOIN executions e ON e.id=cr.execution_id
+       JOIN fee_totals ft ON ft.execution_id=e.id
+       WHERE EXISTS (SELECT 1 FROM execution_legs date_leg WHERE date_leg.execution_id=e.id
+         AND ($1::date IS NULL OR date_leg.scheduled_start_time::date >= $1::date)
+         AND ($2::date IS NULL OR date_leg.scheduled_start_time::date <= $2::date))
+         AND ($3::text='' OR cr.case_no ILIKE '%' || $3 || '%')
+         AND ($4::int IS NULL OR cr.unit_id=$4::int)
+       ORDER BY ft.outbound_date DESC NULLS LAST, ft.return_date DESC NULLS LAST, e.execution_no, cr.case_no, cr.unit_id`,
+      [startDate || null, endDate || null, String(caseNo).trim(), unitId ? Number(unitId) : null],
+    );
+    res.json(result.rows.map((row) => ({
+      id: row.id,
+      executionNo: row.execution_no,
+      status: row.status,
+      caseNo: row.case_no,
+      unitId: row.unit_id,
+      unitName: row.unit_name,
+      outboundFee: row.outbound_fee == null ? null : Number(row.outbound_fee),
+      returnFee: row.return_fee == null ? null : Number(row.return_fee),
+      totalFee: Number(row.total_fee),
+      outboundDate: row.outbound_date,
+      returnDate: row.return_date,
+      sharedExecutionNumbers: row.shared_execution_numbers,
+    })));
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
