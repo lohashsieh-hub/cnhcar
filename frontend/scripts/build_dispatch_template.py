@@ -196,6 +196,38 @@ def main(source: Path) -> None:
         svg.append(f'<rect x="{x1:.3f}" y="{y1:.3f}" width="{x2 - x1:.3f}" height="{y2 - y1:.3f}" fill="none" stroke="#111" stroke-width="{vehicle_line_width:.3f}"/>')
         svg.append(f'<line x1="{x1:.3f}" y1="{header_bottom:.3f}" x2="{x2:.3f}" y2="{header_bottom:.3f}" stroke="#111" stroke-width="{vehicle_line_width:.3f}"/>')
 
+    # The printed request form has two hand-adjusted regions that are not
+    # represented consistently by the source workbook's cell borders.
+    # Keep their visual geometry explicit here so regenerating the template
+    # preserves the approved paper layout.
+    demand_left, demand_right = 68.031, 725.969
+    demand_top, demand_bottom = 173.264, 360.115
+    request_no_left, request_no_right = 287.344, 725.969
+    request_no_top, request_no_bottom = 173.264, 197.544
+    bold_width = 2.2
+    svg.extend([
+        f'<rect x="{demand_left}" y="{demand_top}" width="{demand_right - demand_left}" height="{demand_bottom - demand_top}" fill="none" stroke="#111" stroke-width="{bold_width}"/>',
+        f'<rect x="{request_no_left}" y="{request_no_top}" width="{request_no_right - request_no_left}" height="{request_no_bottom - request_no_top}" fill="none" stroke="#111" stroke-width="{bold_width}"/>',
+    ])
+
+    # Driver overtime: six columns (driver, blank, hours, blank, time, blank),
+    # with the same gray label fill used by the current printed form.
+    overtime_x = [68.031, 173.993, 287.344, 393.305, 506.656, 612.618, 725.969]
+    overtime_y = [855.217, 879.497, 902.721]
+    for row in range(2):
+        for col in (0, 2, 4):
+            svg.append(f'<rect x="{overtime_x[col]}" y="{overtime_y[row]}" width="{overtime_x[col + 1] - overtime_x[col]}" height="{overtime_y[row + 1] - overtime_y[row]}" fill="#cecece"/>')
+    for x in overtime_x:
+        svg.append(f'<line x1="{x}" y1="{overtime_y[0]}" x2="{x}" y2="{overtime_y[-1]}" stroke="#111" stroke-width="0.845"/>')
+    for y in overtime_y:
+        svg.append(f'<line x1="{overtime_x[0]}" y1="{y}" x2="{overtime_x[-1]}" y2="{y}" stroke="#111" stroke-width="0.845"/>')
+    overtime_labels = [
+        (73.310, 873.100, "駕駛1"), (292.622, 873.100, "加班時數1"), (511.934, 873.100, "起訖時間"),
+        (73.310, 896.852, "駕駛2"), (292.622, 896.852, "加班時數2"), (511.934, 896.852, "起訖時間"),
+    ]
+    for x, y, label in overtime_labels:
+        svg.append(f'<text x="{x}" y="{y}" text-anchor="start" font-family="DFKai-SB, BiauKai, serif" font-weight="400" font-size="16.890">{escape(label)}</text>')
+
     (public_dir / "dispatch-template.svg").write_text("\n".join(svg + ["</svg>"]), encoding="utf-8")
     (src_dir / "dispatch-template-layout.json").write_text(json.dumps(layout, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"Generated template for A1:F{max_row}: {public_dir / 'dispatch-template.svg'}")

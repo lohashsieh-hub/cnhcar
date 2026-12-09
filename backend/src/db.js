@@ -182,6 +182,7 @@ export async function initDb() {
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS medical_institution_id INTEGER REFERENCES medical_institutions(id)');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS medical_institution_name TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS payment_type TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS business_reason TEXT');
     await client.query('ALTER TABLE travel_requests ALTER COLUMN departure_location DROP NOT NULL');
     await client.query('ALTER TABLE travel_requests ALTER COLUMN contact_phone DROP NOT NULL');
     await client.query(`UPDATE travel_requests SET request_category = purpose WHERE request_category IS NULL`);
@@ -406,6 +407,7 @@ export async function initDb() {
         id SERIAL PRIMARY KEY,
         execution_id INTEGER NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
         leg_type TEXT NOT NULL CHECK (leg_type IN ('outbound','return')),
+        slot_no SMALLINT,
         vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
         driver_person_id INTEGER REFERENCES persons(id),
         assigned_driver_name TEXT,
@@ -427,18 +429,28 @@ export async function initDb() {
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS overtime_time TEXT');
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS co_passengers TEXT');
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS actual_time TEXT');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS actual_assignment_confirmed BOOLEAN NOT NULL DEFAULT FALSE');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS slot_no SMALLINT');
+    await client.query("UPDATE execution_legs SET slot_no=CASE WHEN leg_type='return' THEN 2 ELSE 1 END WHERE slot_no IS NULL");
+    await client.query('ALTER TABLE execution_legs ALTER COLUMN slot_no SET NOT NULL');
+    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS execution_legs_execution_slot_unique_idx ON execution_legs(execution_id,slot_no)');
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS execution_leg_dispatches (
         execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,
         dispatch_leg_id INTEGER NOT NULL REFERENCES dispatch_legs(id) ON DELETE CASCADE,
+        slot_no SMALLINT,
         active BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         PRIMARY KEY (execution_leg_id, dispatch_leg_id)
       );
     `);
+    await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS slot_no SMALLINT');
     await client.query('ALTER TABLE execution_leg_dispatches DROP CONSTRAINT IF EXISTS execution_leg_dispatches_dispatch_leg_id_key');
     await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE');
-    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS execution_leg_dispatches_active_unique_idx ON execution_leg_dispatches(dispatch_leg_id) WHERE active=TRUE');
+    await client.query("UPDATE execution_leg_dispatches eld SET slot_no=el.slot_no FROM execution_legs el WHERE el.id=eld.execution_leg_id AND eld.slot_no IS NULL");
+    await client.query('ALTER TABLE execution_leg_dispatches ALTER COLUMN slot_no SET NOT NULL');
+    await client.query('DROP INDEX IF EXISTS execution_leg_dispatches_active_unique_idx');
+    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS execution_leg_dispatches_active_unique_idx ON execution_leg_dispatches(dispatch_leg_id,slot_no) WHERE active=TRUE');
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS execution_leg_shares (
         execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,
@@ -493,8 +505,8 @@ export async function initDb() {
         ON CONFLICT (legacy_dispatch_id) DO NOTHING
       `);
       await client.query(`
-        INSERT INTO execution_legs (execution_id,leg_type,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time)
-        SELECT e.id,dl.leg_type,d.vehicle_id,d.driver_person_id,d.assigned_driver_name,dl.scheduled_start_time,dl.scheduled_end_time
+        INSERT INTO execution_legs (execution_id,leg_type,slot_no,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time)
+        SELECT e.id,dl.leg_type,CASE WHEN dl.leg_type='return' THEN 2 ELSE 1 END,d.vehicle_id,d.driver_person_id,d.assigned_driver_name,dl.scheduled_start_time,dl.scheduled_end_time
         FROM executions e
         JOIN dispatches d ON d.id=e.legacy_dispatch_id
         JOIN dispatch_legs dl ON dl.dispatch_id=d.id
@@ -502,8 +514,8 @@ export async function initDb() {
           AND e.execution_no IS NOT NULL
       `);
       await client.query(`
-        INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id)
-        SELECT el.id,dl.id FROM execution_legs el JOIN executions e ON e.id=el.execution_id JOIN dispatches d ON d.id=e.legacy_dispatch_id
+        INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id,slot_no)
+        SELECT el.id,dl.id,el.slot_no FROM execution_legs el JOIN executions e ON e.id=el.execution_id JOIN dispatches d ON d.id=e.legacy_dispatch_id
         JOIN dispatch_legs dl ON dl.dispatch_id=d.id AND dl.leg_type=el.leg_type
         WHERE NOT EXISTS (SELECT 1 FROM execution_leg_dispatches eld WHERE eld.dispatch_leg_id=dl.id)
       `);
