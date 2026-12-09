@@ -2,6 +2,9 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
+// Interpret SQL timestamps without a time zone as Taiwan wall-clock times.
+process.env.TZ = 'Asia/Taipei';
+
 const connectionString = process.env.NODE_ENV === 'test'
   ? (process.env.TEST_DATABASE_URL || 'postgresql://postgres:postgres@localhost:5433/cnhcar_test')
   : (process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/cnhcar');
@@ -12,6 +15,7 @@ if (process.env.NODE_ENV === 'test' && new URL(connectionString).pathname !== '/
 
 export const pool = new Pool({
   connectionString,
+  options: '-c timezone=Asia/Taipei',
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
@@ -575,6 +579,34 @@ export async function initDb() {
       );
     `);
 
+    // Earlier versions stored database-generated timestamps while PostgreSQL
+    // was in UTC. Shift only system-generated columns once; user-entered trip
+    // and request times are already Taiwan wall-clock values and stay intact.
+    await client.query(`CREATE TABLE IF NOT EXISTS taipei_time_schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT NOW())`);
+    const taipeiTimeMigration = await client.query('SELECT 1 FROM taipei_time_schema_migrations WHERE version=1');
+    if (!taipeiTimeMigration.rows.length) {
+      await client.query('BEGIN');
+      try {
+        const systemTimestampColumns = await client.query(`
+          SELECT table_name, column_name
+          FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND data_type = 'timestamp without time zone'
+            AND column_name = ANY($1::text[])
+            AND table_name <> 'taipei_time_schema_migrations'
+        `, [['created_at', 'updated_at', 'reviewed_at', 'started_at', 'completed_at', 'cancellation_requested_at', 'occurred_at']]);
+        for (const { table_name, column_name } of systemTimestampColumns.rows) {
+          const table = table_name.replace(/"/g, '""');
+          const column = column_name.replace(/"/g, '""');
+          await client.query(`UPDATE "${table}" SET "${column}" = "${column}" + INTERVAL '8 hours' WHERE "${column}" IS NOT NULL`);
+        }
+        await client.query('INSERT INTO taipei_time_schema_migrations(version) VALUES (1) ON CONFLICT DO NOTHING');
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      }
+    }
 
     const roleSeed = [
       ['申請人', 'applicant', '一般用車申請者'],

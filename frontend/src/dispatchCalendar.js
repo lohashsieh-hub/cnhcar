@@ -1,43 +1,81 @@
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+const taipeiDateTimeFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+function getTaipeiParts(value) {
+  if (typeof value === 'string') {
+    const match = value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/);
+    if (match) return {
+      year: Number(match[1]), month: Number(match[2]), day: Number(match[3]),
+      hour: Number(match[4] || 0), minute: Number(match[5] || 0), second: Number(match[6] || 0),
+      millisecond: Number((match[7] || '0').padEnd(3, '0')),
+    };
+  }
+  const date = value instanceof Date ? value : parseTaipeiInstant(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = Object.fromEntries(taipeiDateTimeFormatter.formatToParts(date).map(({ type, value: part }) => [type, part]));
+  return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour), minute: Number(parts.minute), second: Number(parts.second), millisecond: 0 };
+}
+
+function makeTaipeiDate(year, month, day, hour = 0, minute = 0, second = 0, millisecond = 0) {
+  return new Date(Date.UTC(year, month - 1, day, hour, minute, second, millisecond) - TAIPEI_OFFSET_MS);
+}
+
+export function parseTaipeiInstant(value) {
+  if (value instanceof Date) return value;
+  const text = String(value || '').trim();
+  if (!text) return new Date(Number.NaN);
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) return new Date(text);
+  const parts = getTaipeiParts(text);
+  return parts ? makeTaipeiDate(parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) : new Date(text);
+}
+
 export function addCalendarDays(value, amount) {
-  const next = new Date(value);
-  next.setDate(next.getDate() + amount);
-  return next;
+  const parts = getTaipeiParts(value);
+  if (!parts) return new Date(Number.NaN);
+  const shiftedDay = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + amount));
+  return makeTaipeiDate(shiftedDay.getUTCFullYear(), shiftedDay.getUTCMonth() + 1, shiftedDay.getUTCDate(), parts.hour, parts.minute, parts.second, parts.millisecond);
 }
 
 export function getWeekStart(value) {
-  const start = new Date(value);
-  start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-  return start;
+  const parts = getTaipeiParts(value);
+  if (!parts) return new Date(Number.NaN);
+  const weekday = new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
+  const monday = new Date(Date.UTC(parts.year, parts.month - 1, parts.day - ((weekday + 6) % 7)));
+  return makeTaipeiDate(monday.getUTCFullYear(), monday.getUTCMonth() + 1, monday.getUTCDate());
 }
 
 export function getCalendarDates(value, view) {
-  if (view !== 'week') return [new Date(value)];
+  if (view !== 'week') {
+    const parts = getTaipeiParts(value);
+    return parts ? [makeTaipeiDate(parts.year, parts.month, parts.day)] : [new Date(Number.NaN)];
+  }
   const monday = getWeekStart(value);
   return Array.from({ length: 7 }, (_, index) => addCalendarDays(monday, index));
 }
 
 export function getCalendarRange(dates) {
-  const start = new Date(dates[0]);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(dates[dates.length - 1]);
-  end.setHours(0, 0, 0, 0);
-  end.setDate(end.getDate() + 1);
+  const startParts = getTaipeiParts(dates[0]);
+  const endParts = getTaipeiParts(dates[dates.length - 1]);
+  const start = startParts ? makeTaipeiDate(startParts.year, startParts.month, startParts.day) : new Date(Number.NaN);
+  const end = endParts ? addCalendarDays(makeTaipeiDate(endParts.year, endParts.month, endParts.day), 1) : new Date(Number.NaN);
   return { start, end };
 }
 
 export function calendarDateKey(value) {
-  const date = new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const parts = getTaipeiParts(value);
+  return parts ? `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}` : '';
 }
 
 export function calendarDateLabel(value, options = {}) {
-  return new Intl.DateTimeFormat('zh-TW', { month: 'numeric', day: 'numeric', ...options }).format(value);
+  return new Intl.DateTimeFormat('zh-TW', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Taipei', ...options }).format(parseTaipeiInstant(value));
 }
 
 export function calendarTimeLabel(value) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '時間未設定' : new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+  const date = parseTaipeiInstant(value);
+  return Number.isNaN(date.getTime()) ? '\u6642\u9593\u672a\u8a2d\u5b9a' : new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' }).format(date);
 }
 
 export function getDispatchResourceId(dispatch, mode) {
@@ -45,11 +83,12 @@ export function getDispatchResourceId(dispatch, mode) {
 }
 
 export function overlapsCalendarDay(dispatch, date) {
-  const start = new Date(dispatch.scheduledStartTime);
-  const end = new Date(dispatch.scheduledEndTime);
+  const start = parseTaipeiInstant(dispatch.scheduledStartTime);
+  const end = parseTaipeiInstant(dispatch.scheduledEndTime);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return false;
-  const dayStart = new Date(date);
-  dayStart.setHours(0, 0, 0, 0);
+  const parts = getTaipeiParts(date);
+  if (!parts) return false;
+  const dayStart = makeTaipeiDate(parts.year, parts.month, parts.day);
   const dayEnd = addCalendarDays(dayStart, 1);
   return start < dayEnd && end > dayStart;
 }
@@ -58,8 +97,8 @@ export function selectCalendarDispatches(dispatches, requestsById, range, search
   const searchText = search.toLowerCase();
   return dispatches.filter((dispatch) => {
     const status = dispatch.tripStatus || dispatch.dispatchStatus;
-    const start = new Date(dispatch.scheduledStartTime);
-    const end = new Date(dispatch.scheduledEndTime);
+    const start = parseTaipeiInstant(dispatch.scheduledStartTime);
+    const end = parseTaipeiInstant(dispatch.scheduledEndTime);
     const request = requestsById.get(Number(dispatch.requestId));
     const text = `${dispatch.request_no || ''} ${dispatch.plate_no || ''} ${dispatch.driver_name || ''} ${request?.unit_name || ''} ${request?.purpose || ''} ${request?.departureLocation || ''} ${request?.destination || ''}`.toLowerCase();
     return ['assigned', 'in_progress', 'completed'].includes(status)
@@ -68,7 +107,6 @@ export function selectCalendarDispatches(dispatches, requestsById, range, search
       && text.includes(searchText);
   });
 }
-
 export function buildCalendarResources(mode, vehicles, persons, dispatches) {
   const known = mode === 'vehicle'
     ? vehicles.map((vehicle) => ({
@@ -104,5 +142,5 @@ export function getResourceDayEvents(dispatches, resourceId, mode, date) {
   return dispatches
     .filter((dispatch) => getDispatchResourceId(dispatch, mode) === String(resourceId))
     .filter((dispatch) => overlapsCalendarDay(dispatch, date))
-    .sort((first, second) => new Date(first.scheduledStartTime) - new Date(second.scheduledStartTime));
+    .sort((first, second) => parseTaipeiInstant(first.scheduledStartTime) - parseTaipeiInstant(second.scheduledStartTime));
 }

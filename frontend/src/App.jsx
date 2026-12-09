@@ -41,6 +41,7 @@ import {
   getCalendarDates,
   getCalendarRange,
   getResourceDayEvents,
+  parseTaipeiInstant,
   selectCalendarDispatches,
 } from './dispatchCalendar.js';
 import dispatchPrintLayout from './dispatch-template-layout.json';
@@ -117,13 +118,18 @@ function DateTimeSelect({ value = '', onChange, mode = 'schedule', minValue = ''
 }
 function getTaipeiDocumentDateTime(value) {
   if (!value) return { date: '', time: '' };
+  if (value instanceof Date) {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(value);
+    const part = (type) => parts.find((item) => item.type === type)?.value || '';
+    return { date: `${part('year')}-${part('month')}-${part('day')}`, time: `${part('hour')}:${part('minute')}` };
+  }
   const text = String(value);
   const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
   if (!hasTimezone) {
-    const match = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
-    return match ? { date: match[1], time: match[2] } : { date: text.slice(0, 10), time: formatClock(text) };
+    const match = text.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/);
+    return match ? { date: match[1], time: match[2] || '' } : { date: text.slice(0, 10), time: '' };
   }
-  const parsed = new Date(text);
+  const parsed = parseTaipeiInstant(text);
   if (Number.isNaN(parsed.getTime())) return { date: text.slice(0, 10), time: text.slice(11, 16) };
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(parsed);
   const part = (type) => parts.find((item) => item.type === type)?.value || '';
@@ -512,7 +518,7 @@ function TripRecordDialog({ execution, leg, onClose }) {
 }
 function formatDate(value, options = {}) {
   if (!value) return '未設定';
-  const date = new Date(value);
+  const date = parseTaipeiInstant(value);
   if (Number.isNaN(date.getTime())) return '未設定';
   return new Intl.DateTimeFormat('zh-TW', {
     month: 'numeric',
@@ -539,9 +545,8 @@ function formatTaipeiInterval(startValue, endValue) {
 }
 function toDateTimeInput(value) {
   if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const parts = getTaipeiDocumentDateTime(value);
+  return parts.date && parts.time ? `${parts.date}T${parts.time}` : '';
 }
 function formatAuditDetails(audit, vehicles = [], persons = []) {
   try {
@@ -627,7 +632,7 @@ function App() {
   const [driverLeaveForm, setDriverLeaveForm] = useState(emptyDriverLeaveForm);
   const [driverOvertimeForm, setDriverOvertimeForm] = useState(emptyDriverOvertimeForm);
   const [driverAttendance, setDriverAttendance] = useState([]);
-  const [attendanceYear, setAttendanceYear] = useState(String(new Date().getFullYear()));
+  const [attendanceYear, setAttendanceYear] = useState(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Taipei', year: 'numeric' }).format(new Date()));
   const [attendanceAllowances, setAttendanceAllowances] = useState({});
   const [attendanceMessage, setAttendanceMessage] = useState({ error: '', success: '' });
   const [savingAllowanceId, setSavingAllowanceId] = useState(null);
@@ -1153,7 +1158,7 @@ function App() {
   }
   async function submitDispatch(event, request) {
     event.preventDefault(); setDispatchError(''); setDispatchSuccess('');
-    if (new Date(dispatchForm.scheduledEndTime) <= new Date(dispatchForm.scheduledStartTime)) {
+    if (parseTaipeiInstant(dispatchForm.scheduledEndTime) <= parseTaipeiInstant(dispatchForm.scheduledStartTime)) {
       setDispatchError('\u6d3e\u8eca\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002'); return;
     }
     setSavingDispatch(true);
@@ -1303,7 +1308,7 @@ function App() {
     event.preventDefault();
     setReassignmentError('');
     setReassignmentSuccess('');
-    if (new Date(reassignmentForm.scheduledEndTime) <= new Date(reassignmentForm.scheduledStartTime)) {
+    if (parseTaipeiInstant(reassignmentForm.scheduledEndTime) <= parseTaipeiInstant(reassignmentForm.scheduledStartTime)) {
       setReassignmentError('\u6d3e\u8eca\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002');
       return;
     }
@@ -1468,7 +1473,7 @@ function App() {
     { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['date', 'drivers', 'overtime_type', 'hours', 'executionNo'], description: '僅列入已核准的加班資料。' },
     { key: 'driver', title: '駕駛執行清冊', rows: reportRowsFor('driver'), columns: reportColumns.driver, summaryKeys: ['date', 'drivers', 'executionNo', 'names', 'plates'], description: '查看駕駛執行派車的清冊。' },
   ];
-  const currentDate = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'full' }).format(new Date());
+  const currentDate = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'full', timeZone: 'Asia/Taipei' }).format(new Date());
   if (['/book', '/booking'].includes(window.location.pathname)) return <PublicBookingForm />;
   if (loading && !authUser) {
     return <main className="auth-shell"><section className="auth-panel"><span className="brand-mark"><CarFront size={22} /></span><p className="panel-kicker">FLEET OPERATIONS</p><h1>確認登入狀態</h1><p className="auth-subtitle">正在連線至公務車務系統…</p></section></main>;
@@ -2260,7 +2265,7 @@ function App() {
                     {selectedExecutionDispatch && selectedExecutionLegs.map((leg)=>{
                       const vehicle=vehicles.find((item)=>Number(item.id)===Number(selectedExecutionDispatch.vehicleId));
                       const canShare=vehicle?.vehicle_type==='\u5fa9\u5eb7\u5df4\u58eb';
-                      const peers=executionCandidates.filter((item)=>Number(item.dispatchId)!==Number(selectedExecutionDispatch.id)&&item.legType===leg.legType&&new Date(item.scheduledStartTime).getTime()===new Date(leg.scheduledStartTime).getTime()&&new Date(item.scheduledEndTime).getTime()===new Date(leg.scheduledEndTime).getTime());
+                      const peers=executionCandidates.filter((item)=>Number(item.dispatchId)!==Number(selectedExecutionDispatch.id)&&item.legType===leg.legType&&parseTaipeiInstant(item.scheduledStartTime).getTime()===parseTaipeiInstant(leg.scheduledStartTime).getTime()&&parseTaipeiInstant(item.scheduledEndTime).getTime()===parseTaipeiInstant(leg.scheduledEndTime).getTime());
                       const selectedPeerIds=executionCreateForm.sharedDispatchLegIds[leg.legType]||[];
                       const executionSlot=leg.legType==='outbound'?1:2;
                       return <fieldset className="form-field form-field-wide execution-share-group" key={leg.id}><legend>{`\u55ae\u865f ${executionSlot} \u00b7 ${leg.legType==='outbound'?'\u53bb\u7a0b':'\u56de\u7a0b'} \u00b7 ${selectedExecutionDispatch.request_no || `${'\u6d3e\u8eca\u55ae'} #${selectedExecutionDispatch.id}`}`}</legend>
@@ -2355,7 +2360,7 @@ function App() {
                   <div><span>派車狀態</span><StatusBadge status={status} /></div>
                   <div><span>車輛</span><strong>{dispatch.plate_no || '未指定'}</strong></div>
                   <div><span>駕駛</span><strong>{dispatch.driver_name || '未指定'}</strong></div>
-                  <div><span>預定時段</span><strong>{calendarDateLabel(new Date(dispatch.scheduledStartTime), { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledStartTime)} – {calendarDateLabel(new Date(dispatch.scheduledEndTime), { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledEndTime)}</strong></div>
+                  <div><span>預定時段</span><strong>{calendarDateLabel(dispatch.scheduledStartTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledStartTime)} – {calendarDateLabel(dispatch.scheduledEndTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledEndTime)}</strong></div>
                   <div><span>行程</span><strong>{request?.departureLocation || '中心'} → {request?.destination || '未提供'}</strong></div>
                   <div><span>用途／單位</span><strong>{request?.purpose || '未提供'} · {request?.unit_name || '未提供'}</strong></div>
                   {request?.contactPhone && <div><span>聯絡電話</span><strong>{request.contactPhone}</strong></div>}

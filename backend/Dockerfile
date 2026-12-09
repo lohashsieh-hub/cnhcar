@@ -1,6 +1,8 @@
 FROM node:22-alpine
 
+RUN apk add --no-cache tzdata
 ENV NODE_ENV=production
+ENV TZ=Asia/Taipei
 WORKDIR /app
 
 COPY package*.json ./
