@@ -274,19 +274,19 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .dispatch-request-list { display: grid; }
 .dispatch-request-item { border-top: 1px solid #edf0ec; }
 .dispatch-request-summary { min-height: 76px; display: grid; grid-template-columns: minmax(180px, 1.25fr) minmax(150px, 1fr) auto auto; align-items: center; gap: 16px; padding: 12px 0; }
-.pending-dispatch-panel .dispatch-request-summary { grid-template-columns: minmax(230px, 1.25fr) minmax(180px, 1fr) auto minmax(150px, auto); }
+.pending-dispatch-panel .dispatch-request-summary { grid-template-columns: minmax(230px, 1.25fr) minmax(180px, 1fr) auto minmax(150px, auto); min-height: 94px; }
 .dispatch-request-columns { display: grid; grid-template-columns: minmax(230px, 1.25fr) minmax(180px, 1fr) auto minmax(150px, auto); gap: 16px; padding: 9px 0 8px; border-bottom: 1px solid #edf0ec; color: #94a098; font-size: 9px; }
 .dispatch-request-columns span:last-child { text-align: right; }
 .dispatch-request-actions { display: flex; justify-content: flex-end; align-items: center; gap: 7px; }
 .dispatch-request-info { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.dispatch-request-info strong { overflow: hidden; color: #34453d; font-size: 11px; text-overflow: ellipsis; }
-.dispatch-request-info span { overflow: hidden; color: #89958e; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.dispatch-request-route { min-width: 0; display: flex; align-items: center; gap: 5px; color: #7e8b83; font-size: 10px; }
+.dispatch-request-info strong { overflow: hidden; color: #34453d; font-size: 15px; text-overflow: ellipsis; }
+.dispatch-request-info span { overflow: hidden; color: #748279; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.dispatch-request-route { min-width: 0; display: flex; align-items: center; gap: 5px; color: #68786e; font-size: 13px; }
 .dispatch-request-route span, .dispatch-request-route strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dispatch-request-route strong { color: #44554b; font-weight: 600; }
 .dispatch-request-route svg { flex: 0 0 auto; color: #a7b2aa; }
 .pending-dispatch-panel .dispatch-request-route { align-items: flex-start; flex-direction: column; gap: 4px; }
-.dispatch-request-summary .primary-action { min-height: 34px; padding: 0 10px; font-size: 10px; }
+.dispatch-request-summary .primary-action { min-height: 40px; padding: 0 12px; font-size: 13px; }
 
 .time-select-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .date-time-select { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -294,10 +294,10 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .pending-request-list { display: grid; }
 .pending-request-summary { min-height: 67px; display: grid; grid-template-columns: minmax(180px, 1.15fr) minmax(180px, 1fr) minmax(180px, 1fr) auto; align-items: center; gap: 16px; padding: 11px 0; border-top: 1px solid #edf0ec; }
 .pending-request-primary, .pending-request-time, .pending-request-details { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.pending-request-primary strong { color: #34453d; font-size: 13px; }
-.pending-request-primary span, .pending-request-time span, .pending-request-details span { overflow: hidden; color: #78877e; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.pending-request-time strong { overflow: hidden; color: #44554b; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.pending-request-summary .status-badge { font-size: 10px; }
+.pending-request-primary strong { color: #34453d; font-size: 16px; }
+.pending-request-primary span, .pending-request-time span, .pending-request-details span { overflow: hidden; color: #68786e; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.pending-request-time strong { overflow: hidden; color: #3e5146; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
+.pending-request-summary .status-badge { font-size: 12px; }
 .pending-full-list-button { min-height: 38px; display: flex; margin: 10px 0 0 auto; padding: 0 18px; background: #557d9b; }
 .pending-full-list-button:hover { background: #456d8a; }
 
@@ -354,7 +354,8 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .report-entry-copy strong { color: #34483c; font-size: 18px; }
 .report-entry-copy small { max-width: 220px; color: #7c8981; font-size: 13px; line-height: 1.55; }
 .report-entry-card > svg { display: none; }
-.reports-panel > .panel-heading .secondary-action { min-height: 34px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 1px solid #dfe7e0; border-radius: 7px; background: #fff; color: #4d755e; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.reports-panel > .panel-heading .secondary-action { min-height: 42px; display: inline-flex; align-items: center; gap: 7px; padding: 0 14px; border: 1px solid #dfe7e0; border-radius: 7px; background: #fff; color: #3c694f; font-size: 15px; font-weight: 700; white-space: nowrap; }
+.reports-panel > .panel-heading .secondary-action svg { width: 18px; height: 18px; }
 .reports-panel > .panel-heading .secondary-action:hover { border-color: #b9cbbd; background: #f7faf7; }
 .reports-panel > .panel-heading h2 { font-size: 22px; }
 .reports-panel > .panel-heading > div > p:not(.panel-kicker) { color: #65746b; font-size: 14px; }
@@ -545,6 +546,10 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .dispatch-request-route { grid-column: 1; }
   .dispatch-request-summary > .status-badge { grid-column: 1; grid-row: auto; justify-self: start; }
   .dispatch-request-actions { grid-column: 2; grid-row: 2 / span 2; flex-direction: column; align-items: stretch; }
+  .pending-queue-dialog-list .dispatch-request-summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .pending-queue-dialog-list .dispatch-request-info, .pending-queue-dialog-list .pending-queue-route { grid-column: 1 / -1; }
+  .pending-queue-dialog-list .dispatch-request-summary > .status-badge { grid-column: 1; grid-row: auto; }
+  .pending-queue-dialog-list .dispatch-request-actions { grid-column: 2; grid-row: auto; align-items: flex-end; }
   .date-time-select { grid-template-columns: 1fr; }
   .pending-request-summary { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
   .pending-request-primary, .pending-request-time, .pending-request-details { grid-column: 1; }
@@ -740,3 +745,19 @@ h3, .role-block h3 { font-size: 17px; line-height: 1.4; }
 .pending-queue-dialog { width: min(1040px, 94vw); max-height: min(90vh, 900px); }
 .pending-queue-dialog-list { display: grid; gap: 12px; max-height: calc(min(90vh, 900px) - 115px); overflow-y: auto; padding-right: 5px; }
 .pending-queue-dialog-list .dispatch-request-item { margin: 0; }
+.pending-queue-dialog-list .dispatch-request-summary { grid-template-columns: minmax(0, 2fr) minmax(155px, .8fr) auto auto; align-items: start; gap: 18px; padding: 16px 0; }
+.pending-queue-dialog-list .dispatch-request-info { align-self: stretch; }
+.pending-queue-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+.pending-queue-fields > div { min-width: 0; display: grid; gap: 3px; }
+.pending-queue-fields span, .pending-queue-route div > span { color: #718076; font-size: 12px; font-weight: 600; }
+.pending-queue-fields strong, .pending-queue-route div > strong { color: #34463b; font-size: 14px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; white-space: normal; }
+.pending-queue-dialog-list .pending-queue-route { align-items: flex-start; flex-direction: column; gap: 12px; padding-top: 1px; font-size: 14px; }
+.pending-queue-route > div { display: grid; gap: 3px; }
+.pending-dispatch-panel .dispatch-request-info strong { color: #34453d; font-size: 16px; }
+.pending-dispatch-panel .dispatch-request-info span { color: #68786e; font-size: 14px; }
+.pending-dispatch-panel .dispatch-request-route { color: #52645a; font-size: 14px; }
+.pending-dispatch-panel .dispatch-request-summary .primary-action { min-height: 40px; font-size: 13px; }
+.pending-dispatch-panel .dispatch-request-summary > .status-badge { font-size: 12px; }
+.pending-queue-fields span, .pending-queue-route div > span { font-size: 13px; }
+.pending-queue-fields strong, .pending-queue-route div > strong { font-size: 15px; }
+.pending-queue-dialog-list .dispatch-request-actions button { min-height: 38px; font-size: 13px; }

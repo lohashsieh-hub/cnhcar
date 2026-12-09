@@ -1432,7 +1432,10 @@ function App() {
     const linkedExecutions = [...new Set(legs.flatMap((l) => (l.sharedExecutions || []).map((x) => x.executionNo).filter(Boolean)))].join('\u3001');
     const shared1 = (legs[0]?.sharedExecutions || []).map((x)=>x.executionNo).join('\u3001');
     const shared2 = (legs[1]?.sharedExecutions || []).map((x)=>x.executionNo).join('\u3001');
-    const category = [...new Set(reqs.map((r)=>r.requestCategory || r.request_category).filter(Boolean))].join('\u3001');
+    const category = [...new Set(reqs.map((r) => {
+      const value = r.requestCategory || r.request_category || r.purpose;
+      return bookingCategoryLabels[value] || value;
+    }).filter(Boolean))].join('\u3001');
     const clinic = [...new Set(reqs.map((r)=>r.medicalInstitutionName || r.medical_institution_name).filter(Boolean))].join('\u3001');
     const reason = [...new Set(reqs.map((r)=>r.purpose || r.reason).filter(Boolean))].join('\u3001');
     return { executionNo: execution.executionNo, dispatchNos, date, startTime: String(outbound.scheduledStartTime || '').slice(11,16), unitNames, caseNos, names, drivers, plates, route, mileage, fee, fuel: legs.reduce((sum,l)=>sum+(Number(l.fuelLiters)||0),0), paperOvertime, linkedExecutions, shared1, shared2, category, clinic, reason, legs, keywordText: `${execution.executionNo} ${dispatchNos} ${caseNos} ${names} ${drivers}`.toLowerCase() };
@@ -1516,13 +1519,21 @@ function App() {
                         <article className="dispatch-request-item" key={request.id}>
                           <div className="dispatch-request-summary">
                             <div className="dispatch-request-info">
-                              <strong>{request.requestNo}</strong>
-                              <span>{request.unit_name || '未提供單位'} · {request.created_by_name || '申請人'} · {isSelfDrive ? `自駕（${request.selfDriveDriverName || request.self_drive_driver_name || '駕駛未填'}）` : '機關派駕'}</span>
-                              <span>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose} · {request.requestedVehicleType || request.requested_vehicle_type || '車種未指定'} · {request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'}{request.hasInfectiousDisease || request.has_infectious_disease ? ' · 傳染病' : ''}</span>
-                              {(request.residentName || request.resident_name) && <span>{request.medicalInstitutionName || request.medical_institution_name || request.destination} · {request.residentName || request.resident_name} · {({ public: '公費', private: '自費' })[request.paymentType || request.payment_type] || ''}</span>}
+                              <div className="pending-queue-fields">
+                                <div><span>派車單號</span><strong>{request.requestNo || '—'}</strong></div>
+                                <div><span>單位</span><strong>{request.unit_name || request.unitName || '未提供單位'}</strong></div>
+                                <div><span>申請人</span><strong>{request.created_by_name || '未提供申請人'}</strong></div>
+                                <div><span>類別</span><strong>{bookingCategoryLabels[request.requestCategory || request.request_category] || request.purpose || '未提供類別'}</strong></div>
+                                <div><span>車種</span><strong>{requestedVehicleType || '未指定車種'}</strong></div>
+                                <div><span>趟次／乘車人數</span><strong>{request.tripType === 'round_trip' || request.trip_type === 'round_trip' ? '來回' : '單趟'}／{request.passengerCount || request.passenger_count || 1} 人</strong></div>
+                                {isSelfDrive && <div><span>自駕駕駛</span><strong>{request.selfDriveDriverName || request.self_drive_driver_name || request.created_by_name || '未提供'}</strong></div>}
+                                {(request.residentName || request.resident_name) && <div><span>住民</span><strong>{request.residentName || request.resident_name}</strong></div>}
+                                {(request.medicalInstitutionName || request.medical_institution_name) && <div><span>醫療院所</span><strong>{request.medicalInstitutionName || request.medical_institution_name}</strong></div>}
+                                {(request.paymentType || request.payment_type) && <div><span>費用類別</span><strong>{({ public: '公費', private: '自費' })[request.paymentType || request.payment_type] || request.paymentType || request.payment_type}</strong></div>}
+                                {(request.hasInfectiousDisease || request.has_infectious_disease) && <div><span>傳染病</span><strong>是</strong></div>}
+                              </div>
                             </div>
-                            <div className="dispatch-request-route"><strong>{request.destination || '目的地未提供'}</strong><span>{formatDate(request.startTime)} 至 {formatDate(request.endTime)}</span></div>
-                            <StatusBadge status="pending_assignment" />
+                            <div className="dispatch-request-route pending-queue-route"><div><span>目的地</span><strong>{request.destination || '未提供目的地'}</strong></div><div><span>用車時間</span><strong>{formatTaipeiInterval(request.startTime, request.endTime)}</strong></div></div><StatusBadge status="pending_assignment" />
                             <div className="dispatch-request-actions">
                               <button className="primary-action" type="button" onClick={() => isExpanded ? setAssigningRequestId(null) : openDispatchForm(request)}>
                                 {isExpanded ? <X size={15} /> : <Truck size={15} />}{isExpanded ? '取消' : '安排派車'}
