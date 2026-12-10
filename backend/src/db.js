@@ -161,7 +161,6 @@ export async function initDb() {
         end_time TIMESTAMP NOT NULL,
         departure_location TEXT NOT NULL,
         destination TEXT NOT NULL,
-        passenger_count INTEGER NOT NULL,
         contact_phone TEXT NOT NULL,
         notes TEXT,
         paper_status TEXT NOT NULL DEFAULT 'not_submitted',
@@ -174,7 +173,6 @@ export async function initDb() {
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requester_name TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS case_no TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS request_category TEXT');
-    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS trip_type TEXT NOT NULL DEFAULT \'single\'');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS has_infectious_disease BOOLEAN NOT NULL DEFAULT FALSE');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS self_drive_driver_name TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS requested_vehicle_type TEXT');
@@ -200,7 +198,6 @@ export async function initDb() {
         end_time TIMESTAMP NOT NULL,
         departure_location TEXT NOT NULL,
         destination TEXT NOT NULL,
-        passenger_count INTEGER NOT NULL CHECK (passenger_count > 0),
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW(),
         UNIQUE (request_id, leg_type)
@@ -251,13 +248,15 @@ export async function initDb() {
       );
     `);
 
+    // Remove retired booking attributes and their stored historical values.
+    await client.query('ALTER TABLE travel_request_legs DROP COLUMN IF EXISTS passenger_count');
+    await client.query('ALTER TABLE travel_requests DROP COLUMN IF EXISTS passenger_count, DROP COLUMN IF EXISTS trip_type');
     await client.query(`
-      INSERT INTO travel_request_legs (request_id, leg_type, start_time, end_time, departure_location, destination, passenger_count)
-      SELECT r.id, 'outbound', r.start_time, r.end_time, r.departure_location, r.destination, r.passenger_count
+      INSERT INTO travel_request_legs (request_id, leg_type, start_time, end_time, departure_location, destination)
+      SELECT r.id, 'outbound', r.start_time, r.end_time, r.departure_location, r.destination
       FROM travel_requests r
       WHERE NOT EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id = r.id AND l.leg_type = 'outbound')
     `);
-    await client.query(`UPDATE travel_requests r SET trip_type='round_trip' WHERE trip_type='single' AND EXISTS (SELECT 1 FROM travel_request_legs l WHERE l.request_id=r.id AND l.leg_type='return')`);
 
     await client.query(`
       INSERT INTO dispatches (request_id,dispatch_status,notes)
