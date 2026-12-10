@@ -1446,26 +1446,33 @@ function App() {
     const reqs = [...new Map(dispatchesForExecution.flatMap((d) => d.requests || []).map((r) => [Number(r.id), { ...requestsById.get(Number(r.id)), ...r }])).values()];
     const outbound = legs.find((leg) => leg.legType === 'outbound') || legs[0] || {};
     const date = String(outbound.scheduledStartTime || legs[0]?.scheduledStartTime || '').slice(0,10);
-    const unitNames = [...new Set(reqs.map((r) => r.unitName || r.unit_name).filter(Boolean))].join('?');
-    const caseNos = [...new Set(reqs.map((r) => r.caseNo || r.case_no).filter(Boolean))].join('?');
-    const names = [...new Set(reqs.map((r) => r.residentName || r.resident_name || r.passengerName || r.passenger_name).filter(Boolean))].join('?');
-    const dispatchNos = [...new Set(dispatchesForExecution.map((d) => d.requestNo || d.request_no).filter(Boolean))].join('?');
-    const drivers = [...new Set(legs.map((l) => l.driverName).filter(Boolean))].join('?');
-    const plates = [...new Set(legs.map((l) => l.plateNo).filter(Boolean))].join('?');
-    const route = [...new Set(dispatchesForExecution.map((d) => `${d.departureLocation || ''} ? ${d.destination || ''}`).filter((v) => v !== ' ? '))].join('?');
+    const uniqueJoined = (values) => [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))].join('、');
+    const tripStartTime = getTaipeiDocumentDateTime(outbound.scheduledStartTime).time;
+    const tripEndTime = getTaipeiDocumentDateTime(outbound.scheduledEndTime).time;
+    const tripTime = [tripStartTime, tripEndTime].filter(Boolean).join('–');
+    const unitNames = uniqueJoined(reqs.map((r) => r.unitName || r.unit_name));
+    const caseNos = uniqueJoined(reqs.map((r) => r.caseNo || r.case_no));
+    const names = uniqueJoined(reqs.map((r) => r.residentName || r.resident_name || r.passengerName || r.passenger_name));
+    const dispatchNos = uniqueJoined(dispatchesForExecution.map((d) => d.requestNo || d.request_no));
+    const drivers = uniqueJoined(legs.map((l) => l.driverName));
+    const plates = uniqueJoined(legs.map((l) => l.plateNo));
+    const route = uniqueJoined(dispatchesForExecution.map((d) => {
+      const departure = String(d.departureLocation || '').trim();
+      const destination = String(d.destination || '').trim();
+      return departure && destination ? `${departure} → ${destination}` : departure || destination;
+    }));
     const mileage = legs.reduce((sum,l) => sum + (l.startMileage != null && l.endMileage != null ? Math.max(0, Number(l.endMileage)-Number(l.startMileage)) : 0),0);
     const fee = legs.reduce((sum,l) => sum + (Number(l.transportFee)||0),0);
     const paperOvertime = legs.reduce((sum,l) => sum + (Number(l.overtimeHours)||0),0);
-    const linkedExecutions = [...new Set(legs.flatMap((l) => (l.sharedExecutions || []).map((x) => x.executionNo).filter(Boolean)))].join('\u3001');
-    const shared1 = (legs[0]?.sharedExecutions || []).map((x)=>x.executionNo).join('\u3001');
-    const shared2 = (legs[1]?.sharedExecutions || []).map((x)=>x.executionNo).join('\u3001');
+    const coPassenger1 = legs[0]?.coPassengers || '';
+    const coPassenger2 = legs[1]?.coPassengers || '';
     const category = [...new Set(reqs.map((r) => {
       const value = r.requestCategory || r.request_category || r.purpose;
       return bookingCategoryLabels[value] || value;
     }).filter(Boolean))].join('\u3001');
-    const clinic = [...new Set(reqs.map((r)=>r.medicalInstitutionName || r.medical_institution_name).filter(Boolean))].join('\u3001');
-    const reason = [...new Set(reqs.map((r)=>r.purpose || r.reason).filter(Boolean))].join('\u3001');
-    return { executionNo: execution.executionNo, dispatchNos, date, startTime: String(outbound.scheduledStartTime || '').slice(11,16), unitNames, caseNos, names, drivers, plates, route, mileage, fee, fuel: legs.reduce((sum,l)=>sum+(Number(l.fuelLiters)||0),0), paperOvertime, linkedExecutions, shared1, shared2, category, clinic, reason, legs, keywordText: `${execution.executionNo} ${dispatchNos} ${caseNos} ${names} ${drivers}`.toLowerCase() };
+    const clinic = uniqueJoined(reqs.map((r)=>r.medicalInstitutionName || r.medical_institution_name));
+    const reason = uniqueJoined(reqs.map((r)=>r.businessReason || r.business_reason || r.purpose || r.reason));
+    return { executionNo: execution.executionNo, dispatchNos, date, tripTime, unitNames, caseNos, names, drivers, plates, route, mileage, fee, fuel: legs.reduce((sum,l)=>sum+(Number(l.fuelLiters)||0),0), paperOvertime, coPassenger1, coPassenger2, category, clinic, reason, legs, keywordText: `${execution.executionNo} ${dispatchNos} ${caseNos} ${names} ${drivers}`.toLowerCase() };
   });
   const reportRowsFor = (key) => reportBaseRows.filter((row) => {
     const f=reportFilters[key];
@@ -1480,17 +1487,17 @@ function App() {
   const overtimeReportRows = driverOvertime.filter((row) => row.status === 'approved').map((row) => {
     const execution = executions.find((e) => Number(e.id) === Number(row.execution_id));
     const base = reportBaseRows.find((r) => r.executionNo === (row.execution_no || execution?.executionNo));
-    return { ...row, executionNo: row.execution_no || execution?.executionNo || '', dispatchNos: base?.dispatchNos || '', unitNames: base?.unitNames || '', caseNos: base?.caseNos || '', names: base?.names || '', drivers: row.driver_name || '', plates: base?.plates || '', route: base?.route || '', date: String(row.work_date||'').slice(0,10) };
+    return { ...row, executionNo: row.execution_no || execution?.executionNo || '', dispatchNos: base?.dispatchNos || '', unitNames: base?.unitNames || '', caseNos: base?.caseNos || '', names: base?.names || '', drivers: row.driver_name || '', plates: base?.plates || '', route: base?.route || '', category: base?.category || '', clinic: base?.clinic || '', reason: base?.reason || '', tripTime: base?.tripTime || '', overtimeTimeRange: `${formatClock(row.start_time)}–${formatClock(row.end_time)}`, date: String(row.work_date||'').slice(0,10) };
   });
-  const reportLabels = { executionNo:'\u57f7\u884c\u55ae\u865f',dispatchNos:'\u6d3e\u8eca\u55ae\u865f',unitNames:'\u55ae\u4f4d',date:'\u7528\u8eca\u65e5\u671f',startTime:'\u8d77\u59cb\u6642\u9593',category:'\u985e\u5225',caseNos:'\u4f4f\u6c11\u6848\u865f',names:'\u4f4f\u6c11',clinic:'\u91ab\u7642\u9662\u6240',reason:'\u4e8b\u7531',route:'\u5730\u9ede',shared1:'\u5171\u4e58 1',shared2:'\u5171\u4e58 2',drivers:'\u99d5\u99db',plates:'\u8eca\u865f',mileage:'\u91cc\u7a0b\u6578',fee:'\u4ea4\u901a\u8cbb',fuel:'\u52a0\u6cb9\u6578',paperOvertime:'\u52a0\u73ed\u6642\u6578',start_time:'\u8d77\u59cb\u6642\u9593',overtime_type:'\u52a0\u73ed\u985e\u5225',hours:'\u52a0\u73ed\u6642\u6578'};
+  const reportLabels = { executionNo:'\u57f7\u884c\u55ae\u865f',dispatchNos:'\u6d3e\u8eca\u55ae\u865f',unitNames:'\u55ae\u4f4d',date:'\u7528\u8eca\u65e5\u671f',tripTime:'\u8d77\u8a16\u6642\u9593',category:'\u985e\u5225',caseNos:'\u6848\u865f',names:'\u4f4f\u6c11',clinic:'\u91ab\u7642\u9662\u6240',reason:'\u4e8b\u7531',route:'\u5730\u9ede',coPassenger1:'\u5171\u4e581',coPassenger2:'\u5171\u4e582',drivers:'\u99d5\u99db',plates:'\u8eca\u865f',mileage:'\u91cc\u7a0b\u6578',fee:'\u4ea4\u901a\u8cbb',fuel:'\u52a0\u6cb9\u6578',paperOvertime:'\u52a0\u73ed\u6642\u6578',hours:'\u52a0\u73ed\u6642\u6578',overtimeTimeRange:'\u8d77\u8a16\u6642\u9593'};
   const reportColumns = Object.fromEntries(Object.entries({
-    execution:['executionNo','dispatchNos','unitNames','date','startTime','category','caseNos','names','clinic','reason','route','shared1','shared2','drivers','plates','mileage','fee','fuel','paperOvertime'],
-    traffic:['dispatchNos','executionNo','unitNames','date','startTime','category','caseNos','names','clinic','route','shared1','shared2','fee'],
-    overtime:['dispatchNos','executionNo','unitNames','date','start_time','overtime_type','names','clinic','reason','route','drivers','hours'],
-    driver:['executionNo','drivers','dispatchNos','date','startTime','names','clinic','reason','route','plates','mileage','paperOvertime'],
+    execution:['dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','route','coPassenger1','coPassenger2','drivers','plates','mileage','fee','fuel','paperOvertime'],
+    traffic:['dispatchNos','unitNames','date','tripTime','category','caseNos','names','clinic','route','coPassenger1','coPassenger2','fee'],
+    overtime:['dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','route','drivers','hours','overtimeTimeRange'],
+    driver:['executionNo','drivers','dispatchNos','date','tripTime','names','clinic','reason','route','plates','mileage','paperOvertime'],
   }).map(([name,keys])=>[name,keys.map((key)=>({header:reportLabels[key],key}))]));
   const reportSections = [
-    { key: 'execution', title: '派車總表', rows: reportRowsFor('execution'), columns: reportColumns.execution, summaryKeys: ['date', 'executionNo', 'unitNames', 'names', 'drivers'], description: '查看已完成派車的執行資料。' },
+    { key: 'execution', title: '派車單執行總表', rows: reportRowsFor('execution'), columns: reportColumns.execution, summaryKeys: ['date', 'executionNo', 'unitNames', 'names', 'drivers'], description: '查看已完成派車的執行資料。' },
     { key: 'traffic', title: '交通費清冊', rows: reportRowsFor('traffic').filter((row) => row.fee > 0), columns: reportColumns.traffic, summaryKeys: ['date', 'dispatchNos', 'unitNames', 'names', 'fee'], description: '查看派車交通費資料。' },
     { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['date', 'drivers', 'overtime_type', 'hours', 'executionNo'], description: '僅列入已核准的加班資料。' },
     { key: 'driver', title: '駕駛執行清冊', rows: reportRowsFor('driver'), columns: reportColumns.driver, summaryKeys: ['date', 'drivers', 'executionNo', 'names', 'plates'], description: '查看駕駛執行派車的清冊。' },
