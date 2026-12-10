@@ -16,6 +16,7 @@ import {
   Database,
   DollarSign,
   Fuel,
+  Filter,
   History,
   KeyRound,
   LayoutDashboard,
@@ -125,6 +126,10 @@ function getTaipeiDocumentDateTime(value) {
 function formatRocDate(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
   return match ? `${Number(match[1]) - 1911}年${Number(match[2])}月${Number(match[3])}日` : value || '—';
+}
+function formatRocDateSlash(value) {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? `民國${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '—';
 }
 function formatRocDateInput(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -554,8 +559,8 @@ function formatTaipeiInterval(startValue, endValue) {
   const start = getTaipeiDocumentDateTime(startValue);
   const end = getTaipeiDocumentDateTime(endValue);
   const shortDate = (value) => {
-    const match = value.match(/^\d{4}-(\d{2})-(\d{2})$/);
-    return match ? `${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : value;
+    const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return match ? `民國${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '日期未設定';
   };
   if (!start.date) return '\u2014';
   if (!end.date || !end.time) return `${shortDate(start.date)} ${start.time}`.trim();
@@ -746,6 +751,7 @@ function App() {
   const [cancelingDispatchId, setCancelingDispatchId] = useState(null);
   const [calendarDate, setCalendarDate] = useState(() => addCalendarDays(new Date(), 1));
   const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarFiltersOpen, setCalendarFiltersOpen] = useState(false);
   const [calendarFilters, setCalendarFilters] = useState({ requestNo: '', unit: '', vehicleId: '' });
   const [selectedCalendarDispatch, setSelectedCalendarDispatch] = useState(null);
   const [selectedTripRecord, setSelectedTripRecord] = useState(null);
@@ -2235,7 +2241,7 @@ function App() {
                 <div className="panel-heading dispatch-calendar-heading">
                   <div><p className="panel-kicker">DISPATCH ASSIGNMENTS</p><h2>已派車 <span className="heading-count">{filteredDispatches.length}</span></h2></div>
                   {canOperateFleet && <div className="calendar-view-toggle" role="group" aria-label="Dispatch calendar view">
-                    <button className={calendarOpen ? 'selected' : ''} type="button" onClick={() => { setCalendarDate(addCalendarDays(new Date(), 1)); setCalendarOpen(true); }}><CalendarDays size={15} />{"\u65e5\u66c6"}</button>
+                    <button className={calendarOpen ? 'selected' : ''} type="button" onClick={() => { setCalendarDate(addCalendarDays(new Date(), 1)); setCalendarFiltersOpen(false); setCalendarOpen(true); }}><CalendarDays size={15} />{"\u65e5\u66c6"}</button>
                   </div>}
                 </div>
                 <div className="request-filter-bar" aria-label="已派車篩選條件">
@@ -2425,15 +2431,15 @@ function App() {
         <div className="edit-dialog-backdrop calendar-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setCalendarOpen(false); }}>
           <section className="edit-dialog assigned-calendar-dialog" role="dialog" aria-modal="true" aria-labelledby="assigned-calendar-title">
             <div className="panel-heading">
-              <div><p className="panel-kicker">DISPATCH ASSIGNMENTS</p><h2 id="assigned-calendar-title">{"\u5df2\u6d3e\u8eca\u65e5\u66c6"} <span className="heading-count">{calendarDispatches.length}</span></h2><p>{"\u4f9d\u65e5\u671f\u67e5\u770b\u99d5\u99db\u3001\u8eca\u8f1b\u8207\u884c\u7a0b\u3002"}</p></div>
+              <div><p className="panel-kicker">DAILY DISPATCH</p><h2 id="assigned-calendar-title">當日派車安排</h2></div>
               <button className="icon-button" type="button" aria-label={"\u95dc\u9589\u5df2\u6d3e\u8eca\u65e5\u66c6"} onClick={() => setCalendarOpen(false)}><X size={18} /></button>
             </div>
-            <div className="calendar-dialog-filters" aria-label={"\u65e5\u66c6\u7be9\u9078\u689d\u4ef6"}>
+            {calendarFiltersOpen && <div className="calendar-dialog-filters" id="calendar-dialog-filters" aria-label={"\u65e5\u66c6\u7be9\u9078\u689d\u4ef6"}>
               <label><span>{"\u6d3e\u8eca\u55ae"}</span><input className="form-control" value={calendarFilters.requestNo} onChange={(event) => setCalendarFilters((current) => ({ ...current, requestNo: event.target.value }))} placeholder={"\u8f38\u5165\u6d3e\u8eca\u55ae\u865f"} /></label>
               <label><span>{"\u55ae\u4f4d"}</span><select className="form-select" value={calendarFilters.unit} onChange={(event) => setCalendarFilters((current) => ({ ...current, unit: event.target.value }))}><option value="">{"\u5168\u90e8\u55ae\u4f4d"}</option>{[...new Set(requests.map((request) => request.unit_name || request.unitName).filter(Boolean))].sort().map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select></label>
               <label><span>{"\u8eca\u8f1b"}</span><select className="form-select" value={calendarFilters.vehicleId} onChange={(event) => setCalendarFilters((current) => ({ ...current, vehicleId: event.target.value }))}><option value="">{"\u5168\u90e8\u8eca\u8f1b"}</option>{vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plateNo || vehicle.plate_no}</option>)}</select></label>
               <button type="button" className="request-filter-reset" onClick={() => setCalendarFilters({ requestNo: '', unit: '', vehicleId: ''})}>{"\u6e05\u9664\u7be9\u9078"}</button>
-            </div>
+            </div>}
             <div className="calendar-toolbar calendar-dialog-toolbar">
               <div className="calendar-date-navigation">
                 <button className="calendar-nav-button" type="button" aria-label={"\u524d\u4e00\u5929"} onClick={() => setCalendarDate((current) => addCalendarDays(current, -1))}><ChevronLeft size={18} /></button>
@@ -2441,21 +2447,32 @@ function App() {
                 <button className="calendar-nav-button" type="button" aria-label={"\u5f8c\u4e00\u5929"} onClick={() => setCalendarDate((current) => addCalendarDays(current, 1))}><ChevronRight size={18} /></button>
                 <strong>{calendarPeriodLabel}</strong>
               </div>
+              <button className={`calendar-filter-toggle ${calendarFiltersOpen ? 'selected' : ''}`} type="button" aria-expanded={calendarFiltersOpen} aria-controls="calendar-dialog-filters" onClick={() => setCalendarFiltersOpen((open) => !open)}><Filter size={15} />篩選</button>
             </div>
             {loading ? <div className="loading-lines"><span /><span /></div> : calendarDispatches.length ? (
-              <div className="calendar-day-list">
-                {calendarDispatches.map((dispatch) => {
-                  const request = requestsById.get(Number(dispatch.requestId));
-                  const status = dispatch.tripStatus || dispatch.dispatchStatus;
-                  const route = [request?.departureLocation, request?.destination].filter(Boolean).join(' \u2192 ') || '\u672a\u63d0\u4f9b\u5730\u9ede';
-                  return <button className={`calendar-dispatch-card status-${status}`} type="button" key={dispatch.id} onClick={() => setSelectedCalendarDispatch(dispatch)}>
-                    <div className="calendar-dispatch-card-heading"><strong>{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</strong><StatusBadge status={status} /></div>
-                    <div className="calendar-dispatch-card-time"><CalendarDays size={16} /><span>{formatTaipeiInterval(dispatch.scheduledStartTime, dispatch.scheduledEndTime)}</span></div>
-                    <div className="calendar-dispatch-card-assignments"><span><UserRound size={16} /><span>{"\u99d5\u99db"}</span><strong>{dispatch.driver_name || '\u672a\u6307\u5b9a'}</strong></span><span><CarFront size={16} /><span>{"\u8eca\u8f1b"}</span><strong>{dispatch.plate_no || '\u672a\u6307\u5b9a'}</strong></span></div>
-                    <div className="calendar-dispatch-card-route"><Route size={16} /><span>{route}</span></div>
-                    {(request?.unit_name || request?.unitName) && <div className="calendar-dispatch-card-unit">{"\u55ae\u4f4d"}{request.unit_name || request.unitName}</div>}
-                  </button>;
-                })}
+              <div className="calendar-summary-table" role="table" aria-label="當日派車摘要">
+                <div className="calendar-summary-head" role="row">
+                  {['日期', '時間', '住民／事由', '單位', '駕駛', '車輛', '地點'].map((label) => <span role="columnheader" key={label}>{label}</span>)}
+                </div>
+                <div className="calendar-summary-body" role="rowgroup">
+                  {calendarDispatches.map((dispatch) => {
+                    const request = requestsById.get(Number(dispatch.requestId));
+                    const start = getTaipeiDocumentDateTime(dispatch.scheduledStartTime);
+                    const end = getTaipeiDocumentDateTime(dispatch.scheduledEndTime);
+                    const resident = request?.residentName || request?.resident_name;
+                    const reason = request?.businessReason || request?.business_reason;
+                    const residentOrReason = resident ? `住民：${resident}` : (reason || request?.purpose || '—');
+                    const departure = request?.departureLocation || request?.departure_location || '中心';
+                    const destination = request?.destination || '未提供地點';
+                    const route = `${departure} → ${destination}`;
+                    const dateLabel = formatRocDateSlash(start.date);
+                    const timeLabel = [start.time, end.time].filter(Boolean).join('–') || '未設定';
+                    const openDetails = () => setSelectedCalendarDispatch(dispatch);
+                    return <div className="calendar-summary-row" role="row" tabIndex={0} key={dispatch.id} onClick={openDetails} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openDetails(); } }} aria-label={`查看完整內容：${dateLabel} ${timeLabel}`}>
+                      {[dateLabel, timeLabel, residentOrReason, request?.unit_name || request?.unitName || '—', dispatch.driverName || dispatch.driver_name || '未指定', dispatch.plate_no || dispatch.plateNo || '未指定', route].map((value, index) => <span role="cell" key={index}>{value}</span>)}
+                    </div>;
+                  })}
+                </div>
               </div>
             ) : <EmptyState title={"\u6b64\u65e5\u671f\u6c92\u6709\u6d3e\u8eca\u5b89\u6392"} message={"\u53ef\u5207\u63db\u65e5\u671f\uff0c\u6216\u8abf\u6574\u6d3e\u8eca\u55ae\u3001\u55ae\u4f4d\u8207\u8eca\u8f1b\u7be9\u9078\u689d\u4ef6\u3002"} />}
           </section>
@@ -2468,6 +2485,9 @@ function App() {
               const dispatch = selectedCalendarDispatch;
               const request = requestsById.get(Number(dispatch.requestId));
               const status = dispatch.tripStatus || dispatch.dispatchStatus;
+              const requestCategory = request?.requestCategory || request?.request_category;
+              const resident = request?.residentName || request?.resident_name;
+              const reason = request?.businessReason || request?.business_reason;
               const canChangeSchedule = canOperateFleet && status !== 'completed';
               return <>
                 <div className="panel-heading">
@@ -2480,9 +2500,19 @@ function App() {
                   <div><span>駕駛</span><strong>{dispatch.driver_name || '未指定'}</strong></div>
                   <div><span>預定時段</span><strong>{calendarDateLabel(dispatch.scheduledStartTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledStartTime)} – {calendarDateLabel(dispatch.scheduledEndTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledEndTime)}</strong></div>
                   <div><span>行程</span><strong>{request?.departureLocation || '中心'} → {request?.destination || '未提供'}</strong></div>
-                  <div><span>用途／單位</span><strong>{request?.purpose || '未提供'} · {request?.unit_name || '未提供'}</strong></div>
-                  {request?.contactPhone && <div><span>聯絡電話</span><strong>{request.contactPhone}</strong></div>}
-                  {request?.notes && <div><span>派車單備註</span><strong>{request.notes}</strong></div>}
+                  <div><span>類別</span><strong>{bookingCategoryLabels[requestCategory] || request?.purpose || '未提供'}</strong></div>
+                  <div><span>單位</span><strong>{request?.unit_name || request?.unitName || '未提供'}</strong></div>
+                  <div><span>住民</span><strong>{resident || '—'}</strong></div>
+                  <div><span>事由</span><strong>{reason || '—'}</strong></div>
+                  <div><span>住民案號</span><strong>{request?.caseNo || request?.case_no || '—'}</strong></div>
+                  <div><span>申請人</span><strong>{request?.requesterName || request?.requester_name || request?.created_by_name || '—'}</strong></div>
+                  <div><span>醫療院所</span><strong>{request?.medicalInstitutionName || request?.medical_institution_name || '—'}</strong></div>
+                  <div><span>費用類別</span><strong>{({ public: '公費', private: '自費' })[request?.paymentType || request?.payment_type] || '—'}</strong></div>
+                  <div><span>聯絡電話</span><strong>{request?.contactPhone || request?.contact_phone || '—'}</strong></div>
+                  <div><span>自駕駕駛</span><strong>{request?.selfDriveDriverName || request?.self_drive_driver_name || '—'}</strong></div>
+                  <div><span>需求車種</span><strong>{request?.requestedVehicleType || request?.requested_vehicle_type || '—'}</strong></div>
+                  {request?.hasInfectiousDisease !== undefined || request?.has_infectious_disease !== undefined ? <div><span>傳染病</span><strong>{request?.hasInfectiousDisease || request?.has_infectious_disease ? '是' : '否'}</strong></div> : null}
+                  <div><span>派車單備註</span><strong>{request?.notes || '—'}</strong></div>
                 </div>
                 {canChangeSchedule && <div className="edit-dialog-footer">
                   <span>重排會套用既有資源及時段衝突檢查。</span>
