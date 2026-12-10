@@ -129,11 +129,11 @@ function formatRocDate(value) {
 }
 function formatRocDateSlash(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return match ? `民國${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '—';
+  return match ? `${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '—';
 }
 function formatRocDateInput(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return match ? `民國${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '';
+  return match ? `${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '';
 }
 function parseRocDate(value) {
   const match = String(value || '').trim().match(/^(?:民國\s*)?(\d{1,4})\s*(?:年|[./-])\s*(\d{1,2})\s*(?:月|[./-])\s*(\d{1,2})\s*日?$/);
@@ -145,7 +145,7 @@ function parseRocDate(value) {
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return '';
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
-function RocDatePicker({ value = '', onChange, required = false, ariaLabel = '選擇民國日期' }) {
+function RocDatePicker({ value = '', onChange, required = false, ariaLabel = '選擇日期' }) {
   const rootRef = useRef(null); const popupRef = useRef(null); const inputRef = useRef(null);
   const [text, setText] = useState(formatRocDateInput(value));
   const [editing, setEditing] = useState(false);
@@ -163,7 +163,7 @@ function RocDatePicker({ value = '', onChange, required = false, ariaLabel = '�
   const publishText = (nextText) => {
     setText(nextText);
     const parsed = parseRocDate(nextText);
-    inputRef.current?.setCustomValidity(!nextText || parsed ? '' : '請輸入有效的民國日期，例如 115/12/10');
+    inputRef.current?.setCustomValidity(!nextText || parsed ? '' : '請輸入有效日期，例如 115/12/10');
     onChange(parsed);
     if (parsed) setViewMonth(new Date(`${parsed}T00:00:00`));
   };
@@ -172,11 +172,11 @@ function RocDatePicker({ value = '', onChange, required = false, ariaLabel = '�
   const firstWeekday = new Date(monthYear, monthIndex, 1).getDay();
   const calendarCells = Array.from({ length: 42 }, (_, index) => new Date(monthYear, monthIndex, index - firstWeekday + 1));
   const selected = value ? new Date(`${value}T00:00:00`) : null;
-  const calendar = open && typeof document !== 'undefined' ? createPortal(<div className="roc-calendar-popover" ref={popupRef} role="dialog" aria-label="民國日期選擇器" style={{ top: popupPosition.top, left: popupPosition.left }}>
-    <div className="roc-calendar-heading"><button type="button" aria-label="上一個月" onClick={() => setViewMonth(new Date(monthYear, monthIndex - 1, 1))}><ChevronLeft size={16} /></button><strong>民國{monthYear - 1911}年{monthIndex + 1}月</strong><button type="button" aria-label="下一個月" onClick={() => setViewMonth(new Date(monthYear, monthIndex + 1, 1))}><ChevronRight size={16} /></button></div>
+  const calendar = open && typeof document !== 'undefined' ? createPortal(<div className="roc-calendar-popover" ref={popupRef} role="dialog" aria-label="日期選擇器" style={{ top: popupPosition.top, left: popupPosition.left }}>
+    <div className="roc-calendar-heading"><button type="button" aria-label="上一個月" onClick={() => setViewMonth(new Date(monthYear, monthIndex - 1, 1))}><ChevronLeft size={16} /></button><strong>{monthYear - 1911}年{monthIndex + 1}月</strong><button type="button" aria-label="下一個月" onClick={() => setViewMonth(new Date(monthYear, monthIndex + 1, 1))}><ChevronRight size={16} /></button></div>
     <div className="roc-calendar-grid" role="grid">{['日', '一', '二', '三', '四', '五', '六'].map((day) => <span className="roc-calendar-weekday" key={day}>{day}</span>)}{calendarCells.map((day) => { const isCurrentMonth = day.getMonth() === monthIndex; const isSelected = selected && day.toDateString() === selected.toDateString(); return <button type="button" role="gridcell" aria-selected={Boolean(isSelected)} className={`${isCurrentMonth ? '' : 'outside-month'} ${isSelected ? 'selected' : ''}`} key={day.toISOString()} onClick={() => chooseDate(day)}>{day.getDate()}</button>; })}</div>
   </div>, document.body) : null;
-  return <><div className="roc-date-input-wrap" ref={rootRef}><input ref={inputRef} className="form-control roc-date-input" type="text" inputMode="numeric" autoComplete="off" aria-label={ariaLabel} placeholder="民國年／月／日" value={text} onFocus={() => { setEditing(true); setOpen(true); }} onKeyDown={(event) => { if (event.key === 'Escape') { setOpen(false); setEditing(false); setText(formatRocDateInput(value)); } }} onChange={(event) => publishText(event.target.value)} required={required} /><CalendarDays size={15} className="roc-date-input-icon" aria-hidden="true" /></div>{calendar}</>;
+  return <><div className="roc-date-input-wrap" ref={rootRef}><input ref={inputRef} className="form-control roc-date-input" type="text" inputMode="numeric" autoComplete="off" aria-label={ariaLabel} placeholder="年／月／日" value={text} onFocus={() => { setEditing(true); setOpen(true); }} onKeyDown={(event) => { if (event.key === 'Escape') { setOpen(false); setEditing(false); setText(formatRocDateInput(value)); } }} onChange={(event) => publishText(event.target.value)} required={required} /><CalendarDays size={15} className="roc-date-input-icon" aria-hidden="true" /></div>{calendar}</>;
 }
 
 const vehicleTypeOptions = ['復康巴士', '救護車', '電動車', '8人座', '1+12人座中巴', '2+8人座中巴', '機車'];
@@ -351,9 +351,11 @@ function PublicBookingForm() {
           : `派車單送出失敗（HTTP ${response.status}），請稍後再試。`;
         throw new Error(apiMessage || fallbackMessage);
       }
-      if (!result || typeof result !== 'object' || !result.requestNo) {
+      const requestNo = result?.requestNo || result?.request_no;
+      if (!result || typeof result !== 'object' || !requestNo) {
         throw new Error('伺服器未回傳派車單確認資料。請先聯絡調度室確認是否已建立，避免重複送出。');
       }
+      result = { ...result, requestNo };
       const selectedInstitutionName = options.medicalInstitutions.find((item) => Number(item.id) === Number(values.medicalInstitutionId))?.name || '';
       const enteredInstitutionName = values.otherMedicalInstitutionName.trim();
       const submittedInstitutionName = result.medicalInstitutionName || result.medical_institution_name || (selectedInstitutionName === '其他' && enteredInstitutionName ? `其他-${enteredInstitutionName}` : selectedInstitutionName);
@@ -563,14 +565,14 @@ function formatDate(value, options = {}) {
     hourCycle: 'h23',
     timeZone: 'Asia/Taipei',
     ...options,
-  }).format(date);
+  }).format(date).replace(/^民國\s*/, '');
 }
 function formatTaipeiInterval(startValue, endValue) {
   const start = getTaipeiDocumentDateTime(startValue);
   const end = getTaipeiDocumentDateTime(endValue);
   const shortDate = (value) => {
     const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    return match ? `民國${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '日期未設定';
+    return match ? `${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '日期未設定';
   };
   if (!start.date) return '\u2014';
   if (!end.date || !end.time) return `${shortDate(start.date)} ${start.time}`.trim();
@@ -1431,7 +1433,12 @@ function App() {
   const filteredVehicles = vehicles.filter((vehicle) => `${vehicle.plate_no} ${vehicle.vehicle_type}`.toLowerCase().includes(search.toLowerCase()));
   const filteredInstitutions = medicalInstitutions.filter((item) => item.name.toLowerCase().includes(search.toLowerCase()));
   const waitingRequests = requests.filter((request) => ['submitted', 'pending', 'needs_correction', 'pending_correction', 'cancellation_requested'].includes(request.status));
-  const activeTrips = dispatches.filter((dispatch) => ['assigned', 'in_progress'].includes(dispatch.tripStatus || dispatch.dispatchStatus));
+  const activeTrips = dispatches.filter((dispatch) => ['assigned', 'in_progress'].includes(dispatch.tripStatus || dispatch.dispatchStatus))
+    .sort((first, second) => {
+      const firstStart = parseTaipeiInstant(first.scheduledStartTime || first.legs?.find((leg) => leg.legType === 'outbound')?.scheduledStartTime || '').getTime();
+      const secondStart = parseTaipeiInstant(second.scheduledStartTime || second.legs?.find((leg) => leg.legType === 'outbound')?.scheduledStartTime || '').getTime();
+      return (Number.isNaN(firstStart) ? Number.POSITIVE_INFINITY : firstStart) - (Number.isNaN(secondStart) ? Number.POSITIVE_INFINITY : secondStart);
+    });
   const completedTrips = executions.filter((execution) => execution.status === 'completed');
   const requestsById = new Map(requests.map((request) => [Number(request.id), request]));
   const executionCandidates = dispatches.flatMap((dispatch) => (dispatch.legs || [])
@@ -1536,11 +1543,7 @@ function App() {
     const dispatchNos = uniqueJoined(dispatchesForExecution.map((d) => d.requestNo || d.request_no));
     const drivers = uniqueJoined(legs.map((l) => l.driverName));
     const plates = uniqueJoined(legs.map((l) => l.plateNo));
-    const route = uniqueJoined(dispatchesForExecution.map((d) => {
-      const departure = String(d.departureLocation || '').trim();
-      const destination = String(d.destination || '').trim();
-      return departure && destination ? `${departure} → ${destination}` : departure || destination;
-    }));
+    const route = uniqueJoined(dispatchesForExecution.map((d) => String(d.destination || '').trim()));
     const mileage = legs.reduce((sum,l) => sum + (l.startMileage != null && l.endMileage != null ? Math.max(0, Number(l.endMileage)-Number(l.startMileage)) : 0),0);
     const fee = legs.reduce((sum,l) => sum + (Number(l.transportFee)||0),0);
     const paperOvertime = legs.reduce((sum,l) => sum + (Number(l.overtimeHours)||0),0);
@@ -1582,7 +1585,7 @@ function App() {
     { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['date', 'drivers', 'overtime_type', 'hours', 'executionNo'], description: '僅列入已核准的加班資料。' },
     { key: 'driver', title: '駕駛執行清冊', rows: reportRowsFor('driver'), columns: reportColumns.driver, summaryKeys: ['date', 'drivers', 'executionNo', 'names', 'plates'], description: '查看駕駛執行派車的清冊。' },
   ];
-  const currentDate = new Intl.DateTimeFormat('zh-TW-u-ca-roc', { dateStyle: 'full', timeZone: 'Asia/Taipei' }).format(new Date());
+  const currentDate = new Intl.DateTimeFormat('zh-TW-u-ca-roc', { dateStyle: 'full', timeZone: 'Asia/Taipei' }).format(new Date()).replace(/^民國\s*/, '');
   if (['/book', '/booking'].includes(window.location.pathname)) return <PublicBookingForm />;
   if (loading && !authUser) {
     return <main className="auth-shell"><section className="auth-panel"><span className="brand-mark"><CarFront size={22} /></span><p className="panel-kicker">FLEET OPERATIONS</p><h1>確認登入狀態</h1><p className="auth-subtitle">正在連線至公務車務系統…</p></section></main>;
@@ -1864,16 +1867,25 @@ function App() {
                   <button className="text-action" type="button" onClick={() => setActivePage('dispatches')}>查看派車 <ArrowUpRight size={15} /></button>
                 </div>
                 {loading ? <div className="loading-lines"><span /><span /></div> : activeTrips.length ? (
-                  <div className="dispatch-list">
-                    {activeTrips.slice(0, 4).map((dispatch) => (
-                      <article className="dispatch-row" key={dispatch.id}>
-                        <div className="dispatch-time"><strong>{formatDate(dispatch.scheduledStartTime, { hour: '2-digit', minute: '2-digit' })}</strong><span>{formatDate(dispatch.scheduledStartTime, { year: undefined, hour: undefined, minute: undefined })}</span></div>
-                        <div className="dispatch-main"><strong>{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</strong><span>{dispatch.plate_no || '車輛待確認'} <i>·</i> {dispatch.driver_name || '駕駛待確認'}</span></div>
-                        <StatusBadge status={dispatch.tripStatus || dispatch.dispatchStatus} />
-                        <ArrowDownRight className="dispatch-tail" size={17} />
-                      </article>
-                    ))}
-                  </div>
+                  <div className="table-responsive"><table className="data-table full-table overview-dispatch-table">
+                    <thead><tr><th>{'\u6d3e\u8eca\u55ae'}</th><th>{'\u4f4f\u6c11\uff0f\u4e8b\u7531'}</th><th>{'\u8eca\u865f'}</th><th>{'\u99d5\u99db'}</th><th>{'\u9810\u8a08\u7528\u8eca\u65e5\u671f'}</th><th>{'\u5730\u9ede'}</th><th>{'\u72c0\u614b'}</th></tr></thead>
+                    <tbody>{activeTrips.slice(0, 4).map((dispatch) => {
+                      const request = requestsById.get(Number(dispatch.requestId));
+                      const schedule = dispatch.legs?.find((leg) => leg.legType === 'outbound') || dispatch.legs?.[0];
+                      const residentOrReason = request?.residentName || request?.resident_name || request?.businessReason || request?.business_reason || '\u2014';
+                      const date = dispatch.scheduledStartTime || schedule?.scheduledStartTime;
+                      const destination = schedule?.destination || request?.destination || '\u2014';
+                      return <tr key={dispatch.id}>
+                        <td><strong className="primary-cell">{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</strong></td>
+                        <td>{residentOrReason}</td>
+                        <td>{dispatch.plate_no || '\u8eca\u8f1b\u5f85\u78ba\u8a8d'}</td>
+                        <td>{dispatch.driver_name || '\u99d5\u99db\u5f85\u78ba\u8a8d'}</td>
+                        <td>{date ? calendarDateLabel(date, { year: 'numeric' }) : '\u2014'}</td>
+                        <td>{destination}</td>
+                        <td><StatusBadge status={dispatch.tripStatus || dispatch.dispatchStatus} /></td>
+                      </tr>;
+                    })}</tbody>
+                  </table></div>
                 ) : <EmptyState title="目前沒有進行中的派車" message="派車完成後，行程會顯示在這裡。" />}
               </section>
             </>
@@ -2156,7 +2168,7 @@ function App() {
                 <span className="panel-icon"><History size={18} /></span>
               </div>
               {loading ? <div className="loading-lines"><span /><span /></div> : filteredDispatchAuditLogs.length ? (
-                <><div className="table-responsive">
+                <><Pagination page={auditPage.page} pageCount={auditPage.pageCount} total={filteredDispatchAuditLogs.length} onChange={(page) => setListPages((current) => ({ ...current, audit: page }))} /><div className="table-responsive">
                   <table className="data-table full-table audit-table">
                     <thead><tr><th>異動時間</th><th>派車單號</th><th>異動類型</th><th>操作人員</th><th>異動內容</th></tr></thead>
                     <tbody>{auditPage.items.map((audit) => (
@@ -2258,9 +2270,8 @@ function App() {
                       const isReassigning = reassigningDispatchId === dispatch.id;
                       const dispatchSchedule = dispatch.legs?.find((leg) => leg.legType === 'outbound') || dispatch.legs?.[0];
                       const request = requestsById.get(Number(dispatch.requestId));
-                      const residentReason = [request?.residentName || request?.resident_name, request?.businessReason || request?.business_reason || request?.purpose].filter(Boolean).join('／') || '—';
+                      const residentReason = request?.residentName || request?.resident_name || request?.businessReason || request?.business_reason || '—';
                       const dispatchDate = dispatch.scheduledStartTime || dispatchSchedule?.scheduledStartTime;
-                      const departure = dispatchSchedule?.departureLocation || request?.departureLocation || request?.departure_location;
                       const destination = dispatchSchedule?.destination || request?.destination;
                       const terminal = ['completed', 'cancelled', 'rejected'].includes(dispatch.tripStatus || dispatch.dispatchStatus);
                       return (
@@ -2270,7 +2281,7 @@ function App() {
                             <td>{residentReason}</td>
                             <td>{dispatch.plate_no || '\u5f85\u5b89\u6392'}</td><td>{dispatch.driver_name || '\u5f85\u5b89\u6392'}</td>
                             <td>{dispatchDate ? calendarDateLabel(dispatchDate, { year: 'numeric' }) : '—'}</td>
-                            <td>{[departure, destination].filter(Boolean).join(' → ') || '—'}</td>
+                            <td>{destination || '—'}</td>
                             <td><StatusBadge status={dispatch.tripStatus || dispatch.dispatchStatus} /></td>
                             <td>
                               <div className="dispatch-inline-actions">
@@ -2356,7 +2367,7 @@ function App() {
                       const options=executionCandidates.filter((item)=>item.legType===leg.legType&&leg.dispatchLegIds.includes(String(item.id)));
                       const update=(changes)=>setExecutionForm((current)=>({...current,legs:current.legs.map((item)=>item.legType===leg.legType?{...item,...changes}:item)}));
                       const slot=leg.legType==='outbound'?1:2;
-                      return <fieldset className="form-field form-field-wide execution-share-group" key={leg.legType}><legend>{`\u57f7\u884c\u55ae\u865f ${slot} \u00b7 \u6d3e\u8eca\u55ae\u95dc\u806f`}</legend><div className="master-options">{options.map((option)=><label className="check-option" key={option.id}><input type="checkbox" disabled checked/><span>{option.requestNo||`${'\u6d3e\u8eca\u55ae'} #${option.dispatchId}`} {'\u00b7'} {option.departureLocation||'\u4e2d\u5fc3'} {'\u2192'} {option.destination}</span></label>)}</div>
+                      return <fieldset className="form-field form-field-wide execution-share-group" key={leg.legType}><legend>{`\u57f7\u884c\u55ae\u865f ${slot} \u00b7 \u6d3e\u8eca\u55ae\u95dc\u806f`}</legend><div className="master-options">{options.map((option)=><label className="check-option" key={option.id}><input type="checkbox" disabled checked/><span>{option.requestNo||`${'\u6d3e\u8eca\u55ae'} #${option.dispatchId}`} {'\u00b7'} {option.destination}</span></label>)}</div>
                         {leg.isShared && <p className="mileage-context">此共乘趟次已與另一張執行單關聯，車輛、駕駛及預定時間會保持一致。</p>}<div className="form-grid"><label className="form-field"><span className="field-label">{'\u8eca\u8f1b'}</span><select className="form-select" value={leg.vehicleId} onChange={(event)=>update({vehicleId:event.target.value})} disabled={leg.isShared} required><option value="">{'\u9078\u64c7\u8eca\u8f1b'}</option>{availableVehicles.map((vehicle)=><option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no} ({vehicle.seats} {'\u4eba'})</option>)}</select></label><label className="form-field"><span className="field-label">{'\u99d5\u99db\u4eba'}</span><select className="form-select" value={leg.driverPersonId} onChange={(event)=>update({driverPersonId:event.target.value})} disabled={leg.isShared}><option value="">{'\u6cbf\u7528\u6d3e\u8eca\u55ae\u6307\u6d3e\u99d5\u99db'}</option>{activeDrivers.map((driver)=><option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label><label className="form-field"><span className="field-label">{'\u57f7\u884c\u9810\u5b9a\u958b\u59cb'}</span><DateTimeSelect value={leg.scheduledStartTime} mode="minute" readOnly /></label><label className="form-field"><span className="field-label">{'\u57f7\u884c\u9810\u5b9a\u7d50\u675f'}</span><DateTimeSelect value={leg.scheduledEndTime} mode="minute" minValue={leg.scheduledStartTime} readOnly={leg.isShared} onChange={(scheduledEndTime)=>update({scheduledEndTime})} /></label></div>
                       </fieldset>;
                     })}
@@ -2411,7 +2422,7 @@ function App() {
                     const linked = leg.dispatches || [];
                     const requests = linked.flatMap((item) => item.requests || []);
                     const requestNumbers = [...new Set(linked.flatMap((item) => item.requestNumbers || [item.requestNo]).filter(Boolean))];
-                    const route = linked.map((item) => `${item.departureLocation || '中心'} → ${item.destination || '—'}`).join('；') || '—';
+                    const route = [...new Set(linked.map((item) => item.destination).filter(Boolean))].join('；') || '—';
                     const purposes = [...new Set(requests.map((request) => request.purpose).filter(Boolean))];
                     const distance = leg.startMileage != null && leg.endMileage != null ? Number(leg.endMileage) - Number(leg.startMileage) : null;
                     const mileageText = `${leg.startMileage == null ? '—' : Number(leg.startMileage).toLocaleString('zh-TW')} / ${leg.endMileage == null ? '—' : Number(leg.endMileage).toLocaleString('zh-TW')} km`;
@@ -2467,9 +2478,8 @@ function App() {
                     const resident = request?.residentName || request?.resident_name;
                     const reason = request?.businessReason || request?.business_reason;
                     const residentOrReason = resident ? `住民：${resident}` : (reason || request?.purpose || '—');
-                    const departure = request?.departureLocation || request?.departure_location || '中心';
                     const destination = request?.destination || '未提供地點';
-                    const route = `${departure} → ${destination}`;
+                    const route = destination;
                     const dateLabel = formatRocDateSlash(start.date);
                     const timeLabel = [start.time, end.time].filter(Boolean).join('–') || '未設定';
                     const openDetails = () => setSelectedCalendarDispatch(dispatch);
@@ -2503,7 +2513,7 @@ function App() {
                   <div><span>車輛</span><strong>{dispatch.plate_no || '未指定'}</strong></div>
                   <div><span>駕駛</span><strong>{dispatch.driver_name || '未指定'}</strong></div>
                   <div><span>預定時段</span><strong>{calendarDateLabel(dispatch.scheduledStartTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledStartTime)} – {calendarDateLabel(dispatch.scheduledEndTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledEndTime)}</strong></div>
-                  <div><span>行程</span><strong>{request?.departureLocation || '中心'} → {request?.destination || '未提供'}</strong></div>
+                  <div><span>目的地</span><strong>{request?.destination || '未提供'}</strong></div>
                   <div><span>類別</span><strong>{bookingCategoryLabels[requestCategory] || request?.purpose || '未提供'}</strong></div>
                   <div><span>單位</span><strong>{request?.unit_name || request?.unitName || '未提供'}</strong></div>
                   <div><span>住民</span><strong>{resident || '—'}</strong></div>

@@ -70,7 +70,7 @@ export function calendarDateKey(value) {
 }
 
 export function calendarDateLabel(value, options = {}) {
-  return new Intl.DateTimeFormat('zh-TW-u-ca-roc', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Taipei', ...options }).format(parseTaipeiInstant(value));
+  return new Intl.DateTimeFormat('zh-TW-u-ca-roc', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Taipei', ...options }).format(parseTaipeiInstant(value)).replace(/^民國\s*/, '');
 }
 
 export function calendarTimeLabel(value) {
