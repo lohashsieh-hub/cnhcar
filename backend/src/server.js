@@ -1884,36 +1884,61 @@ app.get('/api/execution-transport-fees', requireRoles('admin', 'administrative_a
 
 app.post('/api/dispatches/:id/executions', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
   const slotNumbers=req.body?.slotNumbers;
-  if (!Array.isArray(slotNumbers)||!slotNumbers.length||slotNumbers.some((slot)=>![1,2].includes(Number(slot)))||new Set(slotNumbers.map(Number)).size!==slotNumbers.length) return res.status(400).json({message:'請選擇有效且不重複的執行單號。'});
+  if (!Array.isArray(slotNumbers)||slotNumbers.length!==1||Number(slotNumbers[0])!==1) return res.status(400).json({message:'新建執行單僅能先建立執行單號 1；執行單號 2 請從既有執行單追加。'});
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
     const dispatchResult=await client.query(`SELECT d.*,v.vehicle_type,v.status AS vehicle_status FROM dispatches d JOIN vehicles v ON v.id=d.vehicle_id WHERE d.id=$1 FOR UPDATE OF d`,[req.params.id]);
     const dispatch=dispatchResult.rows[0];
     if(!dispatch){await client.query('ROLLBACK');return res.status(404).json({message:'找不到派車單。'});}
-    if(!['assigned','in_progress','completed'].includes(dispatch.dispatch_status)){await client.query('ROLLBACK');return res.status(409).json({message:'此派車單尚未完成派車安排。'});}
+    if(!['assigned','in_progress'].includes(dispatch.dispatch_status)){await client.query('ROLLBACK');return res.status(409).json({message:'只有尚未完成或取消的已派車派車單可以建立執行單。'});}
     if(dispatch.vehicle_status!=='available'){await client.query('ROLLBACK');return res.status(409).json({message:'派車單指派的車輛目前不可用。'});}
     const legs=(await client.query(`SELECT id FROM dispatch_legs WHERE dispatch_id=$1 ORDER BY CASE leg_type WHEN 'outbound' THEN 1 ELSE 2 END FOR UPDATE`,[dispatch.id])).rows;
     if(!legs.length) throw new Error('派車單沒有可關聯的項目。');
     const anchorId=Number(legs[0].id);
-    for(const slotNo of slotNumbers.map(Number)){
-      const already=await client.query(`SELECT 1 FROM execution_leg_dispatches WHERE dispatch_leg_id=$1 AND slot_no=$2 AND active=TRUE`,[anchorId,slotNo]);
-      if(already.rows.length) throw new Error(`執行單號 ${slotNo} 已建立。`);
-    }
+    const already=await client.query(`SELECT 1 FROM execution_leg_dispatches WHERE dispatch_leg_id=$1 AND slot_no=1 AND active=TRUE`,[anchorId]);
+    if(already.rows.length) throw new Error('執行單號 1 已建立。');
     const executionNo=await generateDocumentNo(client,'B');
     const execution=(await client.query(`INSERT INTO executions(execution_no,notes) VALUES($1,'') RETURNING id`,[executionNo])).rows[0];
-    for(const slotNo of slotNumbers.map(Number)){
-      const leg=(await client.query(`INSERT INTO execution_legs(execution_id,leg_type,slot_no,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time,actual_assignment_confirmed)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,[execution.id,slotNo===1?'outbound':'return',slotNo,dispatch.vehicle_id,dispatch.driver_person_id,dispatch.driver_person_id?null:dispatch.assigned_driver_name,dispatch.scheduled_start_time,dispatch.scheduled_end_time,slotNo===1])).rows[0];
-      await client.query('INSERT INTO execution_leg_dispatches(execution_leg_id,dispatch_leg_id,slot_no) VALUES($1,$2,$3)',[leg.id,anchorId,slotNo]);
-    }
+    const leg=(await client.query(`INSERT INTO execution_legs(execution_id,leg_type,slot_no,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time,actual_assignment_confirmed)
+      VALUES($1,'outbound',1,$2,$3,$4,$5,$6,TRUE) RETURNING id`,[execution.id,dispatch.vehicle_id,dispatch.driver_person_id,dispatch.driver_person_id?null:dispatch.assigned_driver_name,dispatch.scheduled_start_time,dispatch.scheduled_end_time])).rows[0];
+    await client.query('INSERT INTO execution_leg_dispatches(execution_leg_id,dispatch_leg_id,slot_no) VALUES($1,$2,1)',[leg.id,anchorId]);
     const requests=await client.query(`SELECT DISTINCT trl.request_id FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE x.dispatch_leg_id=ANY($1::int[])`,[legs.map((row)=>Number(row.id))]);
     await client.query(`UPDATE travel_requests SET status='approved',actual_driver_person_id=COALESCE($1,actual_driver_person_id),updated_at=NOW() WHERE id=ANY($2::int[]) AND status NOT IN ('cancelled','rejected')`,[dispatch.driver_person_id,requests.rows.map((row)=>Number(row.request_id))]);
-    if(dispatch.dispatch_status==='completed') await client.query("UPDATE dispatches SET dispatch_status='assigned',trip_status='assigned',updated_at=NOW() WHERE id=$1",[dispatch.id]);
     await client.query('COMMIT');
     res.status(201).json(await getExecutionRecord(execution.id));
   }catch(error){await client.query('ROLLBACK');const conflict=error.message?.includes('已建立');res.status(conflict?409:400).json({message:error.message});}
   finally{client.release();}
+});
+app.post('/api/executions/:id/slots', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
+  if (Number(req.body?.slotNo) !== 2) return res.status(400).json({message:'僅支援追加執行單號 2。'});
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const execution=(await client.query('SELECT id,status FROM executions WHERE id=$1 FOR UPDATE',[req.params.id])).rows[0];
+    if(!execution){await client.query('ROLLBACK');return res.status(404).json({message:'找不到執行單。'});}
+    if(!['assigned','in_progress'].includes(execution.status)){await client.query('ROLLBACK');return res.status(409).json({message:'僅尚未完成或取消的執行單可追加執行單號 2。'});}
+    const existingSlot2=await client.query('SELECT 1 FROM execution_legs WHERE execution_id=$1 AND slot_no=2',[execution.id]);
+    if(existingSlot2.rows.length){await client.query('ROLLBACK');return res.status(409).json({message:'此執行單已存在執行單號 2。'});}
+    const source=(await client.query(`SELECT el.id AS execution_leg_id,eld.dispatch_leg_id,d.id AS dispatch_id,d.dispatch_status,d.vehicle_id,d.driver_person_id,d.assigned_driver_name,d.scheduled_start_time,d.scheduled_end_time
+      FROM execution_legs el
+      JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.slot_no=1 AND eld.active=TRUE
+      JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+      JOIN dispatches d ON d.id=dl.dispatch_id
+      WHERE el.execution_id=$1 AND el.slot_no=1
+      ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END
+      LIMIT 1 FOR UPDATE OF el,dl,d`,[execution.id])).rows[0];
+    if(!source){await client.query('ROLLBACK');return res.status(409).json({message:'找不到此執行單號 1 關聯的有效派車安排。'});}
+    if(!['assigned','in_progress'].includes(source.dispatch_status)){await client.query('ROLLBACK');return res.status(409).json({message:'派車單已完成或取消，無法追加執行單號 2。'});}
+    const dispatchSlot2=await client.query(`SELECT 1 FROM execution_leg_dispatches eld JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE dl.dispatch_id=$1 AND eld.slot_no=2 AND eld.active=TRUE`,[source.dispatch_id]);
+    if(dispatchSlot2.rows.length){await client.query('ROLLBACK');return res.status(409).json({message:'此派車單的執行單號 2 已關聯至其他執行單，請先確認既有資料。'});}
+    const leg=(await client.query(`INSERT INTO execution_legs(execution_id,leg_type,slot_no,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time,actual_assignment_confirmed)
+      VALUES($1,'return',2,$2,$3,$4,$5,$6,FALSE) RETURNING id`,[execution.id,source.vehicle_id,source.driver_person_id,source.driver_person_id?null:source.assigned_driver_name,source.scheduled_start_time,source.scheduled_end_time])).rows[0];
+    await client.query('INSERT INTO execution_leg_dispatches(execution_leg_id,dispatch_leg_id,slot_no) VALUES($1,$2,2)',[leg.id,source.dispatch_leg_id]);
+    await client.query('COMMIT');
+    res.status(201).json(await getExecutionRecord(execution.id));
+  } catch(error) { await client.query('ROLLBACK'); res.status(500).json({message:error.message}); }
+  finally { client.release(); }
 });
 app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   const { notes = '', legs } = req.body || {};
