@@ -397,14 +397,14 @@ function PublicBookingForm() {
       ];
       return <article className="public-lookup-result" key={request.requestNo}>
         <header className="public-lookup-result-heading">
-          <div><span>\u6d3e\u8eca\u55ae\u865f</span><strong>{request.requestNo}</strong></div>
-          <div className="public-lookup-status"><span>\u6848\u4ef6\u72c0\u614b</span><StatusBadge status={request.status} /></div>
+          <div><span>派車單號</span><strong>{request.requestNo}</strong></div>
+          <div className="public-lookup-status"><span>案件狀態</span><StatusBadge status={request.status} /></div>
         </header>
         <dl className="public-lookup-detail-grid">
           {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '\u2014'}</dd></div>)}
         </dl>
         <div className={`public-lookup-correction ${needsCorrection ? 'needs-correction' : ''}`}>
-          <div><span>\u88dc\u4ef6\u72c0\u614b</span><strong>{needsCorrection ? '\u5f85\u88dc\u4ef6' : '\u76ee\u524d\u7121\u5f85\u88dc\u4ef6\u4e8b\u9805'}</strong>
+          <div><span>補件狀態</span><strong>{needsCorrection ? '\u5f85\u88dc\u4ef6' : '\u76ee\u524d\u7121\u5f85\u88dc\u4ef6\u4e8b\u9805'}</strong>
             {needsCorrection && <p><b>\u9000\u56de\u539f\u56e0\uff1a</b>{request.correctionReason || '\u672a\u63d0\u4f9b\u539f\u56e0'}</p>}
           </div>
           {needsCorrection && <button className="primary-action" type="button" onClick={() => openCorrectionRecord(request)}>{'\u4fee\u6539\u4e26\u91cd\u65b0\u9001\u51fa'}</button>}
@@ -1901,19 +1901,23 @@ function App() {
                 </div>
                 {loading ? <div className="loading-lines"><span /><span /></div> : activeTrips.length ? (
                   <div className="table-responsive"><table className="data-table full-table overview-dispatch-table">
-                    <thead><tr><th>{'\u6d3e\u8eca\u55ae'}</th><th>{'\u4f4f\u6c11\uff0f\u4e8b\u7531'}</th><th>{'\u8eca\u865f'}</th><th>{'\u99d5\u99db'}</th><th>{'\u9810\u8a08\u7528\u8eca\u65e5\u671f'}</th><th>{'\u5730\u9ede'}</th><th>{'\u72c0\u614b'}</th></tr></thead>
+                    <thead><tr><th>{'\u6d3e\u8eca\u55ae'}</th><th>{'\u4f4f\u6c11\uff0f\u4e8b\u7531'}</th><th>{'\u8eca\u865f'}</th><th>{'\u99d5\u99db'}</th><th>{'\u9810\u8a08\u7528\u8eca\u6642\u6bb5'}</th><th>{'\u5730\u9ede'}</th><th>{'\u72c0\u614b'}</th></tr></thead>
                     <tbody>{activeTrips.slice(0, 4).map((dispatch) => {
                       const request = requestsById.get(Number(dispatch.requestId));
                       const schedule = dispatch.legs?.find((leg) => leg.legType === 'outbound') || dispatch.legs?.[0];
                       const residentOrReason = request?.residentName || request?.resident_name || request?.businessReason || request?.business_reason || '\u2014';
-                      const date = dispatch.scheduledStartTime || schedule?.scheduledStartTime;
+                      const start = dispatch.scheduledStartTime || schedule?.scheduledStartTime;
+                      const end = dispatch.scheduledEndTime || schedule?.scheduledEndTime;
                       const destination = schedule?.destination || request?.destination || '\u2014';
                       return <tr key={dispatch.id}>
                         <td><strong className="primary-cell">{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</strong></td>
                         <td>{residentOrReason}</td>
                         <td>{dispatch.plate_no || '\u8eca\u8f1b\u5f85\u78ba\u8a8d'}</td>
                         <td>{dispatch.driver_name || '\u99d5\u99db\u5f85\u78ba\u8a8d'}</td>
-                        <td>{date ? calendarDateLabel(date, { year: 'numeric' }) : '\u2014'}</td>
+                        <td className="request-use-time">
+                          <strong>{start ? calendarDateLabel(start, { year: 'numeric' }) : '\u2014'}</strong>
+                          <span>{start ? calendarTimeLabel(start) : '\u2014'}–{end ? calendarTimeLabel(end) : '\u2014'}</span>
+                        </td>
                         <td>{destination}</td>
                         <td><StatusBadge status={dispatch.tripStatus || dispatch.dispatchStatus} /></td>
                       </tr>;
@@ -2435,11 +2439,17 @@ function App() {
                   {loading ? <div className="loading-lines"><span /><span /></div> : filteredExecutions.length ? <div className="execution-summary-list">{filteredExecutions.map((execution) => {
                     const legs = execution.legs || [];
                     const dispatchNumbers = [...new Set(legs.flatMap((leg) => (leg.dispatches || []).flatMap((item) => [item.requestNo, ...(item.requestNumbers || [])])).filter(Boolean))];
-                    const slotLabels = legs.map((leg) => '\u57f7\u884c\u55ae\u865f ' + (leg.slotNo || (leg.legType === 'return' ? 2 : 1)));
+                    const orderedSlots = [...legs].sort((first, second) => Number(first.slotNo || (first.legType === 'return' ? 2 : 1)) - Number(second.slotNo || (second.legType === 'return' ? 2 : 1)));
                     const vehiclesAndDrivers = [...new Set(legs.map((leg) => Number(leg.slotNo) === 2 && !leg.assignmentConfirmed ? '\u5be6\u969b\u8eca\u865f\u8207\u99d5\u99db\u5c1a\u672a\u56de\u586b' : [leg.plateNo, leg.driverName].filter(Boolean).join(' / ')))];
                     return <article className="execution-summary-row" key={execution.id}>
                       <div className="execution-summary-primary"><small className="execution-summary-label">{'\u57f7\u884c\u55ae'}</small><strong>{execution.executionNo}</strong><span><b>{'\u6d3e\u8eca\u55ae'}</b> {dispatchNumbers.join(' / ') || '\u2014'}</span></div>
-                      <div className="execution-summary-route"><small className="execution-summary-label">{'\u57f7\u884c\u55ae\u865f'}</small><strong>{slotLabels.join(' / ')}</strong><span><b>{'\u9810\u5b9a\u6642\u9593'}</b> {legs.map((leg) => formatTaipeiInterval(leg.scheduledStartTime, leg.scheduledEndTime)).join(' / ')}</span></div>
+                      <div className="execution-summary-route"><small className="execution-summary-label">{'\u57f7\u884c\u55ae\u865f'}</small><div className="execution-summary-slot-list">{orderedSlots.map((leg) => {
+                        const slotNo = leg.slotNo || (leg.legType === 'return' ? 2 : 1);
+                        return <div className="execution-summary-slot-time" key={leg.id}>
+                          <strong>{'\u57f7\u884c\u55ae\u865f'} {slotNo}</strong>
+                          <span><b>{'\u9810\u5b9a\u6642\u9593'}</b> {formatTaipeiInterval(leg.scheduledStartTime, leg.scheduledEndTime)}</span>
+                        </div>;
+                      })}</div></div>
                       <div className="execution-summary-vehicle"><small className="execution-summary-label">{'\u8eca\u8f1b\uff0f\u99d5\u99db'}</small><strong>{vehiclesAndDrivers.join(' / ') || '\u672a\u6307\u5b9a\u8eca\u8f1b\uff0f\u99d5\u99db'}</strong><span>{execution.distance == null ? '\u5c1a\u672a\u56de\u586b\u91cc\u7a0b' : `${'\u5be6\u969b\u91cc\u7a0b'} ${Number(execution.distance).toLocaleString('zh-TW')} km`}</span></div>
                       <div className="execution-summary-status"><small className="execution-summary-label">{'\u72c0\u614b'}</small><StatusBadge status={execution.status} /></div>
                       <button className="primary-action execution-detail-button" type="button" onClick={() => { setExecutionDetailId(execution.id); setExecutionEditingId(null); }}>{'\u5b8c\u6574\u5167\u5bb9'}</button>

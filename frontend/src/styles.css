@@ -377,6 +377,10 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .execution-summary-primary strong { color: #34453d; font-size: 14px; }
 .execution-summary-route strong, .execution-summary-vehicle strong { overflow: hidden; color: #43534b; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .execution-summary-primary span, .execution-summary-route span, .execution-summary-vehicle span { overflow: hidden; color: #7d8b82; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.execution-summary-slot-list { display: grid; width: 100%; gap: 8px; }
+.execution-summary-slot-time { display: grid; min-width: 0; gap: 2px; }
+.execution-summary-route .execution-summary-slot-time strong { overflow: visible; white-space: normal; text-overflow: clip; }
+.execution-summary-route .execution-summary-slot-time span { overflow: visible; white-space: normal; text-overflow: clip; }
 .execution-summary-status .status-badge { margin-top: 1px; }
 .execution-detail-button { min-height: 36px; padding: 0 13px; white-space: nowrap; }
 .execution-detail-view { display: grid; gap: 12px; }
