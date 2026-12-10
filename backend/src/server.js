@@ -370,7 +370,7 @@ async function createTravelRequestRecord(requestFields, legs) {
         start_time, end_time, departure_location, destination, contact_phone, notes, paper_status, status,
         request_category, has_infectious_disease, self_drive_driver_name, requested_vehicle_type,
         resident_name, medical_institution_id, medical_institution_name, payment_type, case_no, business_reason
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'not_submitted','submitted',$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'not_submitted','submitted',$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
       [requestNo, requestFields.createdByPersonId || null, requestFields.requesterName, requestFields.actualDriverPersonId || null, requestFields.unitId,
         requestFields.bookingType || 'dispatch', requestFields.purpose, legs[0].startTime, legs[0].endTime,
         legs[0].departureLocation, legs[0].destination,
