@@ -351,11 +351,15 @@ function PublicBookingForm() {
           : `派車單送出失敗（HTTP ${response.status}），請稍後再試。`;
         throw new Error(apiMessage || fallbackMessage);
       }
-      const requestNo = result?.requestNo || result?.request_no;
+      const requestNo = result?.requestNo || result?.request_no
+        || result?.request?.requestNo || result?.request?.request_no
+        || result?.data?.requestNo || result?.data?.request_no
+        || result?.data?.request?.requestNo || result?.data?.request?.request_no;
       if (!result || typeof result !== 'object' || !requestNo) {
         throw new Error('伺服器未回傳派車單確認資料。請先聯絡調度室確認是否已建立，避免重複送出。');
       }
-      result = { ...result, requestNo };
+      const requestData = result.request || result.data?.request || result.data || result;
+      result = { ...requestData, requestNo };
       const selectedInstitutionName = options.medicalInstitutions.find((item) => Number(item.id) === Number(values.medicalInstitutionId))?.name || '';
       const enteredInstitutionName = values.otherMedicalInstitutionName.trim();
       const submittedInstitutionName = result.medicalInstitutionName || result.medical_institution_name || (selectedInstitutionName === '其他' && enteredInstitutionName ? `其他-${enteredInstitutionName}` : selectedInstitutionName);
