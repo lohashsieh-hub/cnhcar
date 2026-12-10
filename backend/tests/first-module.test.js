@@ -140,6 +140,27 @@ test('public booking stores applicant details on the request without a personnel
   assert.equal(response.status, 201);
   assert.equal(response.body.created_by_person_id, null);
   assert.equal(response.body.requester_name, 'Public Applicant');
+  const lookupRes = await request(app).get(`/api/public/requests/lookup?requestNo=${encodeURIComponent(response.body.request_no)}`);
+  assert.equal(lookupRes.status, 200);
+  const lookup = lookupRes.body[0];
+  assert.equal(lookup.requestNo, response.body.request_no);
+  assert.equal(lookup.requesterName, 'Public Applicant');
+  assert.equal(lookup.unitName, 'Public booking unit');
+  assert.match(String(lookup.startTime), /^2027-01-15/);
+  assert.match(String(lookup.endTime), /^2027-01-15/);
+  assert.equal(lookup.status, 'submitted');
+  assert.equal(lookup.correctionReason, null);
+  assert.equal(lookup.requestCategory, 'outpatient');
+  assert.equal(lookup.purpose, '門診');
+  assert.equal(lookup.destination, 'Public booking test hospital');
+  assert.equal(lookup.residentName, 'Test Resident');
+  assert.equal(lookup.businessReason, null);
+  assert.equal(lookup.paymentType, 'public');
+  assert.deepEqual(Object.keys(lookup).sort(), [
+    'businessReason', 'correctionReason', 'destination', 'endTime', 'paymentType',
+    'purpose', 'requestCategory', 'requestNo', 'requesterName', 'residentName',
+    'startTime', 'status', 'unitName',
+  ].sort());
   assert.equal(response.body.request_no.startsWith('TR-'), true);
   const orders = await request(app).get('/api/requests');
   assert.ok(orders.body.some((order) => order.requestNo === response.body.request_no), 'BOOK submission is available in the dispatch order list');
@@ -177,4 +198,12 @@ test('public booking stores applicant details on the request without a personnel
   assert.equal(daycare.body.destination, '市區');
   assert.equal(daycare.body.has_infectious_disease, false);
   assert.equal(daycare.body.case_no, null);
+  const returnForCorrection = await request(app).patch(`/api/requests/${daycare.body.id}/status`).send({
+    status: 'pending_correction', correctionReason: '請補充用車事由。',
+  });
+  assert.equal(returnForCorrection.status, 200);
+  const correctionLookup = await request(app).get(`/api/public/requests/lookup?requestNo=${encodeURIComponent(daycare.body.request_no)}`);
+  assert.equal(correctionLookup.status, 200);
+  assert.equal(correctionLookup.body[0].status, 'pending_correction');
+  assert.equal(correctionLookup.body[0].correctionReason, '請補充用車事由。');
 });

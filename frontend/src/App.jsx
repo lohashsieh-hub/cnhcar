@@ -381,12 +381,36 @@ function PublicBookingForm() {
       <label className="form-field"><span className="field-label">{'\u7533\u8acb\u4eba\u59d3\u540d'}</span><input className="form-control" value={lookupForm.requesterName} onChange={(event)=>setLookupForm((current)=>({...current,requesterName:event.target.value}))} /></label>
       <div className="form-field form-field-wide inline-form-actions"><button className="primary-action" type="submit">{'\u67e5\u8a62\u6d3e\u8eca\u55ae'}</button>{lookupError&&<span className="form-error" role="alert">{lookupError}</span>}</div>
     </form>
-    {!!lookupRequests.length && <div className="public-lookup-results">{lookupRequests.map((request)=><article className="public-lookup-result" key={request.requestNo}>
-      <div><strong>{request.requestNo}</strong><span>{request.unitName} / {request.requesterName} / {formatDate(request.startTime,{year:'numeric'})}</span></div>
-      <StatusBadge status={request.status} />
-      <div>{request.status==='pending_correction' ? <><strong>{'\u9000\u56de\u539f\u56e0'}</strong><span>{request.correctionReason||'\u672a\u63d0\u4f9b\u539f\u56e0'}</span></> : <span>{'\u76ee\u524d\u6c92\u6709\u5f85\u88dc\u6b63\u4e8b\u9805'}</span>}</div>
-      {request.status==='pending_correction'&&<button className="primary-action" type="button" onClick={()=>openCorrectionRecord(request)}>{'\u4fee\u6539\u4e26\u91cd\u65b0\u9001\u51fa'}</button>}
-    </article>)}</div>}
+    {!!lookupRequests.length && <div className="public-lookup-results">{lookupRequests.map((request) => {
+      const category = bookingCategoryLabels[request.requestCategory] || request.purpose || '\u2014';
+      const residentReason = request.requestCategory === 'official_business' ? request.businessReason : request.residentName;
+      const paymentType = ({ public: '\u516c\u8cbb', private: '\u81ea\u8cbb' })[request.paymentType] || '\u2014';
+      const needsCorrection = request.status === 'pending_correction';
+      const details = [
+        ['\u7533\u8acb\u4eba', request.requesterName],
+        ['\u55ae\u4f4d', request.unitName],
+        ['\u9810\u8a08\u7528\u8eca\u6642\u9593', formatTaipeiInterval(request.startTime, request.endTime)],
+        ['\u985e\u5225', category],
+        ['\u5730\u9ede', request.destination],
+        ['\u4f4f\u6c11\uff0f\u4e8b\u7531', residentReason],
+        ['\u8eab\u5206', paymentType],
+      ];
+      return <article className="public-lookup-result" key={request.requestNo}>
+        <header className="public-lookup-result-heading">
+          <div><span>\u6d3e\u8eca\u55ae\u865f</span><strong>{request.requestNo}</strong></div>
+          <div className="public-lookup-status"><span>\u6848\u4ef6\u72c0\u614b</span><StatusBadge status={request.status} /></div>
+        </header>
+        <dl className="public-lookup-detail-grid">
+          {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '\u2014'}</dd></div>)}
+        </dl>
+        <div className={`public-lookup-correction ${needsCorrection ? 'needs-correction' : ''}`}>
+          <div><span>\u88dc\u4ef6\u72c0\u614b</span><strong>{needsCorrection ? '\u5f85\u88dc\u4ef6' : '\u76ee\u524d\u7121\u5f85\u88dc\u4ef6\u4e8b\u9805'}</strong>
+            {needsCorrection && <p><b>\u9000\u56de\u539f\u56e0\uff1a</b>{request.correctionReason || '\u672a\u63d0\u4f9b\u539f\u56e0'}</p>}
+          </div>
+          {needsCorrection && <button className="primary-action" type="button" onClick={() => openCorrectionRecord(request)}>{'\u4fee\u6539\u4e26\u91cd\u65b0\u9001\u51fa'}</button>}
+        </div>
+      </article>;
+    })}</div>}
   </div> : <><p>填寫完成後即可送出並列印派車單，紙本簽核於線下辦理。</p>{correctionRequest && <><div className="form-notice">{'\u9000\u56de\u539f\u56e0：'}{correctionRequest.correctionReason}</div><button className="text-action" type="button" onClick={()=>{setCorrectionRequest(null);setLookupMode(true);}}>{'\u56de\u67e5\u8a62\u7d50\u679c'}</button></>}{error && <div className="form-error" role="alert">{error}</div>}<form className="booking-form" onSubmit={submit}><div className="form-grid">
     <label className="form-field"><span className="field-label">單位 <b>*</b></span><select className="form-select" name="unitId" value={values.unitId} onChange={updateValue} required><option value="">請選擇單位</option>{options.units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
     <label className="form-field"><span className="field-label">申請人 <b>*</b></span><input className="form-control" name="requesterName" value={values.requesterName} onChange={updateValue} maxLength="80" required /></label>
@@ -1834,13 +1858,18 @@ function App() {
                   </div>
                   {loading ? <div className="loading-lines"><span /><span /><span /></div> : waitingRequests.length ? (
                     <div className="table-responsive">
-                      <table className="data-table">
-                        <thead><tr><th>派車單 / 申請單位</th><th>用車時段</th><th>目的地</th><th>狀態</th></tr></thead>
+                      <table className="data-table full-table overview-pending-table">
+                        <thead><tr><th>派車單號</th><th>申請人</th><th>單位</th><th>預計用車時間</th><th>地點</th><th>狀態</th></tr></thead>
                         <tbody>{waitingRequests.slice(0, 5).map((request) => (
                           <tr key={request.id}>
-                            <td><strong className="primary-cell">{request.requestNo}</strong><span className="secondary-cell">{request.unit_name || request.unitName || '未提供單位'}</span></td>
-                            <td>{formatDate(request.startTime)}</td>
-                            <td className="route-cell">{request.destination}</td>
+                            <td><strong className="primary-cell">{request.requestNo || '—'}</strong></td>
+                            <td>{request.requester_name || request.created_by_name || request.requesterName || '—'}</td>
+                            <td>{request.unit_name || request.unitName || '—'}</td>
+                            <td className="request-use-time">
+                              <strong>{formatRocDate(getTaipeiDocumentDateTime(request.startTime || request.start_time).date)}</strong>
+                              <span>{getTaipeiDocumentDateTime(request.startTime || request.start_time).time || '—'}–{getTaipeiDocumentDateTime(request.endTime || request.end_time).time || '—'}</span>
+                            </td>
+                            <td className="route-cell">{request.destination || '—'}</td>
                             <td><StatusBadge status={request.status} /></td>
                           </tr>
                         ))}</tbody>
@@ -2269,13 +2298,14 @@ function App() {
                 </div>
                 {loading ? <div className="loading-lines"><span /><span /></div> : filteredDispatches.length ? (
                   <><div className="table-responsive"><table className="data-table full-table">
-                    <thead><tr><th>派車單</th><th>住民／事由</th><th>車號</th><th>駕駛</th><th>預計用車日期</th><th>地點</th><th>狀態</th><th>行程操作</th></tr></thead>
+                    <thead><tr><th>派車單</th><th>住民／事由</th><th>車號</th><th>駕駛</th><th>預計用車時段</th><th>地點</th><th>狀態</th><th>行程操作</th></tr></thead>
                     <tbody>{dispatchPage.items.map((dispatch) => {
                       const isReassigning = reassigningDispatchId === dispatch.id;
                       const dispatchSchedule = dispatch.legs?.find((leg) => leg.legType === 'outbound') || dispatch.legs?.[0];
                       const request = requestsById.get(Number(dispatch.requestId));
                       const residentReason = request?.residentName || request?.resident_name || request?.businessReason || request?.business_reason || '—';
-                      const dispatchDate = dispatch.scheduledStartTime || dispatchSchedule?.scheduledStartTime;
+                      const dispatchStart = dispatch.scheduledStartTime || dispatchSchedule?.scheduledStartTime;
+                      const dispatchEnd = dispatch.scheduledEndTime || dispatchSchedule?.scheduledEndTime;
                       const destination = dispatchSchedule?.destination || request?.destination;
                       const terminal = ['completed', 'cancelled', 'rejected'].includes(dispatch.tripStatus || dispatch.dispatchStatus);
                       return (
@@ -2284,7 +2314,10 @@ function App() {
                             <td><strong className="primary-cell">{dispatch.request_no || `派車單 #${dispatch.id}`}</strong></td>
                             <td>{residentReason}</td>
                             <td>{dispatch.plate_no || '\u5f85\u5b89\u6392'}</td><td>{dispatch.driver_name || '\u5f85\u5b89\u6392'}</td>
-                            <td>{dispatchDate ? calendarDateLabel(dispatchDate, { year: 'numeric' }) : '—'}</td>
+                            <td className="request-use-time">
+                              <strong>{dispatchStart ? calendarDateLabel(dispatchStart, { year: 'numeric' }) : '—'}</strong>
+                              <span>{dispatchStart ? calendarTimeLabel(dispatchStart) : '—'}–{dispatchEnd ? calendarTimeLabel(dispatchEnd) : '—'}</span>
+                            </td>
                             <td>{destination || '—'}</td>
                             <td><StatusBadge status={dispatch.tripStatus || dispatch.dispatchStatus} /></td>
                             <td>

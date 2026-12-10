@@ -101,6 +101,24 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 @media (max-width: 760px) { .booking-entry-actions { grid-template-columns: 1fr; gap: 12px; margin-top: 20px; } .booking-entry-card { min-height: 145px; } .booking-form-navigation { gap: 8px; margin-top: -20px; } .booking-nav-action { padding: 0 10px; font-size: 11px; } }
 
 .booking-form { display: grid; gap: 19px; }
+.public-lookup-results { display: grid; gap: 14px; margin-top: 18px; }
+.public-lookup-result { display: grid; gap: 15px; padding: 18px; border: 1px solid #dfe8df; border-radius: 9px; background: #fff; }
+.public-lookup-result-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 12px; border-bottom: 1px solid #edf0ec; }
+.public-lookup-result-heading > div, .public-lookup-status { display: grid; justify-items: start; gap: 4px; }
+.public-lookup-result-heading span, .public-lookup-detail-grid dt, .public-lookup-correction > div > span { color: #718076; font-size: 12px; font-weight: 600; }
+.public-lookup-result-heading strong { color: #253a30; font-size: 18px; letter-spacing: .02em; }
+.public-lookup-status .status-badge { min-height: 26px; font-size: 12px; }
+.public-lookup-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 22px; margin: 0; }
+.public-lookup-detail-grid > div { min-width: 0; display: grid; align-content: start; gap: 4px; }
+.public-lookup-detail-grid dt { margin: 0; }
+.public-lookup-detail-grid dd { margin: 0; color: #34463b; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.public-lookup-correction { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; border-radius: 7px; background: #f3f7f3; }
+.public-lookup-correction > div { display: grid; gap: 4px; }
+.public-lookup-correction > div > strong { color: #34735a; font-size: 14px; }
+.public-lookup-correction p { margin: 2px 0 0; color: #75512c; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.public-lookup-correction.needs-correction { border: 1px solid #efd9b5; background: #fff8ed; }
+.public-lookup-correction.needs-correction > div > strong { color: #a56320; }
+.public-lookup-correction .primary-action { flex: 0 0 auto; min-height: 38px; padding: 0 13px; }
 .booking-type-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 15px; border-bottom: 1px solid #edf0ec; }
 .field-label { display: block; color: #56655c; font-size: 10px; font-weight: 700; }
 .field-label b { color: #b96142; font-weight: 700; }
@@ -209,6 +227,14 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .data-table th { height: 34px; color: #9ba59f; font-size: 9px; font-weight: 600; text-align: left; border-bottom: 1px solid #edf0ec; }
 .data-table td { height: 54px; color: #68746e; font-size: 10px; border-bottom: 1px solid #f0f2ef; }
 .data-table tbody tr:last-child td { border-bottom: 0; }
+.overview-pending-table { min-width: 680px; table-layout: fixed; white-space: normal; }
+.overview-pending-table th, .overview-pending-table td { padding: 9px 10px; white-space: nowrap; }
+.overview-pending-table th:nth-child(1) { width: 16%; }
+.overview-pending-table th:nth-child(2) { width: 17%; }
+.overview-pending-table th:nth-child(3) { width: 13%; }
+.overview-pending-table th:nth-child(4) { width: 22%; }
+.overview-pending-table th:nth-child(5) { width: 17%; }
+.overview-pending-table th:nth-child(6) { width: 15%; }
 .primary-cell { display: block; color: #34453d; font-size: 10px; font-weight: 700; }
 .secondary-cell { display: block; margin-top: 3px; color: #9aa49e; font-size: 9px; }
 .route-cell { color: #55645c !important; }
@@ -582,7 +608,6 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .form-grid { gap: 12px; }
   .form-footer { align-items: flex-start; flex-direction: column; }
   .form-footer .primary-action { width: 100%; }
-  .request-panel .data-table th:nth-child(2), .request-panel .data-table td:nth-child(2) { display: none; }
   .dispatch-row { grid-template-columns: 58px minmax(0, 1fr) auto; gap: 8px; }
   .dispatch-tail { display: none; }
   .dispatch-request-summary { grid-template-columns: minmax(0, 1fr) auto; gap: 9px; }
@@ -792,6 +817,10 @@ body .reports-panel > .panel-heading h2 { font-size: var(--type-section-title); 
 }
 
 @media (max-width: 600px) {
+  .public-lookup-result { padding: 14px; }
+  .public-lookup-detail-grid { grid-template-columns: 1fr; gap: 10px; }
+  .public-lookup-correction { align-items: stretch; flex-direction: column; }
+  .public-lookup-correction .primary-action { width: 100%; }
   .request-detail-grid { grid-template-columns: 1fr; }
   .request-detail-field { grid-template-columns: minmax(100px, .65fr) minmax(0, 1.35fr); }
 }

@@ -645,7 +645,8 @@ app.get('/api/public/requests/lookup', publicRequestLookupLimiter, async (req, r
     const searchUnitId = requestNo ? null : unitId;
     const searchRequesterName = requestNo ? '' : requesterName;
     const result = await query(`SELECT r.id,r.request_no,r.requester_name,u.name AS unit_name,
-      r.start_time,r.status,r.correction_reason
+      r.start_time,r.end_time,r.status,r.correction_reason,r.request_category,r.purpose,
+      r.destination,r.resident_name,r.business_reason,r.payment_type
       FROM travel_requests r JOIN units u ON u.id=r.unit_id
       WHERE ($1::text<>'' AND r.request_no=$1)
          OR ($1::text='' AND ($2::text='' OR r.created_at::date=NULLIF($2,'')::date)
@@ -654,7 +655,9 @@ app.get('/api/public/requests/lookup', publicRequestLookupLimiter, async (req, r
       ORDER BY r.created_at DESC,r.id DESC LIMIT 20`, [requestNo,searchDate,searchUnitId,searchRequesterName]);
     res.json(result.rows.map((row) => ({
       requestNo:row.request_no,requesterName:row.requester_name,unitName:row.unit_name,
-      startTime:row.start_time,status:row.status,correctionReason:row.correction_reason,
+      startTime:row.start_time,endTime:row.end_time,status:row.status,correctionReason:row.correction_reason,
+      requestCategory:row.request_category,purpose:row.purpose,destination:row.destination,
+      residentName:row.resident_name,businessReason:row.business_reason,paymentType:row.payment_type,
     })));
   } catch (error) { res.status(500).json({ message:error.message }); }
 });
