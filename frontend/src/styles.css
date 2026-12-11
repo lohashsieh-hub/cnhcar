@@ -375,6 +375,7 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 
 
 .execution-summary-list { display: grid; }
+.execution-list-table { display: block; }
 .execution-summary-row { min-height: 92px; display: grid; grid-template-columns: minmax(145px, .8fr) minmax(200px, 1.25fr) minmax(170px, 1fr) minmax(70px, auto) auto; align-items: start; gap: 16px; padding: 15px 0; border-top: 1px solid #edf0ec; }
 .execution-summary-primary, .execution-summary-route, .execution-summary-vehicle, .execution-summary-status { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
 .execution-summary-label { color: #74837a; font-size: 10px; font-weight: 700; letter-spacing: .02em; }

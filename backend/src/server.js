@@ -1610,7 +1610,17 @@ async function getExecutionRecord(executionId) {
         'fuelLiters',el.fuel_liters,'transportFee',el.transport_fee,'overtimeHours',el.overtime_hours,'overtimeTime',el.overtime_time,'coPassengers',el.co_passengers,'actualTime',el.actual_time,
         'sharedExecutions',(SELECT COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
           'executionId',shared_e.id,'executionNo',shared_e.execution_no,'status',shared_e.status,'slotNo',shared_el.slot_no,
-          'sharedExecutionLegId',shared_el.id,'dispatchNo',shared_r.request_no
+          'sharedExecutionLegId',shared_el.id,'dispatchNo',shared_r.request_no,
+          'residentNames',(SELECT COALESCE(jsonb_agg(residents.resident_name),'[]'::jsonb) FROM (
+            SELECT DISTINCT BTRIM(shared_request.resident_name) AS resident_name
+            FROM execution_leg_dispatches shared_resident_link
+            JOIN dispatch_leg_requests shared_request_link ON shared_request_link.dispatch_leg_id=shared_resident_link.dispatch_leg_id
+            JOIN travel_request_legs shared_request_leg ON shared_request_leg.id=shared_request_link.travel_request_leg_id
+            JOIN travel_requests shared_request ON shared_request.id=shared_request_leg.request_id
+            WHERE shared_resident_link.execution_leg_id=shared_el.id AND shared_resident_link.active=TRUE
+              AND NULLIF(BTRIM(shared_request.resident_name),'') IS NOT NULL
+            ORDER BY resident_name
+          ) residents)
         )),'[]'::jsonb)
           FROM execution_leg_shares share_link
           JOIN execution_legs shared_el ON shared_el.id=CASE WHEN share_link.execution_leg_id=el.id THEN share_link.shared_execution_leg_id ELSE share_link.execution_leg_id END
@@ -1706,8 +1716,12 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       const assignmentConfirmed=Boolean(returnAssignmentPending ? values.vehicleId && values.driverPersonId : values.vehicleId || values.driverPersonId || leg.actual_assignment_confirmed);
       const sharedExecutionLegIds=values.sharedExecutionLegIds;
       if(sharedExecutionLegIds!=null&&(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length)){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
-      if (actualDestination && !destinationChangeReason) { await client.query('ROLLBACK'); return res.status(400).json({message:'請填寫目的地異動原因。'}); }
-      if (actualDestination && execution.status === 'assigned' && action !== 'complete') { await client.query('ROLLBACK'); return res.status(409).json({message:'車輛尚未出發；請先在派車安排修正預定地點，出車後再填寫實際目的地。'}); }
+      if (actualDestination) {
+        const plannedDestination=(await client.query(`SELECT dl.destination FROM execution_leg_dispatches eld
+          JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+          WHERE eld.execution_leg_id=$1 AND eld.active=TRUE ORDER BY eld.created_at LIMIT 1`,[leg.id])).rows[0]?.destination || '';
+        if (actualDestination!==plannedDestination && !destinationChangeReason) { await client.query('ROLLBACK'); return res.status(400).json({message:'地點有異動時請填寫異動原因。'}); }
+      }
       normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,actualDestination,destinationChangeReason,sharedExecutionLegIds:(sharedExecutionLegIds||[]).map(Number)});
     }
     const linkedDispatchIds=(await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[execution.id])).rows.map((row)=>Number(row.dispatch_id));

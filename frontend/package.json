@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:local-manager": "vite build --config vite.local-manager.config.js",
-    "test": "node --test src/dispatchCalendar.test.js",
+    "test": "node --test src/*.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
