@@ -8,7 +8,6 @@ export const reportExportColumns = {
     { header: '住民', key: 'names' },
     { header: '醫療院所', key: 'clinic' },
     { header: '事由', key: 'reason' },
-    { header: '實際地點', key: 'route' },
     { header: '共乘1', key: 'coPassenger1' },
     { header: '共乘2', key: 'coPassenger2' },
     { header: '駕駛', key: 'drivers' },
@@ -27,7 +26,6 @@ export const reportExportColumns = {
     { header: '案號', key: 'caseNos' },
     { header: '住民', key: 'names' },
     { header: '醫療院所', key: 'clinic' },
-    { header: '實際地點', key: 'route' },
     { header: '共乘1', key: 'coPassenger1' },
     { header: '共乘2', key: 'coPassenger2' },
     { header: '交通費', key: 'fee' },
@@ -41,7 +39,6 @@ export const reportExportColumns = {
     { header: '住民', key: 'names' },
     { header: '醫療院所', key: 'clinic' },
     { header: '事由', key: 'reason' },
-    { header: '實際地點', key: 'route' },
     { header: '駕駛', key: 'drivers' },
     { header: '加班時數', key: 'hours' },
     { header: '起訖時間', key: 'overtimeTimeRange' },
@@ -55,12 +52,27 @@ export const reportExportColumns = {
     { header: '住民', key: 'names' },
     { header: '醫療院所', key: 'clinic' },
     { header: '事由', key: 'reason' },
-    { header: '實際地點', key: 'route' },
     { header: '車號', key: 'plates' },
     { header: '里程數', key: 'mileage' },
     { header: '加班時數', key: 'paperOvertime' },
   ],
 };
+
+export function getDispatchLocationDetails(dispatches = []) {
+  const locationsById = new Map();
+  for (const dispatch of dispatches) {
+    const destination = String(dispatch.destination || '').trim();
+    if (!destination) continue;
+    const id = dispatch.dispatchLegId ?? dispatch.id ?? `${dispatch.requestNo || ''}-${destination}`;
+    if (locationsById.has(id)) continue;
+    locationsById.set(id, {
+      id,
+      destination,
+      destinationChangeReason: String(dispatch.destinationChangeReason || '').trim(),
+    });
+  }
+  return [...locationsById.values()];
+}
 
 export function getSharedLegMileageRepresentatives(executions) {
   const parents = new Map();
@@ -131,6 +143,12 @@ export function deduplicateSharedLegMileages(rows) {
 
 export function getReportExportColumns(columns) {
   return columns
-    .filter((column) => column.key !== 'destinationChangeReason')
-    .map((column) => column.key === 'route' ? { ...column, header: '地點' } : column);
+    .filter((column) => column.key !== 'destinationChangeReason' && column.key !== 'route');
+}
+
+export function getReportExportRows(rows) {
+  return rows.map((row) => ({
+    ...row,
+    clinic: row.route || row.clinic,
+  }));
 }

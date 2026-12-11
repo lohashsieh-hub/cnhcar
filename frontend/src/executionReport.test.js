@@ -2,11 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   deduplicateSharedLegMileages,
+  getDispatchLocationDetails,
   getReportExportColumns,
+  getReportExportRows,
   getSharedLegMileageRepresentatives,
   getSharedLegMileageGroup,
   reportExportColumns,
 } from './executionReport.js';
+
+test('uses linked dispatch locations and only includes recorded correction reasons', () => {
+  assert.deepEqual(getDispatchLocationDetails([
+    { dispatchLegId: 1, requestNo: 'A115-0001', destination: '漢基', destinationChangeReason: '改至漢基' },
+    { dispatchLegId: 2, requestNo: 'A115-0002', destination: '彰基', destinationChangeReason: '' },
+    { dispatchLegId: 3, requestNo: 'A115-0003', destination: '' },
+  ]), [
+    { id: 1, destination: '漢基', destinationChangeReason: '改至漢基' },
+    { id: 2, destination: '彰基', destinationChangeReason: '' },
+  ]);
+});
 
 test('uses one representative for shared legs and a distinct representative for other vehicles and trips', () => {
   const executions = [
@@ -48,25 +61,36 @@ test('shows shared mileage once per filtered report while keeping separate vehic
   assert.deepEqual(deduplicateSharedLegMileages(rows.slice(1, 2)).map((row) => row.mileage), [19]);
 });
 
-test('Excel columns rename the actual-location heading and omit change reasons', () => {
+test('Excel columns omit duplicate locations and change reasons', () => {
   const columns = getReportExportColumns([
+    { key: 'clinic', header: '醫療院所' },
     { key: 'route', header: '實際地點' },
     { key: 'destinationChangeReason', header: '地點異動原因' },
     { key: 'mileage', header: '里程數' },
   ]);
 
   assert.deepEqual(columns, [
-    { key: 'route', header: '地點' },
+    { key: 'clinic', header: '醫療院所' },
     { key: 'mileage', header: '里程數' },
   ]);
 });
 
+test('Excel uses the actual location in the medical institution field when changed', () => {
+  const rows = [
+    { clinic: '彰基', route: '漢基' },
+    { clinic: '彰基', route: '' },
+  ];
+
+  assert.deepEqual(getReportExportRows(rows).map((row) => row.clinic), ['漢基', '彰基']);
+  assert.deepEqual(rows.map((row) => row.clinic), ['彰基', '彰基']);
+});
+
 test('Excel exports use exactly the four approved register column lists', () => {
   const expectedHeaders = {
-    execution: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '地點', '共乘1', '共乘2', '駕駛', '車號', '里程數', '交通費', '加油數', '加班時數'],
-    traffic: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '案號', '住民', '醫療院所', '地點', '共乘1', '共乘2', '交通費'],
-    overtime: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '地點', '駕駛', '加班時數', '起訖時間'],
-    driver: ['執行單號', '駕駛', '派車單號', '用車日期', '起訖時間', '住民', '醫療院所', '事由', '地點', '車號', '里程數', '加班時數'],
+    execution: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '共乘1', '共乘2', '駕駛', '車號', '里程數', '交通費', '加油數', '加班時數'],
+    traffic: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '案號', '住民', '醫療院所', '共乘1', '共乘2', '交通費'],
+    overtime: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '駕駛', '加班時數', '起訖時間'],
+    driver: ['執行單號', '駕駛', '派車單號', '用車日期', '起訖時間', '住民', '醫療院所', '事由', '車號', '里程數', '加班時數'],
   };
 
   for (const [section, headers] of Object.entries(expectedHeaders)) {

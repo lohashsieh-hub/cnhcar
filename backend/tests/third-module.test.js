@@ -4,9 +4,12 @@ import { createTestAdminSession, grantTestDriverRole, logoutTestAdminSession, re
 import { app } from '../src/server.js';
 import { initDb, closePool, query } from '../src/db.js';
 
+const destinationCorrectionReason = '門診改至新院區';
+
 test.before(async () => {
   process.env.NODE_ENV = 'test';
   await initDb();
+  await query("DELETE FROM audit_logs WHERE entity_type='dispatch' AND notes=$1", [destinationCorrectionReason]);
   await query(`DELETE FROM audit_logs
     WHERE entity_type = 'dispatch'
       AND entity_id IN (
@@ -29,6 +32,7 @@ test.before(async () => {
 
 test.after(async () => {
   await logoutTestAdminSession(app);
+  await query("DELETE FROM audit_logs WHERE entity_type='dispatch' AND notes=$1", [destinationCorrectionReason]);
   await query(`DELETE FROM audit_logs
     WHERE entity_type = 'dispatch'
       AND entity_id IN (
@@ -107,6 +111,19 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
   assert.equal(dispatchRes.body.vehicleId, vehicleRes.body.id);
   assert.equal(dispatchRes.body.driverPersonId, driverRes.body.id);
   assert.equal(dispatchRes.body.dispatchStatus, 'assigned');
+
+  const correctionRes = await request(app)
+    .patch(`/api/dispatches/${dispatchRes.body.id}/destination`)
+    .send({ destination: '南港新院區', reason: destinationCorrectionReason });
+  assert.equal(correctionRes.status, 200);
+
+  const requestDetailRes = await request(app).get(`/api/requests/${requestRes.body.id}`);
+  assert.equal(requestDetailRes.body.destinationChangeReason, destinationCorrectionReason);
+
+  const dispatchesRes = await request(app).get('/api/dispatches');
+  const correctedDispatch = dispatchesRes.body.find((item) => Number(item.id) === Number(dispatchRes.body.id));
+  assert.equal(correctedDispatch.destinationChangeReason, destinationCorrectionReason);
+  assert.equal(correctedDispatch.legs.find((leg) => leg.legType === 'outbound').destination, '南港新院區');
 });
 
 test('reject dispatch when the same vehicle or driver is already assigned in an overlapping time slot', async () => {

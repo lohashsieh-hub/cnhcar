@@ -102,6 +102,13 @@ def main(source: Path) -> None:
         for row in range(r1, r2 + 1):
             for col in range(c1, c2 + 1):
                 merged_owner[(col, row)] = item
+    if not any(item["first"] == "D7" and item["last"] == "F7" for item in merges):
+        c1, r1 = address_parts("D7")
+        c2, r2 = address_parts("F7")
+        item = {"first": "D7", "last": "F7", "c1": c1, "r1": r1, "c2": c2, "r2": r2}
+        merges.append(item)
+        for col in range(c1, c2 + 1):
+            merged_owner[(col, r1)] = item
 
     def cell_style(address: str):
         cell = cell_elements.get(address)

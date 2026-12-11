@@ -1392,6 +1392,7 @@ app.get('/api/requests', requireRoles('admin', 'administrative_admin', 'dispatch
     const scope = requestScope(req);
     const result = await query(
       `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, COALESCE(r.self_drive_driver_name,d.name) AS actual_driver_name, u.name AS unit_name, COALESCE(r.medical_institution_name,mi.name) AS medical_institution_name,
+        (SELECT al.notes FROM audit_logs al JOIN dispatches ad ON ad.id=al.entity_id WHERE al.entity_type='dispatch' AND ad.request_id=r.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1) AS "destinationChangeReason",
         COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
@@ -1413,6 +1414,7 @@ app.get('/api/requests/:id', requireRoles('admin', 'administrative_admin', 'disp
     const scope = requestScope(req, 'r', 1);
     const result = await query(
       `SELECT r.*, COALESCE(r.requester_name,p.name) AS created_by_name, COALESCE(r.self_drive_driver_name,d.name) AS actual_driver_name, u.name AS unit_name, COALESCE(r.medical_institution_name,mi.name) AS medical_institution_name,
+        (SELECT al.notes FROM audit_logs al JOIN dispatches ad ON ad.id=al.entity_id WHERE al.entity_type='dispatch' AND ad.request_id=r.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1) AS "destinationChangeReason",
         COALESCE((SELECT json_agg(json_build_object('id', l.id, 'legType', l.leg_type, 'startTime', l.start_time, 'endTime', l.end_time, 'departureLocation', l.departure_location, 'destination', l.destination) ORDER BY CASE l.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM travel_request_legs l WHERE l.request_id=r.id), '[]'::json) AS legs
        FROM travel_requests r
        LEFT JOIN persons p ON p.id = r.created_by_person_id
@@ -1579,7 +1581,9 @@ app.get('/api/dispatches', requireRoles('admin', 'administrative_admin', 'dispat
   try {
     const result = await query(
       `SELECT d.*, r.request_no, v.plate_no, COALESCE(d.assigned_driver_name,p.name) AS driver_name,
+        (SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1) AS "destinationChangeReason",
         COALESCE((SELECT json_agg(json_build_object('id',dl.id,'legType',dl.leg_type,'scheduledStartTime',dl.scheduled_start_time,'scheduledEndTime',dl.scheduled_end_time,'departureLocation',dl.departure_location,'destination',dl.destination,
+          'destinationChangeReason',(SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1),
           'executionId',(SELECT el.execution_id FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1),
           'executionNo',(SELECT e.execution_no FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1),
           'executionStatus',(SELECT e.status FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1),
@@ -1606,7 +1610,7 @@ async function getExecutionRecord(executionId) {
         'id',el.id,'legType',el.leg_type,'slotNo',el.slot_no,'vehicleId',el.vehicle_id,'plateNo',v.plate_no,'vehicleType',v.vehicle_type,'assignmentConfirmed',el.actual_assignment_confirmed,
         'driverPersonId',el.driver_person_id,'driverName',COALESCE(el.assigned_driver_name,p.name),
         'scheduledStartTime',el.scheduled_start_time,'scheduledEndTime',el.scheduled_end_time,
-        'startMileage',el.start_mileage,'endMileage',el.end_mileage,'actualDestination',el.actual_destination,'destinationChangeReason',el.destination_change_reason,
+        'startMileage',el.start_mileage,'endMileage',el.end_mileage,
         'fuelLiters',el.fuel_liters,'transportFee',el.transport_fee,'overtimeHours',el.overtime_hours,'overtimeTime',el.overtime_time,'coPassengers',el.co_passengers,'actualTime',el.actual_time,
         'sharedExecutions',(SELECT COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
           'executionId',shared_e.id,'executionNo',shared_e.execution_no,'status',shared_e.status,'slotNo',shared_el.slot_no,
@@ -1633,6 +1637,7 @@ async function getExecutionRecord(executionId) {
         'dispatches',(SELECT COALESCE(json_agg(json_build_object(
           'id',d.id,'dispatchLegId',dl.id,'requestNo',r.request_no,
           'departureLocation',dl.departure_location,'destination',dl.destination,
+          'destinationChangeReason',(SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1),
           'requestNumbers',(SELECT COALESCE(json_agg(tr.request_no ORDER BY tr.request_no),'[]'::json) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id WHERE x.dispatch_leg_id=dl.id),
           'requests',(SELECT COALESCE(json_agg(json_build_object(
             'id',tr.id,'requestNo',tr.request_no,'unitName',u.name,'purpose',tr.purpose,'requestCategory',tr.request_category,
@@ -1704,8 +1709,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       if (!Number.isInteger(vehicleId) || vehicleId < 1) { await client.query('ROLLBACK'); return res.status(400).json({message:'Select the actual vehicle for each execution record.'}); }
       if (driverPersonId !== null && (!Number.isInteger(driverPersonId) || driverPersonId < 1)) { await client.query('ROLLBACK'); return res.status(400).json({message:'Select a valid actual driver.'}); }
       const actualTime=String(values.actualTime||'').trim(); const overtimeTime=String(values.overtimeTime||'').trim(); const coPassengers=String(values.coPassengers||'').trim();
-      const actualDestination=String(values.actualDestination||'').trim(); const destinationChangeReason=String(values.destinationChangeReason||'').trim();
-      if (actualTime.length>120 || overtimeTime.length>120 || coPassengers.length>500 || actualDestination.length>200 || destinationChangeReason.length>500) { await client.query('ROLLBACK'); return res.status(400).json({message:'A paper record field exceeds its maximum length.'}); }
+      if (actualTime.length>120 || overtimeTime.length>120 || coPassengers.length>500) { await client.query('ROLLBACK'); return res.status(400).json({message:'A paper record field exceeds its maximum length.'}); }
       if (action==='complete' && startMileage!==null && endMileage!==null && endMileage<startMileage) { await client.query('ROLLBACK'); return res.status(400).json({message:'還車里程不可小於出車里程。'}); }
       const vehicleExists=await client.query('SELECT id,vehicle_type FROM vehicles WHERE id=$1',[vehicleId]);
       if (!vehicleExists.rows[0]) { await client.query('ROLLBACK'); return res.status(400).json({message:'The selected vehicle does not exist.'}); }
@@ -1716,13 +1720,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       const assignmentConfirmed=Boolean(returnAssignmentPending ? values.vehicleId && values.driverPersonId : values.vehicleId || values.driverPersonId || leg.actual_assignment_confirmed);
       const sharedExecutionLegIds=values.sharedExecutionLegIds;
       if(sharedExecutionLegIds!=null&&(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length)){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
-      if (actualDestination) {
-        const plannedDestination=(await client.query(`SELECT dl.destination FROM execution_leg_dispatches eld
-          JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
-          WHERE eld.execution_leg_id=$1 AND eld.active=TRUE ORDER BY eld.created_at LIMIT 1`,[leg.id])).rows[0]?.destination || '';
-        if (actualDestination!==plannedDestination && !destinationChangeReason) { await client.query('ROLLBACK'); return res.status(400).json({message:'地點有異動時請填寫異動原因。'}); }
-      }
-      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,actualDestination,destinationChangeReason,sharedExecutionLegIds:(sharedExecutionLegIds||[]).map(Number)});
+      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedExecutionLegIds:(sharedExecutionLegIds||[]).map(Number)});
     }
     const linkedDispatchIds=(await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[execution.id])).rows.map((row)=>Number(row.dispatch_id));
     if (action==='complete') {
@@ -1744,8 +1742,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
     }
     for (const leg of existing) {
       const value=normalized.get(Number(leg.id));
-      await client.query(`UPDATE execution_legs SET vehicle_id=$1,driver_person_id=$2,assigned_driver_name=CASE WHEN $2::int IS NOT NULL THEN NULL ELSE assigned_driver_name END,actual_assignment_confirmed=$3,start_mileage=$4,end_mileage=$5,fuel_liters=$6,transport_fee=$7,overtime_hours=$8,overtime_time=$9,co_passengers=$10,actual_time=$11,actual_destination=$12,destination_change_reason=$13,updated_at=NOW() WHERE id=$14`,[value.vehicleId,value.driverPersonId,value.assignmentConfirmed,value.startMileage,value.endMileage,value.fuelLiters,value.transportFee,value.overtimeHours,value.overtimeTime||null,value.vehicleType==='復康巴士'?value.coPassengers||null:null,value.actualTime||null,value.actualDestination||null,value.destinationChangeReason||null,leg.id]);
-      if (value.actualDestination && value.actualDestination !== (leg.actual_destination || '')) await client.query(`INSERT INTO audit_logs (entity_type,entity_id,action,actor,details,notes) VALUES ('execution_leg',$1,'destination_change',$2,$3,$4)`,[Number(leg.id),req.authUser.username,JSON.stringify({from:leg.actual_destination||null,to:value.actualDestination,plannedDestination:(await client.query('SELECT dl.destination FROM execution_leg_dispatches eld JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE eld.execution_leg_id=$1 AND eld.active=TRUE ORDER BY eld.created_at LIMIT 1',[leg.id])).rows[0]?.destination||null}),value.destinationChangeReason]);
+      await client.query(`UPDATE execution_legs SET vehicle_id=$1,driver_person_id=$2,assigned_driver_name=CASE WHEN $2::int IS NOT NULL THEN NULL ELSE assigned_driver_name END,actual_assignment_confirmed=$3,start_mileage=$4,end_mileage=$5,fuel_liters=$6,transport_fee=$7,overtime_hours=$8,overtime_time=$9,co_passengers=$10,actual_time=$11,updated_at=NOW() WHERE id=$12`,[value.vehicleId,value.driverPersonId,value.assignmentConfirmed,value.startMileage,value.endMileage,value.fuelLiters,value.transportFee,value.overtimeHours,value.overtimeTime||null,value.vehicleType==='復康巴士'?value.coPassengers||null:null,value.actualTime||null,leg.id]);
       if (Number(leg.slot_no)===1 && value.driverPersonId) await client.query(`UPDATE travel_requests SET actual_driver_person_id=$1,updated_at=NOW() WHERE id IN (SELECT DISTINCT trl.request_id FROM execution_leg_dispatches eld JOIN dispatch_leg_requests x ON x.dispatch_leg_id=eld.dispatch_leg_id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE eld.execution_leg_id=$2 AND eld.active=TRUE)`,[value.driverPersonId,leg.id]);
       const vehicleType=value.vehicleType;
       if(vehicleType==='復康巴士'){
@@ -2447,7 +2444,7 @@ app.patch('/api/dispatches/:id/destination', requireRoles('admin', 'administrati
     if (!current.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ message: '找不到派車單。' }); }
     const dispatch = current.rows[0];
     const started = dispatch.trip_status === 'in_progress' || (await client.query(`SELECT 1 FROM dispatch_legs dl JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE dl.dispatch_id=$1 AND e.status='in_progress' LIMIT 1`, [dispatch.id])).rows.length > 0;
-    if (started || !['assigned','approved'].includes(dispatch.dispatch_status) || !['assigned','approved'].includes(dispatch.trip_status || dispatch.dispatch_status)) { await client.query('ROLLBACK'); return res.status(409).json({ message: started ? '車輛已出發，請在執行單登錄實際目的地。' : '目前派車狀態不可修正預定地點。' }); }
+    if (started || !['assigned','approved'].includes(dispatch.dispatch_status) || !['assigned','approved'].includes(dispatch.trip_status || dispatch.dispatch_status)) { await client.query('ROLLBACK'); return res.status(409).json({ message: started ? '車輛已出發，無法修正派車地點。' : '目前派車狀態不可修正預定地點。' }); }
     const before = dispatch.destination;
     await client.query('UPDATE travel_requests SET destination=$1,updated_at=NOW() WHERE id=$2', [destination, dispatch.request_id]);
     await client.query('UPDATE travel_request_legs SET destination=$1,updated_at=NOW() WHERE request_id=$2 AND leg_type=\'outbound\'', [destination, dispatch.request_id]);

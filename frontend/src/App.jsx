@@ -42,7 +42,7 @@ import {
   parseTaipeiInstant,
   selectCalendarDispatches,
 } from './dispatchCalendar.js';
-import { deduplicateSharedLegMileages, getReportExportColumns, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, reportExportColumns } from './executionReport.js';
+import { deduplicateSharedLegMileages, getDispatchLocationDetails, getReportExportColumns, getReportExportRows, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, reportExportColumns } from './executionReport.js';
 import { sortMedicalInstitutions } from './medicalInstitutionSort.js';
 import dispatchPrintLayout from './dispatch-template-layout.json';
 const navigation = [
@@ -439,8 +439,14 @@ function PublicBookingForm() {
 function DispatchRequestPrint({ request = {}, values = {}, unitName = '', medicalInstitutionName = '' }) {
   const category = bookingCategoryLabels[values.requestCategory] || request.purpose || '';
   const requestNo = request.requestNo || request.request_no || '';
-  const fitFontSize = (text, cell) => {
+  const getCellLayout = (cell) => {
     const layout = dispatchPrintLayout[cell];
+    if (cell !== 'D7' || !layout || !dispatchPrintLayout.F7) return layout;
+    const lastCell = dispatchPrintLayout.F7;
+    return { ...layout, width: lastCell.x + lastCell.width - layout.x };
+  };
+  const fitFontSize = (text, cell) => {
+    const layout = getCellLayout(cell);
     const preferredPt = layout?.fontSizePt || 12;
     if (!layout || typeof document === 'undefined') return `${preferredPt}pt`;
     const canvas = document.createElement('canvas');
@@ -454,7 +460,7 @@ function DispatchRequestPrint({ request = {}, values = {}, unitName = '', medica
   const slots = [];
   const put = (key, cell, value, options = {}) => {
     if (value == null || value === '') return;
-    const layout = dispatchPrintLayout[cell];
+    const layout = getCellLayout(cell);
     if (!layout) return;
     slots.push(<span key={key} className="dispatch-paper-value" style={{ left: `${(layout.x + 4) / 794 * 100}%`, top: `${layout.y / 1123 * 100}%`, width: `${Math.max(0, layout.width - 8) / 794 * 100}%`, height: `${layout.height / 1123 * 100}%`, textAlign: options.center ? 'center' : 'left', fontSize: fitFontSize(value, cell) }}>{String(value)}</span>);
   };
@@ -506,6 +512,13 @@ function ExecutionSharePicker({ candidates, value, onChange }) {
     <button className="form-select execution-share-trigger" type="button" aria-expanded={open} onClick={() => setOpen((current) => !current)}>{selected.size ? `已選 ${selected.size} 筆共乘關聯` : '搜尋並選擇共乘執行單'}</button>{popover}
   </div>;
 }
+function DispatchLocationDisplay({ dispatches }) {
+  const locations = getDispatchLocationDetails(dispatches);
+  if (!locations.length) return '—';
+  return <div className="dispatch-location-list">{locations.map((location) => <div key={location.id}>
+    <strong>{location.destination}{location.destinationChangeReason && ` 異動原因：${location.destinationChangeReason}`}</strong>
+  </div>)}</div>;
+}
 function ExecutionPaperDetail({ execution, vehicles, persons, allExecutions = [], onSaved, canOperateFleet, onAddSlot2, canComplete, canVoid, onCancel, onVoid }) {
   const prepareLegs = (record) => (record.legs || []).map((leg) => {
     const needsAssignment = Number(leg.slotNo) === 2 && !leg.assignmentConfirmed;
@@ -522,7 +535,7 @@ function ExecutionPaperDetail({ execution, vehicles, persons, allExecutions = []
         if (!draft) return leg;
         return {
           ...leg,
-          ...Object.fromEntries(['vehicleId', 'driverPersonId', 'actualTime', 'startMileage', 'endMileage', 'fuelLiters', 'transportFee', 'overtimeHours', 'overtimeTime', 'coPassengers', 'actualDestination', 'destinationChangeReason'].map((key) => [key, draft[key]])),
+          ...Object.fromEntries(['vehicleId', 'driverPersonId', 'actualTime', 'startMileage', 'endMileage', 'fuelLiters', 'transportFee', 'overtimeHours', 'overtimeTime', 'coPassengers'].map((key) => [key, draft[key]])),
           sharedExecutionLegIds: draft.sharedExecutionLegIds,
         };
       });
@@ -573,8 +586,7 @@ function ExecutionPaperDetail({ execution, vehicles, persons, allExecutions = []
           {updateField(leg, 'startMileage', '出車里程', 'number', { min: 0, step: 1, inputMode: 'numeric' })}{updateField(leg, 'endMileage', '還車里程', 'number', { min: 0, step: 1, inputMode: 'numeric' })}
           {updateField(leg, 'fuelLiters', '加油（公升）', 'number', { min: 0, step: '0.01' })}{updateField(leg, 'transportFee', '交通費（元）', 'number', { min: 0, step: 1 })}
           {updateField(leg, 'overtimeHours', '加班時數', 'number', { min: 0, step: '0.25' })}{updateField(leg, 'overtimeTime', '加班時間', 'text', { placeholder: '例如：18:30–19:15', maxLength: 120 })}
-          {updateField(leg, 'actualDestination', '地點', 'text', { maxLength: 200, placeholder: '如地點有異動，填寫實際地點' })}
-          {updateField(leg, 'destinationChangeReason', '地點異動原因', 'text', { maxLength: 500, placeholder: '地點異動時填寫原因' })}
+          <tr><th scope="row">地點</th><td><DispatchLocationDisplay dispatches={leg.dispatches} /></td></tr>
           {canShare && <tr><th scope="row">共乘關聯</th><td>{isEditing ? <><ExecutionSharePicker candidates={candidates} value={leg.sharedExecutionLegIds || []} onChange={(sharedExecutionLegIds) => update(leg.id, 'sharedExecutionLegIds', sharedExecutionLegIds)} /><small className="field-help">選擇共乘對方的派車單與執行單號；系統會帶入對方住民姓名。</small></> : (leg.sharedExecutions || []).map((item) => `${item.dispatchNo || '派車單'}／執行單 ${item.executionNo || '—'}／執行單號 ${item.slotNo}／住民 ${item.residentNames?.join('、') || '—'}`).join('、') || '—'}</td></tr>}
         </tbody></table></div></section>{slotNo === 1 && canAddSecondSlot && <div className="execution-slot-add-row"><button className="trip-action-button" type="button" onClick={addSlot2} disabled={addingSlot2}><Plus size={15} />{addingSlot2 ? '新增中…' : '新增執行單號 2'}</button></div>}</Fragment>;
       })}
@@ -607,8 +619,7 @@ function TripPaperTable({ execution, leg }) {
     <tr><th>{'\u7533\u8acb\u5099\u8a3b'}</th><td>{requests.map((request) => request.notes).filter(Boolean).join(' / ') || '\u2014'}</td></tr>
     <tr><th>{'\u8eca\u8f1b\uff0f\u99d5\u99db'}</th><td>{leg.plateNo || '\u2014'} / {leg.driverName || '\u2014'}</td></tr>
     <tr><th>{'\u9810\u5b9a\u7528\u8eca\u6642\u9593'}</th><td>{formatTaipeiInterval(leg.scheduledStartTime, leg.scheduledEndTime)}</td></tr>
-    <tr><th>{'\u5730\u9ede'}</th><td>{leg.actualDestination || linked.map((item) => item.destination).filter(Boolean).join(' / ') || '\u2014'}</td></tr>
-    {leg.destinationChangeReason && <tr><th>{'\u5730\u9ede\u7570\u52d5\u539f\u56e0'}</th><td>{leg.destinationChangeReason}</td></tr>}
+    <tr><th>{'\u5730\u9ede'}</th><td><DispatchLocationDisplay dispatches={linked} /></td></tr>
     <tr><th>{'\u5be6\u969b\u57f7\u884c\u6642\u9593'}</th><td>{paperExecutionTime}</td></tr>
     <tr><th>{'\u51fa\u8eca\uff0f\u9084\u8eca\u91cc\u7a0b'}</th><td>{mileageText}</td></tr>
     <tr><th>{'\u884c\u99db\u91cc\u7a0b'}</th><td>{distance == null ? '\u2014' : `${distance.toLocaleString('zh-TW')} km`}</td></tr>
@@ -744,10 +755,11 @@ function RequestDetailDialog({ request, onClose }) {
   const payment = ({ public: '公費', private: '自費' })[get('paymentType', 'payment_type')] || '—';
   const start = get('startTime', 'start_time');
   const end = get('endTime', 'end_time');
+  const destinationChangeReason = get('destinationChangeReason', 'destination_change_reason');
   const values = [
     ['派車單號', get('requestNo', 'request_no')], ['申請人', request.requester_name || request.created_by_name || request.requesterName],
     ['申請單位', request.unit_name || request.unitName], ['預計用車時間', `${formatTaipeiInterval(start, end)}`],
-    ['類別', category], ['地點', request.destination], ['住民／事由', get('businessReason', 'business_reason') || get('residentName', 'resident_name')],
+    ['類別', category], ['地點', `${request.destination || '—'}${destinationChangeReason ? ` 異動原因：${destinationChangeReason}` : ''}`], ['住民／事由', get('businessReason', 'business_reason') || get('residentName', 'resident_name')],
     ['身分', payment], ['狀態', statusLabels[request.status] || request.status], ['住民案號', get('caseNo', 'case_no')],
     ['自駕駕駛', get('selfDriveDriverName', 'self_drive_driver_name')],
     ['車種', get('requestedVehicleType', 'requested_vehicle_type')], ['醫療院所', get('medicalInstitutionName', 'medical_institution_name')],
@@ -1634,8 +1646,9 @@ function App() {
     const dispatchNos = uniqueJoined(dispatchesForLeg.map((dispatch) => dispatch.requestNo || dispatch.request_no));
     const drivers = leg.driverName || '';
     const plates = leg.plateNo || '';
-    const route = leg.actualDestination || uniqueJoined(dispatchesForLeg.map((dispatch) => dispatch.destination));
-    const destinationChangeReason = leg.destinationChangeReason || '';
+    const dispatchLocations = getDispatchLocationDetails(dispatchesForLeg);
+    const route = uniqueJoined(dispatchLocations.map((location) => location.destination));
+    const destinationChangeReason = uniqueJoined(dispatchLocations.map((location) => location.destinationChangeReason));
     const tripTime = leg.actualTime || `${getTaipeiDocumentDateTime(leg.scheduledStartTime).time}–${getTaipeiDocumentDateTime(leg.scheduledEndTime).time}`;
     const distance = leg.startMileage != null && leg.endMileage != null ? Math.max(0, Number(leg.endMileage) - Number(leg.startMileage)) : null;
     const sharedResidents = uniqueJoined((leg.sharedExecutions || []).flatMap((shared) => shared.residentNames || []));
@@ -2280,7 +2293,7 @@ function App() {
                 </div>
               ) : reportSections.filter((section) => section.key === selectedReportKey).map((section) => (
                 <section className="report-analysis-card report-register report-readable" key={section.key}>
-                  <div className="report-subheading"><div><h3>{section.title}</h3><p>可使用日期、單位與關鍵字縮小清單；開啟單筆可查看完整資料。</p></div><button className="primary-action" type="button" onClick={() => downloadReportWorkbook(section.title, `${section.key}-report.xlsx`, getReportExportColumns(reportExportColumns[section.key]), section.rows)}>下載完整 Excel</button></div>
+                  <div className="report-subheading"><div><h3>{section.title}</h3><p>可使用日期、單位與關鍵字縮小清單；開啟單筆可查看完整資料。</p></div><button className="primary-action" type="button" onClick={() => downloadReportWorkbook(section.title, `${section.key}-report.xlsx`, getReportExportColumns(reportExportColumns[section.key]), getReportExportRows(section.rows))}>下載完整 Excel</button></div>
                   <div className="report-filters"><label className="form-field"><span className="field-label">起始日期</span><RocDatePicker value={reportFilters[section.key].startDate} ariaLabel="起始日期" onChange={(startDate) => setReportFilters((current) => ({ ...current, [section.key]: { ...current[section.key], startDate } }))} /></label><label className="form-field"><span className="field-label">結束日期</span><RocDatePicker value={reportFilters[section.key].endDate} ariaLabel="結束日期" onChange={(endDate) => setReportFilters((current) => ({ ...current, [section.key]: { ...current[section.key], endDate } }))} /></label><label className="form-field"><span className="field-label">單位</span><select className="form-select" value={reportFilters[section.key].unitId} onChange={(event) => setReportFilters((current) => ({ ...current, [section.key]: { ...current[section.key], unitId: event.target.value } }))}><option value="all">全部單位</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label><label className="form-field"><span className="field-label">關鍵字</span><input className="form-control" placeholder="派車單、案號、住民或駕駛" value={reportFilters[section.key].keyword} onChange={(event) => setReportFilters((current) => ({ ...current, [section.key]: { ...current[section.key], keyword: event.target.value } }))} /></label></div>
                   <div className="table-responsive report-summary-table-wrap"><table className="data-table full-table report-summary-table"><thead><tr>{section.summaryKeys.map((key) => <th key={key}>{reportLabels[key]}</th>)}<th>完整資料</th></tr></thead><tbody>{section.rows.map((row, index) => <tr key={`${row.id || row.executionNo}-${index}`}>{section.summaryKeys.map((key) => <td key={key} data-label={reportLabels[key]} className={key === 'fee' ? 'report-summary-emphasis' : ''}>{key === 'fee' ? `NT$ ${Number(row[key] || 0).toLocaleString('zh-TW')}` : key === 'date' ? formatRocDate(String(row[key] || '').slice(0,10)) : row[key] ?? (key === 'mileage' && row.mileageDeduplicated ? '' : '—')}</td>)}<td data-label="完整資料"><button className="report-detail-open" type="button" onClick={() => setSelectedReportEntry({ sectionKey: section.key, row })}>查看完整資料</button></td></tr>)}{!section.rows.length && <tr><td colSpan={section.summaryKeys.length + 1} className="report-analysis-empty">目前沒有符合條件的資料</td></tr>}</tbody></table></div>
                 </section>
@@ -2552,7 +2565,7 @@ function App() {
                       const requestsForLeg = dispatchesForLeg.flatMap((item) => item.requests || []);
                       const names = [...new Set(requestsForLeg.map((request) => request.residentName).filter(Boolean))];
                       const reasons = [...new Set(requestsForLeg.map((request) => request.businessReason || request.purpose).filter(Boolean))];
-                      const location = leg.actualDestination || [...new Set(dispatchesForLeg.map((item) => item.destination).filter(Boolean))].join(' / ');
+                      const location = getDispatchLocationDetails(dispatchesForLeg).map((item) => item.destination).join(' / ');
                       return <tr key={`${execution.id}-${leg.id}`}>
                         <td><strong className="primary-cell">{execution.executionNo}</strong></td>
                         <td>{dispatchNumbers.join(' / ') || '—'}</td>
@@ -2676,20 +2689,24 @@ function App() {
               const dispatch = selectedCalendarDispatch;
               const request = requestsById.get(Number(dispatch.requestId));
               const status = dispatch.tripStatus || dispatch.dispatchStatus;
+              const dispatchLocations = getDispatchLocationDetails((dispatch.legs || [])
+                .filter((leg) => leg.legType === 'outbound')
+                .map((leg) => ({ ...leg, destinationChangeReason: dispatch.destinationChangeReason || leg.destinationChangeReason })));
+              const destination = uniqueJoined(dispatchLocations.map((location) => location.destination)) || request?.destination || '未提供';
+              const destinationChangeReason = uniqueJoined(dispatchLocations.map((location) => location.destinationChangeReason)) || dispatch.destinationChangeReason || '';
               const requestCategory = request?.requestCategory || request?.request_category;
               const resident = request?.residentName || request?.resident_name;
               const reason = request?.businessReason || request?.business_reason;
               return <>
                 <div className="panel-heading">
-                  <div><p className="panel-kicker">DISPATCH DETAILS</p><h2 id="schedule-event-title">{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</h2></div>
+                  <div className="schedule-event-heading"><div><p className="panel-kicker">DISPATCH DETAILS</p><div className="schedule-event-title-line"><h2 id="schedule-event-title">{dispatch.request_no || `\u6d3e\u8eca\u55ae #${dispatch.id}`}</h2><StatusBadge status={status} /></div></div></div>
                   <button className="icon-button" type="button" title="關閉" aria-label="關閉派車詳情" onClick={() => setSelectedCalendarDispatch(null)}><X size={16} /></button>
                 </div>
                 <div className="schedule-event-detail-grid">
-                  <div><span>派車狀態</span><StatusBadge status={status} /></div>
                   <div><span>車輛</span><strong>{dispatch.plate_no || '未指定'}</strong></div>
                   <div><span>駕駛</span><strong>{dispatch.driver_name || '未指定'}</strong></div>
                   <div><span>預計用車時間</span><strong>{calendarDateLabel(dispatch.scheduledStartTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledStartTime)} – {calendarDateLabel(dispatch.scheduledEndTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledEndTime)}</strong></div>
-                  <div><span>目的地</span><strong>{request?.destination || '未提供'}</strong></div>
+                  <div><span>目的地</span><strong>{destination}{destinationChangeReason && ` 異動原因：${destinationChangeReason}`}</strong></div>
                   <div><span>類別</span><strong>{bookingCategoryLabels[requestCategory] || request?.purpose || '未提供'}</strong></div>
                   <div><span>單位</span><strong>{request?.unit_name || request?.unitName || '未提供'}</strong></div>
                   <div><span>住民</span><strong>{resident || '—'}</strong></div>
