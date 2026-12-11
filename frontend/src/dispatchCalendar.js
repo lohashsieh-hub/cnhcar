@@ -70,7 +70,13 @@ export function calendarDateKey(value) {
 }
 
 export function calendarDateLabel(value, options = {}) {
-  return new Intl.DateTimeFormat('zh-TW-u-ca-roc', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Taipei', ...options }).format(parseTaipeiInstant(value)).replace(/^民國\s*/, '');
+  const date = parseTaipeiInstant(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('zh-TW-u-ca-roc', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Taipei', ...(options.weekday ? { weekday: options.weekday } : {}) }).formatToParts(date);
+  const valueOf = (type) => parts.find((part) => part.type === type)?.value.replace(/\D/g, '') || '';
+  const dateLabel = `${valueOf('year')}/${valueOf('month').padStart(2, '0')}/${valueOf('day').padStart(2, '0')}`;
+  const weekday = parts.find((part) => part.type === 'weekday')?.value;
+  return weekday ? `${dateLabel} ${weekday}` : dateLabel;
 }
 
 export function calendarTimeLabel(value) {

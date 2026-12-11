@@ -161,7 +161,6 @@ export async function initDb() {
         end_time TIMESTAMP NOT NULL,
         departure_location TEXT NOT NULL,
         destination TEXT NOT NULL,
-        contact_phone TEXT NOT NULL,
         notes TEXT,
         paper_status TEXT NOT NULL DEFAULT 'not_submitted',
         status TEXT NOT NULL DEFAULT 'submitted',
@@ -182,7 +181,7 @@ export async function initDb() {
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS payment_type TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS business_reason TEXT');
     await client.query('ALTER TABLE travel_requests ALTER COLUMN departure_location DROP NOT NULL');
-    await client.query('ALTER TABLE travel_requests ALTER COLUMN contact_phone DROP NOT NULL');
+    await client.query('ALTER TABLE travel_requests DROP COLUMN IF EXISTS contact_phone');
     await client.query(`UPDATE travel_requests SET request_category = purpose WHERE request_category IS NULL`);
     await client.query(`
       UPDATE travel_requests r SET requester_name = p.name
@@ -428,6 +427,8 @@ export async function initDb() {
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS overtime_time TEXT');
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS co_passengers TEXT');
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS actual_time TEXT');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS actual_destination TEXT');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS destination_change_reason TEXT');
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS actual_assignment_confirmed BOOLEAN NOT NULL DEFAULT FALSE');
     await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS slot_no SMALLINT');
     await client.query("UPDATE execution_legs SET slot_no=CASE WHEN leg_type='return' THEN 2 ELSE 1 END WHERE slot_no IS NULL");

@@ -82,7 +82,6 @@ test('create and list audit log records for request and vehicle changes', async 
     departureLocation: '總部',
     destination: '稽核地點',
     passengerCount: 2,
-    contactPhone: '0911111222',
     notes: '稽核用車',
   });
 

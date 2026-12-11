@@ -207,9 +207,9 @@ test('admin can edit unit data but cannot deactivate a unit with active resource
   const requestResult = await query(
     `INSERT INTO travel_requests (
        request_no, created_by_person_id, actual_driver_person_id, unit_id, booking_type, purpose,
-       start_time, end_time, departure_location, destination, passenger_count, contact_phone
+       start_time, end_time, departure_location, destination
      ) VALUES ('TR-AUTHZ-MGMT', $1, $1, $2, 'dispatch', 'AUTHZ management request',
-       '2026-12-23T08:00:00', '2026-12-23T12:00:00', '管理測試起點', '管理測試目的地', 2, '0900000000')
+       '2026-12-23T08:00:00', '2026-12-23T12:00:00', '管理測試起點', '管理測試目的地')
      RETURNING id`,
     [personResult.rows[0].id, unitResult.rows[0].id],
   );

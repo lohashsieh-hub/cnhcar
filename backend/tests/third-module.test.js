@@ -88,7 +88,6 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
     departureLocation: '總部',
     destination: '南港',
     passengerCount: 3,
-    contactPhone: '0912345678',
     notes: '巡檢車',
   });
 
@@ -149,7 +148,6 @@ test('reject dispatch when the same vehicle or driver is already assigned in an 
     departureLocation: '總部',
     destination: '中山站',
     passengerCount: 4,
-    contactPhone: '0977888999',
     notes: '接送任務',
   });
 
@@ -177,7 +175,6 @@ test('reject dispatch when the same vehicle or driver is already assigned in an 
     departureLocation: '總部',
     destination: '高雄',
     passengerCount: 2,
-    contactPhone: '0977888999',
     notes: '重疊派車',
   });
 
@@ -255,7 +252,6 @@ test('cancel a dispatch and reassign it to a new vehicle and driver', async () =
     departureLocation: '總部',
     destination: '中壢',
     passengerCount: 3,
-    contactPhone: '0911222333',
     notes: '測試重排',
   });
 

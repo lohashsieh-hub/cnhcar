@@ -62,7 +62,6 @@ test('create self-drive request when driver is eligible', async () => {
     departureLocation: '總部',
     destination: '台北市政府',
     passengerCount: 2,
-    contactPhone: '0911222333',
     notes: '會議用車',
   });
 
@@ -101,7 +100,6 @@ test('allow self-drive request without a personnel eligibility flag', async () =
     departureLocation: '機關',
     destination: '高雄',
     passengerCount: 1,
-    contactPhone: '0944555666',
     notes: '未核可',
   });
 
@@ -138,7 +136,6 @@ test('update paper status and correction status', async () => {
     departureLocation: '函館',
     destination: '會議中心',
     passengerCount: 4,
-    contactPhone: '0922333444',
     notes: '培訓用車',
   });
 

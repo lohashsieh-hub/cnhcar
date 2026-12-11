@@ -74,7 +74,6 @@ test('update trip status and create notification when trip starts and ends', asy
     departureLocation: '總部',
     destination: '議會',
     passengerCount: 2,
-    contactPhone: '0911999888',
     notes: '巡檢任務',
   });
 

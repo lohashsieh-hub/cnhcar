@@ -89,7 +89,6 @@ test('return fleet dashboard summary with request, maintenance and incident metr
     departureLocation: '總部',
     destination: '市區',
     passengerCount: 3,
-    contactPhone: '0910000111',
     notes: '統計用車',
   });
 
