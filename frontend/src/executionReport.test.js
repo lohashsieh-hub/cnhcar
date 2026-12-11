@@ -5,6 +5,7 @@ import {
   getReportExportColumns,
   getSharedLegMileageRepresentatives,
   getSharedLegMileageGroup,
+  reportExportColumns,
 } from './executionReport.js';
 
 test('uses one representative for shared legs and a distinct representative for other vehicles and trips', () => {
@@ -58,4 +59,18 @@ test('Excel columns rename the actual-location heading and omit change reasons',
     { key: 'route', header: '地點' },
     { key: 'mileage', header: '里程數' },
   ]);
+});
+
+test('Excel exports use exactly the four approved register column lists', () => {
+  const expectedHeaders = {
+    execution: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '地點', '共乘1', '共乘2', '駕駛', '車號', '里程數', '交通費', '加油數', '加班時數'],
+    traffic: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '案號', '住民', '醫療院所', '地點', '共乘1', '共乘2', '交通費'],
+    overtime: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '地點', '駕駛', '加班時數', '起訖時間'],
+    driver: ['執行單號', '駕駛', '派車單號', '用車日期', '起訖時間', '住民', '醫療院所', '事由', '地點', '車號', '里程數', '加班時數'],
+  };
+
+  for (const [section, headers] of Object.entries(expectedHeaders)) {
+    assert.deepEqual(getReportExportColumns(reportExportColumns[section]).map((column) => column.header), headers);
+    assert.equal(reportExportColumns[section].some((column) => ['executionNo', 'slotNo', 'destinationChangeReason'].includes(column.key)), section === 'driver');
+  }
 });
