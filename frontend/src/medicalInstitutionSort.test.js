@@ -34,3 +34,19 @@ test('sorts other institutions by name length without mutating the input', () =>
   assert.deepEqual(sortMedicalInstitutions(institutions).map(({ name }) => name), ['短院', '中醫院', '長名稱醫院']);
   assert.deepEqual(institutions.map(({ name }) => name), ['長名稱醫院', '短院', '中醫院']);
 });
+
+test('keeps the Other option and its branches at the end', () => {
+  const institutions = [
+    { id: 1, name: '其他-自填院所' },
+    { id: 2, name: '短院' },
+    { id: 3, name: '其他' },
+    { id: 4, name: '彰基-教研大樓' },
+  ];
+
+  assert.deepEqual(sortMedicalInstitutions(institutions).map(({ name }) => name), [
+    '彰基-教研大樓',
+    '短院',
+    '其他',
+    '其他-自填院所',
+  ]);
+});

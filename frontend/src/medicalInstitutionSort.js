@@ -9,8 +9,12 @@ function getInstitutionGroup(name) {
 function compareInstitutionNames(firstName, secondName) {
   const firstGroup = getInstitutionGroup(firstName);
   const secondGroup = getInstitutionGroup(secondName);
+  const firstIsOther = firstGroup === '其他';
+  const secondIsOther = secondGroup === '其他';
   const firstPriority = priorityInstitutions.indexOf(firstGroup);
   const secondPriority = priorityInstitutions.indexOf(secondGroup);
+
+  if (firstIsOther !== secondIsOther) return firstIsOther ? 1 : -1;
 
   if (firstPriority !== secondPriority) {
     if (firstPriority === -1) return 1;
