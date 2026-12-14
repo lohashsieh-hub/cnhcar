@@ -195,6 +195,8 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .account-row > .account-meta { display: grid; gap: 3px; justify-items: start; min-width: 0; }
 .account-row > .master-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .master-options { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 9px 18px; }
+.execution-dispatch-date-group { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 9px 18px; padding: 8px 0; border-top: 1px solid #edf0ec; }
+.execution-dispatch-date-group > strong { flex-basis: 100%; color: #43564a; font-size: 11px; }
 .check-option { display: inline-flex; align-items: center; gap: 7px; color: #647269; font-size: 10px; cursor: pointer; }
 .check-option input { width: 15px; height: 15px; margin: 0; accent-color: #34735a; }
 

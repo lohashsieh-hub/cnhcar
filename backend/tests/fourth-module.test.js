@@ -164,7 +164,7 @@ test('update trip status and create notification when trip starts and ends', asy
   assert.ok(completedNotifications.body.some((item) => item.message.includes('車輛已歸還')));
 });
 
-test('create an execution for one or two dispatch orders and allow the same order to be linked again', async () => {
+test('create an execution for up to two same-day active dispatch orders and reject completed orders', async () => {
   const unitRes = await request(app).post('/api/units').send({
     code: 'E-002',
     name: '執行單流程測試',
@@ -217,6 +217,22 @@ test('create an execution for one or two dispatch orders and allow the same orde
   };
   const firstDispatch = await createDispatch('執行單流程測試一', '2026-12-20T08:00:00', '2026-12-20T09:00:00');
   const secondDispatch = await createDispatch('執行單流程測試二', '2026-12-20T10:00:00', '2026-12-20T11:00:00');
+  const nextDayDispatch = await createDispatch('執行單流程測試三', '2026-12-21T08:00:00', '2026-12-21T09:00:00');
+
+  const crossDayExecution = await request(app).post('/api/executions').send({
+    dispatchIds: [firstDispatch.id, nextDayDispatch.id],
+    vehicleId: vehicleRes.body.id,
+    driverPersonId: driverRes.body.id,
+  });
+  assert.equal(crossDayExecution.status, 400);
+  assert.equal(crossDayExecution.body.message, '同一筆執行單只能關聯同一天的派車單。');
+
+  const tooManyDispatches = await request(app).post('/api/executions').send({
+    dispatchIds: [firstDispatch.id, secondDispatch.id, nextDayDispatch.id],
+    vehicleId: vehicleRes.body.id,
+    driverPersonId: driverRes.body.id,
+  });
+  assert.equal(tooManyDispatches.status, 400);
 
   const sharedExecution = await request(app).post('/api/executions').send({
     dispatchIds: [firstDispatch.id, secondDispatch.id],
@@ -239,7 +255,6 @@ test('create an execution for one or two dispatch orders and allow the same orde
     vehicleId: vehicleRes.body.id,
     driverPersonId: driverRes.body.id,
   });
-  assert.equal(repeatedExecution.status, 201);
-  assert.equal(repeatedExecution.body.legs.length, 1);
-  assert.equal(repeatedExecution.body.legs[0].dispatches[0].id, firstDispatch.id);
+  assert.equal(repeatedExecution.status, 400);
+  assert.equal(repeatedExecution.body.message, '僅能將尚未結案且已安排的派車單加入執行單。');
 });

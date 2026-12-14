@@ -1071,6 +1071,7 @@ function App() {
       const selectedDispatches = executionCreateCandidates.filter((candidate) => executionCreateForm.dispatchIds.includes(String(candidate.id)));
       const firstDispatch = selectedDispatches[0];
       if (selectedDispatches.length !== executionCreateForm.dispatchIds.length) { setDispatchError('選取的派車單資料已變更，請重新選擇。'); return; }
+      if (new Set(selectedDispatches.map((dispatch) => dispatch.scheduledDate)).size > 1) { setDispatchError('同一筆執行單只能關聯同一天的派車單。'); return; }
       const vehicleId = executionCreateForm.vehicleId || firstDispatch.vehicleId;
       if (!vehicleId) { setDispatchError('請選擇執行車輛。'); return; }
       try {
@@ -1554,22 +1555,34 @@ function App() {
   const completedTrips = executions.filter((execution) => execution.status === 'completed');
   const requestsById = new Map(requests.map((request) => [Number(request.id), request]));
   const executionCreateCandidates = dispatches
-    .filter((dispatch) => ['assigned', 'in_progress', 'completed'].includes(dispatch.tripStatus || dispatch.dispatchStatus) && (dispatch.legs || []).length)
+    .filter((dispatch) => ['assigned', 'in_progress'].includes(dispatch.dispatchStatus || dispatch.tripStatus) && (dispatch.legs || []).length)
     .map((dispatch) => {
       const firstLeg = dispatch.legs.find((leg) => leg.legType === 'outbound') || dispatch.legs[0];
+      const scheduledStartTime = dispatch.scheduledStartTime || firstLeg.scheduledStartTime;
       return {
         ...dispatch,
         id: String(dispatch.id),
         dispatchId: dispatch.id,
         requestNo: dispatch.request_no,
+        residentNames: [...new Set((dispatch.legs || []).flatMap((leg) => leg.requests || [])
+          .map((request) => {
+            const details = requestsById.get(Number(request.id));
+            return details?.residentName || details?.resident_name || details?.passengerName || details?.passenger_name;
+          })
+          .filter(Boolean))].join('、'),
         driverId: dispatch.driverPersonId,
-        scheduledStartTime: dispatch.scheduledStartTime || firstLeg.scheduledStartTime,
+        scheduledStartTime,
         scheduledEndTime: dispatch.scheduledEndTime || firstLeg.scheduledEndTime,
+        scheduledDate: getTaipeiDocumentDateTime(scheduledStartTime).date,
         destination: [...new Set((dispatch.legs || []).map((leg) => leg.destination).filter(Boolean))].join(' / '),
       };
-    });
+    })
+    .filter((dispatch) => Boolean(dispatch.scheduledDate))
+    .sort((first, second) => first.scheduledDate.localeCompare(second.scheduledDate) || String(first.requestNo).localeCompare(String(second.requestNo), 'zh-TW'));
   const selectedExecutionDispatches = executionCreateCandidates.filter((dispatch) => executionCreateForm.dispatchIds.includes(String(dispatch.id)));
   const selectedExecutionFirstDispatch = selectedExecutionDispatches[0];
+  const selectedExecutionDate = selectedExecutionFirstDispatch?.scheduledDate || '';
+  const executionCreateCandidateDates = [...new Set(executionCreateCandidates.map((dispatch) => dispatch.scheduledDate))];
   const filteredExecutions = executions.filter((execution) => {
     const legs = execution.legs || [];
     const dispatchNumbers = legs.flatMap((leg) => (leg.dispatches || []).flatMap((item) => item.requestNumbers || [item.requestNo])).filter(Boolean).join(' ');
@@ -2566,7 +2579,7 @@ function App() {
               {tripMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{tripMessage.error}</div>}
               {tripMessage.success && <div className="success-bar" role="status"><Check size={17} />{tripMessage.success}</div>}
               {canOperateFleet && (!executionDetailId || executionEditingId) && <section className="content-panel booking-panel">
-                <div className="panel-heading"><div><p className="panel-kicker">EXECUTION SHEET</p><h2>{executionEditingId ? '修改執行單' : '建立執行單'}</h2><p>一筆執行單可關聯一張派車單；如為共乘，可再關聯另一張。</p></div></div>
+                <div className="panel-heading"><div><p className="panel-kicker">EXECUTION SHEET</p><h2>{executionEditingId ? '修改執行單' : '建立執行單'}</h2><p>可選擇當天尚未結案的派車單；每筆執行單最多關聯兩張。</p></div></div>
                 {dispatchError && <div className="form-error" role="alert"><CircleAlert size={16} />{dispatchError}</div>}
                 <form className="booking-form" onSubmit={submitExecution}>
                   {executionEditingId ? <div className="form-grid">
@@ -2580,10 +2593,12 @@ function App() {
                     <label className="form-field form-field-wide"><span className="field-label">{'\u5099\u8a3b'}</span><input className="form-control" value={executionForm.notes} onChange={(event)=>setExecutionForm((current)=>({...current,notes:event.target.value}))} maxLength="500"/></label>
                   </div> : <div className="form-grid">
                     <fieldset className="form-field form-field-wide">
-                      <legend className="field-label">關聯派車單（最多兩張） <b>*</b></legend>
-                      {executionCreateCandidates.length ? <div className="master-options">{executionCreateCandidates.map((candidate) => {
+                      <legend className="field-label">關聯派車單（同日最多兩張） <b>*</b></legend>
+                      {executionCreateCandidates.length ? <div className="master-options">{executionCreateCandidateDates.map((date) => <div className="execution-dispatch-date-group" key={date}>
+                        <strong>{formatRocDate(date)}</strong>
+                        {executionCreateCandidates.filter((candidate) => candidate.scheduledDate === date).map((candidate) => {
                         const checked = executionCreateForm.dispatchIds.includes(String(candidate.id));
-                        const disabled = !checked && executionCreateForm.dispatchIds.length >= 2;
+                        const disabled = !checked && (executionCreateForm.dispatchIds.length >= 2 || Boolean(selectedExecutionDate && candidate.scheduledDate !== selectedExecutionDate));
                         const linkedExecutionNumbers = [...new Set((candidate.legs || []).flatMap((leg) => (leg.executionLinks || []).filter((link) => link.active).map((link) => link.executionNo)).filter(Boolean))];
                         return <label className="check-option" key={candidate.id}>
                           <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => {
@@ -2598,9 +2613,9 @@ function App() {
                               driverPersonId: first ? String(first.driverId || '') : '',
                             }));
                           }} />
-                          <span>{candidate.requestNo || `派車單 #${candidate.dispatchId}`} · {candidate.destination || '未提供地點'} · {formatTaipeiInterval(candidate.scheduledStartTime, candidate.scheduledEndTime)}{linkedExecutionNumbers.length > 0 && <small className="execution-dispatch-history">已關聯執行單：{linkedExecutionNumbers.join('、')}</small>}</span>
+                          <span>{candidate.requestNo || `派車單 #${candidate.dispatchId}`} · {candidate.residentNames || '未提供姓名'} · {candidate.destination || '未提供地點'} · {formatTaipeiInterval(candidate.scheduledStartTime, candidate.scheduledEndTime)}{linkedExecutionNumbers.length > 0 && <small className="execution-dispatch-history">已關聯執行單：{linkedExecutionNumbers.join('、')}</small>}</span>
                         </label>;
-                      })}</div> : <p className="mileage-context">目前沒有可建立執行單的有效派車單。</p>}
+                      })}</div>)}</div> : <p className="mileage-context">目前沒有可建立執行單的未結案派車單。</p>}
                     </fieldset>
                     <label className="form-field"><span className="field-label">執行車輛 <b>*</b></span><select className="form-select" value={executionCreateForm.vehicleId || selectedExecutionFirstDispatch?.vehicleId || ''} onChange={(event) => setExecutionCreateForm((current) => ({ ...current, vehicleId: event.target.value }))} required><option value="">選擇車輛</option>{availableVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no} · {vehicle.seats} 人座</option>)}</select></label>
                     <label className="form-field"><span className="field-label">駕駛</span><select className="form-select" value={executionCreateForm.driverPersonId || selectedExecutionFirstDispatch?.driverId || ''} onChange={(event) => setExecutionCreateForm((current) => ({ ...current, driverPersonId: event.target.value }))}><option value="">沿用派車單指派駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>

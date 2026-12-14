@@ -1941,6 +1941,7 @@ app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispa
     await client.query('SELECT id FROM dispatch_legs WHERE dispatch_id=ANY($1::int[]) FOR UPDATE', [selectedIds]);
     const details = await client.query(`SELECT d.id,d.dispatch_status,d.vehicle_id AS current_vehicle_id,d.driver_person_id AS current_driver_id,d.assigned_driver_name,
         d.scheduled_start_time,d.scheduled_end_time,
+        to_char(d.scheduled_start_time::date,'YYYY-MM-DD') AS scheduled_date,
         ARRAY(SELECT dl.id FROM dispatch_legs dl WHERE dl.dispatch_id=d.id ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END,dl.id) AS dispatch_leg_ids,
         COALESCE((SELECT BOOL_AND(r.status IN ('submitted','pending','approved','completed'))
           FROM dispatch_legs dl JOIN dispatch_leg_requests x ON x.dispatch_leg_id=dl.id
@@ -1948,7 +1949,8 @@ app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispa
           WHERE dl.dispatch_id=d.id),FALSE) AS requests_available
       FROM dispatches d WHERE d.id=ANY($1::int[])`, [selectedIds]);
     if (details.rows.length !== selectedIds.length || details.rows.some((row) => !row.dispatch_leg_ids.length)) throw new Error('部分派車單沒有有效行程，請重新整理後再試。');
-    if (details.rows.some((row) => !['assigned','in_progress','completed'].includes(row.dispatch_status) || !row.requests_available)) throw new Error('僅能將尚有效且已安排的派車單加入執行單。');
+    if (details.rows.some((row) => !['assigned','in_progress'].includes(row.dispatch_status) || !row.requests_available)) throw new Error('僅能將尚未結案且已安排的派車單加入執行單。');
+    if (new Set(details.rows.map((row) => row.scheduled_date)).size > 1) throw new Error('同一筆執行單只能關聯同一天的派車單。');
     const firstDispatch = details.rows.find((row) => Number(row.id) === selectedIds[0]);
     const scheduledStartTime = firstDispatch.scheduled_start_time;
     const scheduledEndTime = firstDispatch.scheduled_end_time;
