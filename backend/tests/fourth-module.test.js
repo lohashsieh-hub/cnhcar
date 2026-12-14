@@ -156,255 +156,13 @@ test('update trip status and create notification when trip starts and ends', asy
   assert.ok(completedNotifications.body.some((item) => item.message.includes('車輛已歸還')));
 });
 
-test('create same-day execution legs for multiple dispatch orders and allocate paper-record values per dispatch', async () => {
-  const unitRes = await request(app).post('/api/units').send({
-    code: 'E-002',
-    name: '執行單流程測試',
-    unitType: 'department',
-    status: 'active',
+test('reject obsolete grouped-leg execution creation payloads', async () => {
+  const response = await request(app).post('/api/executions').send({
+    dispatchLegGroups: { outbound: [1], return: [2] },
+    vehicleId: 1,
   });
-  assert.equal(unitRes.status, 201, JSON.stringify(unitRes.body));
-  const driverRes = await request(app).post('/api/persons').send({
-    name: '執行單流程駕駛',
-    unitId: unitRes.body.id,
-    phone: '0911222333',
-    email: 'execution-flow-driver@example.com',
-    isDriver: true,
-    selfDrivingEligible: false,
-    status: 'active',
-  });
-  assert.equal(driverRes.status, 201, JSON.stringify(driverRes.body));
-  await grantTestDriverRole(driverRes.body.id);
-  const vehicleRes = await request(app).post('/api/vehicles').send({
-    plateNo: 'EXE-2222',
-    vehicleNo: 'V-404',
-    vehicleType: '電動車',
-    seats: 5,
-    ownerUnitId: unitRes.body.id,
-    status: 'available',
-  });
-  assert.equal(vehicleRes.status, 201, JSON.stringify(vehicleRes.body));
-
-  const createDispatch = async (purpose, startTime, endTime) => {
-    const date = startTime.slice(0, 10);
-    const requestRes = await request(app).post('/api/requests').send({
-      createdByPersonId: driverRes.body.id,
-      actualDriverPersonId: driverRes.body.id,
-      unitId: unitRes.body.id,
-      bookingType: 'dispatch',
-      requestCategory: 'official_business',
-      businessReason: purpose,
-      purpose,
-      startTime,
-      endTime,
-      departureLocation: '測試起點',
-      destination: '測試目的地',
-      legs: [
-        { legType: 'outbound', startTime, endTime, departureLocation: '測試起點', destination: '測試目的地' },
-        { legType: 'return', startTime: `${date}T15:00:00`, endTime: `${date}T16:00:00`, departureLocation: '測試目的地', destination: '測試起點' },
-      ],
-      passengerCount: 1,
-    });
-    assert.equal(requestRes.status, 201, JSON.stringify(requestRes.body));
-    const dispatchRes = await query(`UPDATE dispatches SET vehicle_id=$1,driver_person_id=$2,dispatch_status='assigned',trip_status='assigned',
-        scheduled_start_time=$3,scheduled_end_time=$4 WHERE request_id=$5 RETURNING id`,
-    [vehicleRes.body.id,driverRes.body.id,startTime,endTime,requestRes.body.id]);
-    assert.equal(dispatchRes.rows.length, 1);
-    const id = Number(dispatchRes.rows[0].id);
-    const dispatchLegs = await query('SELECT id,leg_type FROM dispatch_legs WHERE dispatch_id=$1 ORDER BY id', [id]);
-    return {
-      id,
-      outboundLegId: Number(dispatchLegs.rows.find((row) => row.leg_type === 'outbound').id),
-      returnLegId: Number(dispatchLegs.rows.find((row) => row.leg_type === 'return').id),
-    };
-  };
-  const firstDispatch = await createDispatch('執行單流程測試一', '2026-12-20T08:00:00', '2026-12-20T09:00:00');
-  const secondDispatch = await createDispatch('執行單流程測試二', '2026-12-20T10:00:00', '2026-12-20T11:00:00');
-  const thirdDispatch = await createDispatch('執行單流程測試三', '2026-12-20T12:00:00', '2026-12-20T13:00:00');
-  const nextDayDispatch = await createDispatch('執行單流程測試三', '2026-12-21T08:00:00', '2026-12-21T09:00:00');
-
-  const crossDayExecution = await request(app).post('/api/executions').send({
-    dispatchIds: [firstDispatch.id, nextDayDispatch.id],
-    vehicleId: vehicleRes.body.id,
-    driverPersonId: driverRes.body.id,
-  });
-  assert.equal(crossDayExecution.status, 400);
-  assert.equal(crossDayExecution.body.message, '同一筆執行單只能關聯同一天的派車單。');
-
-  const tooManyDispatches = await request(app).post('/api/executions').send({
-    dispatchIds: [firstDispatch.id, secondDispatch.id, thirdDispatch.id],
-    vehicleId: vehicleRes.body.id,
-    driverPersonId: driverRes.body.id,
-  });
-  assert.equal(tooManyDispatches.status, 400);
-
-  const sharedExecution = await request(app).post('/api/executions').send({
-    dispatchLegIds: [firstDispatch.outboundLegId, secondDispatch.outboundLegId, thirdDispatch.outboundLegId],
-    vehicleId: vehicleRes.body.id,
-    driverPersonId: driverRes.body.id,
-  });
-  assert.equal(sharedExecution.status, 201);
-  assert.equal(sharedExecution.body.legs.length, 1);
-  assert.deepEqual(sharedExecution.body.legs[0].dispatches.map((item) => item.id).sort(), [firstDispatch.id, secondDispatch.id, thirdDispatch.id].sort());
-  assert.equal(sharedExecution.body.legs[0].dispatches.every((item) => item.requests.length > 0), true);
-
-  const outboundCompleted = await request(app).put(`/api/executions/${sharedExecution.body.id}/paper-record`).send({
-    action: 'complete',
-    legs: [{
-      id: sharedExecution.body.legs[0].id,
-      vehicleId: vehicleRes.body.id,
-      driverPersonId: driverRes.body.id,
-      actualTime: '08:00-13:00',
-      startMileage: 55500,
-      endMileage: 55509,
-      transportFee: 100,
-      dispatchRecords: [
-        { dispatchId: firstDispatch.id, fuelLiters: '', mileageOwner: false },
-        { dispatchId: secondDispatch.id, fuelLiters: '', mileageOwner: true },
-        { dispatchId: thirdDispatch.id, fuelLiters: 4.5, mileageOwner: false },
-      ],
-    }],
-  });
-  assert.equal(outboundCompleted.status, 200, JSON.stringify(outboundCompleted.body));
-
-  const roundTripExecution = await request(app).post('/api/executions').send({
-    dispatchLegGroups: {
-      outbound: [firstDispatch.outboundLegId, secondDispatch.outboundLegId, thirdDispatch.outboundLegId],
-      return: [firstDispatch.outboundLegId, thirdDispatch.outboundLegId],
-    },
-    vehicleId: vehicleRes.body.id,
-    driverPersonId: driverRes.body.id,
-  });
-  assert.equal(roundTripExecution.status, 201, JSON.stringify(roundTripExecution.body));
-  assert.equal(roundTripExecution.body.id, sharedExecution.body.id);
-  assert.equal(roundTripExecution.body.status, 'in_progress');
-  assert.deepEqual(roundTripExecution.body.legs.map((leg) => leg.legType), ['outbound', 'return']);
-  assert.deepEqual(roundTripExecution.body.legs[1].dispatches.map((item) => item.id).sort(), [firstDispatch.id, thirdDispatch.id].sort());
-
-  const completed = await request(app).put(`/api/executions/${roundTripExecution.body.id}/paper-record`).send({
-    action: 'complete',
-    legs: [
-      {
-        id: roundTripExecution.body.legs[0].id,
-        vehicleId: vehicleRes.body.id,
-        driverPersonId: driverRes.body.id,
-        actualTime: '08:00-13:00',
-        startMileage: 55500,
-        endMileage: 55509,
-        transportFee: 100,
-        dispatchRecords: [
-          { dispatchId: firstDispatch.id, fuelLiters: '', mileageOwner: false },
-          { dispatchId: secondDispatch.id, fuelLiters: '', mileageOwner: true },
-          { dispatchId: thirdDispatch.id, fuelLiters: 4.5, mileageOwner: false },
-        ],
-      },
-      {
-        id: roundTripExecution.body.legs[1].id,
-        vehicleId: vehicleRes.body.id,
-        driverPersonId: driverRes.body.id,
-        actualTime: '08:00-13:00',
-        startMileage: '',
-        endMileage: '',
-        transportFee: 40,
-        dispatchRecords: [
-          { dispatchId: firstDispatch.id, fuelLiters: '', mileageOwner: false },
-          { dispatchId: thirdDispatch.id, fuelLiters: '', mileageOwner: false },
-        ],
-      },
-    ],
-  });
-  assert.equal(completed.status, 200, JSON.stringify(completed.body));
-  const allocatedFees = await query(
-    `SELECT el.leg_type,dl.dispatch_id,SUM(eld.transport_fee) AS transport_fee
-     FROM execution_legs el
-     JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
-     JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
-     WHERE el.execution_id=$1 GROUP BY el.leg_type,dl.dispatch_id ORDER BY el.leg_type,dl.dispatch_id`,
-    [roundTripExecution.body.id],
-  );
-  assert.deepEqual(allocatedFees.rows.map((row) => [row.leg_type, Number(row.dispatch_id), Number(row.transport_fee)]), [
-    ['outbound', firstDispatch.id, 33.34],
-    ['outbound', secondDispatch.id, 33.33],
-    ['outbound', thirdDispatch.id, 33.33],
-    ['return', firstDispatch.id, 20],
-    ['return', thirdDispatch.id, 20],
-  ]);
-  const savedAllocation = await query(
-    `SELECT mileage_dispatch_leg_id,fuel_dispatch_leg_id,fuel_liters
-     FROM execution_legs WHERE execution_id=$1 AND leg_type='outbound'`,
-    [roundTripExecution.body.id],
-  );
-  assert.equal(Number(savedAllocation.rows[0].mileage_dispatch_leg_id), secondDispatch.outboundLegId);
-  assert.equal(Number(savedAllocation.rows[0].fuel_dispatch_leg_id), thirdDispatch.outboundLegId);
-  assert.equal(Number(savedAllocation.rows[0].fuel_liters), 4.5);
-
-  const overtimeForFirstDispatch = await request(app).post('/api/driver-overtime').send({
-    driverPersonId: driverRes.body.id,
-    overtimeType: '平日加班',
-    workDate: '2026-12-20',
-    startTime: '11:30',
-    endTime: '12:00',
-    hours: 0.5,
-    reason: '接送甲住民加班',
-    executionId: roundTripExecution.body.id,
-    dispatchId: firstDispatch.id,
-  });
-  assert.equal(overtimeForFirstDispatch.status, 201, JSON.stringify(overtimeForFirstDispatch.body));
-  assert.equal(overtimeForFirstDispatch.body.dispatch_id, firstDispatch.id);
-  assert.equal(overtimeForFirstDispatch.body.execution_id, roundTripExecution.body.id);
-
-  const overtimeForUnlinkedDispatch = await request(app).post('/api/driver-overtime').send({
-    driverPersonId: driverRes.body.id,
-    overtimeType: '平日加班',
-    workDate: '2026-12-20',
-    startTime: '11:30',
-    endTime: '12:00',
-    hours: 0.5,
-    reason: '測試不相符派車單',
-    executionId: roundTripExecution.body.id,
-    dispatchId: nextDayDispatch.id,
-  });
-  assert.equal(overtimeForUnlinkedDispatch.status, 400);
-
-  const repeatedExecution = await request(app).post('/api/executions').send({
-    dispatchLegIds: [firstDispatch.outboundLegId],
-    vehicleId: vehicleRes.body.id,
-    driverPersonId: driverRes.body.id,
-  });
-  assert.equal(repeatedExecution.status, 400);
-  assert.equal(repeatedExecution.body.message, '部分派車行程已關聯執行單，請重新整理後再試。');
-
-  const earlyDispatch = await createDispatch('較早執行單', '2026-12-22T08:00:00', '2026-12-22T09:00:00');
-  const lateDispatch = await createDispatch('較晚執行單', '2026-12-22T10:00:00', '2026-12-22T11:00:00');
-  const createSingleDispatchExecution = async (dispatchId) => request(app).post('/api/executions').send({
-    dispatchIds: [dispatchId],
-    vehicleId: vehicleRes.body.id,
-    driverPersonId: driverRes.body.id,
-  });
-  const earlyExecution = await createSingleDispatchExecution(earlyDispatch.id);
-  const lateExecution = await createSingleDispatchExecution(lateDispatch.id);
-  assert.equal(earlyExecution.status, 201);
-  assert.equal(lateExecution.status, 201);
-
-  const finishExecution = (execution, startMileage, endMileage) => request(app)
-    .put(`/api/executions/${execution.body.id}/paper-record`)
-    .send({
-      action: 'complete',
-      legs: [{
-        id: execution.body.legs[0].id,
-        vehicleId: vehicleRes.body.id,
-        driverPersonId: driverRes.body.id,
-        actualTime: '08:00-09:00',
-        transportFee: 0,
-        startMileage,
-        endMileage,
-      }],
-    });
-  const laterFinishedFirst = await finishExecution(lateExecution, 55510, 55519);
-  assert.equal(laterFinishedFirst.status, 200);
-  const earlierFinishedSecond = await finishExecution(earlyExecution, 55500, 55509);
-  assert.equal(earlierFinishedSecond.status, 200);
-  assert.equal(earlierFinishedSecond.body.legs[0].startMileage, 55500);
+  assert.equal(response.status, 400);
+  assert.equal(response.body.message, '僅支援新版單趟執行單格式。');
 });
 
 test('create separate execution records for each trip and calculate editable per-dispatch fees', async () => {
@@ -479,6 +237,28 @@ test('create separate execution records for each trip and calculate editable per
   assert.equal(firstTrip.status, 201, JSON.stringify(firstTrip.body));
   assert.equal(firstTrip.body.legs.length, 1);
   assert.deepEqual(firstTrip.body.legs[0].dispatches.map((item) => item.executionSlotNo), [1, 1]);
+  const incompletePaperRecord = await request(app)
+    .put(`/api/executions/${firstTrip.body.id}/paper-record`)
+    .send({
+      action: 'complete',
+      legs: [{
+        id: firstTrip.body.legs[0].id,
+        vehicleId,
+        driverPersonId: driverId,
+        actualTime: '08:00-09:00',
+        startMileage: 70000,
+        endMileage: 70007,
+        dispatchRecords: [{
+          dispatchId: firstDispatchId,
+          baseTransportFee: 200,
+          transportFeeOverride: '',
+          fuelLiters: '',
+          mileageOwner: true,
+        }],
+      }],
+    });
+  assert.equal(incompletePaperRecord.status, 400);
+  assert.equal(incompletePaperRecord.body.message, '每張關聯派車單都必須各有一筆回填資料。');
   const completeTrip = (execution, records, startMileage, endMileage, actualTime) => request(app)
     .put(`/api/executions/${execution.body.id}/paper-record`)
     .send({
