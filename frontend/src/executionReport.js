@@ -219,6 +219,38 @@ export function mergeDispatchOrderReportRows(rows) {
   });
 }
 
+export function estimateDispatchTransportFee(dispatchId, baseTransportFee, executions, currentExecutionId, currentLeg) {
+  if (baseTransportFee === '' || baseTransportFee == null || !Number.isFinite(Number(baseTransportFee))) return null;
+  const selectedId = Number(dispatchId);
+  const trips = [];
+  for (const execution of executions) {
+    if (execution.status === 'cancelled') continue;
+    const legs = Number(execution.id) === Number(currentExecutionId) ? [currentLeg] : execution.legs || [];
+    for (const leg of legs) {
+      const dispatchIds = [...new Set((leg?.dispatches || []).map((dispatch) => Number(dispatch.id || dispatch.dispatchId)))].sort((a, b) => a - b);
+      if (dispatchIds.includes(selectedId)) trips.push({
+        executionId: Number(execution.id),
+        createdAt: execution.created_at || execution.createdAt || '',
+        dispatchIds,
+      });
+    }
+  }
+  trips.sort((first, second) => String(first.createdAt).localeCompare(String(second.createdAt))
+    || first.executionId - second.executionId);
+  if (!trips.length) return null;
+  const totalCents = Math.round(Number(baseTransportFee) * 100);
+  const baseCents = Math.floor(totalCents / trips.length);
+  const tripRemainder = totalCents % trips.length;
+  const amountCents = trips.reduce((total, trip, index) => {
+    const tripCents = baseCents + (index < tripRemainder ? 1 : 0);
+    const dispatchPosition = trip.dispatchIds.indexOf(selectedId);
+    const sharedBaseCents = Math.floor(tripCents / trip.dispatchIds.length);
+    const sharedRemainder = tripCents % trip.dispatchIds.length;
+    return total + sharedBaseCents + (dispatchPosition < sharedRemainder ? 1 : 0);
+  }, 0);
+  return amountCents / 100;
+}
+
 export function getOvertimeDispatchDetail(overtime, dispatchDetails) {
   const uniqueDetails = [...new Map(dispatchDetails.map((dispatch) => [
     String(dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo),
@@ -232,7 +264,7 @@ export function getOvertimeDispatchDetail(overtime, dispatchDetails) {
 }
 
 export function buildDriverReportRows(rows) {
-  return rows.flatMap((row) => {
+  const expandedRows = rows.flatMap((row) => {
     const dispatchDetails = [...(row.dispatchDetails || [])]
       .sort((first, second) => String(first.dispatchNo || '').localeCompare(String(second.dispatchNo || ''), 'zh-TW'));
     if (!dispatchDetails.length) return [row];
@@ -255,6 +287,39 @@ export function buildDriverReportRows(rows) {
       tripTime: row.actualTripTime ?? row.tripTime,
       keywordText: `${row.executionNo || ''} ${dispatch.dispatchNo || ''} ${dispatch.caseNos || ''} ${dispatch.resident || ''} ${row.drivers || ''} ${dispatch.location || ''}`.toLowerCase(),
     }));
+  });
+  const groupedRows = new Map();
+  for (const row of expandedRows) {
+    const executionId = row.executionId ?? row.executionNo ?? row.legId ?? row.id;
+    const dispatchId = row.dispatchOrderId ?? row.dispatchNos;
+    const key = `${executionId}:${dispatchId}`;
+    const group = groupedRows.get(key) || [];
+    group.push(row);
+    groupedRows.set(key, group);
+  }
+  const mergeText = (values) => [...new Set(values.filter(Boolean))].join('、');
+  const sumValues = (values) => {
+    const numbers = values.filter((value) => value !== null && value !== undefined && value !== '').map(Number);
+    return numbers.length ? numbers.reduce((total, value) => total + value, 0) : null;
+  };
+  return [...groupedRows.values()].map((group) => {
+    const first = group[0];
+    const merged = { ...first };
+    for (const field of ['drivers', 'unitNames', 'caseNos', 'names', 'clinic', 'reason', 'route', 'location', 'coPassenger1', 'coPassenger2', 'tripTime', 'actualTripTime']) {
+      merged[field] = mergeText(group.map((row) => row[field]));
+    }
+    merged.fee = sumValues(group.map((row) => row.fee));
+    merged.mileage = sumValues(group.map((row) => row.mileage));
+    merged.dispatchDetails = [{
+      ...first.dispatchDetails?.[0],
+      coPassenger1: merged.coPassenger1,
+      coPassenger2: merged.coPassenger2,
+      transportFee: merged.fee,
+      mileage: merged.mileage,
+    }];
+    merged.legs = [...new Map(group.flatMap((row) => row.legs || []).map((leg) => [String(leg.id), leg])).values()];
+    merged.keywordText = mergeText(group.map((row) => row.keywordText)).toLowerCase();
+    return merged;
   });
 }
 

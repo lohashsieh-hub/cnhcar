@@ -433,6 +433,13 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .execution-dispatch-links { display: flex; flex-wrap: wrap; gap: 7px; }
 .execution-dispatch-button { min-height: 32px; padding: 0 10px; }
 .execution-dispatch-history { display: block; margin-top: 3px; color: #78867d; font-size: 11px; }
+.execution-dispatch-picker { display: flex; align-items: stretch; gap: 8px; }
+.execution-dispatch-picker .form-select { min-width: 0; flex: 1; }
+.execution-selected-dispatches { display: grid; gap: 7px; margin-top: 10px; }
+.execution-selected-dispatch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid #e1e9e2; border-radius: 7px; background: #fbfcfb; color: #405248; }
+.execution-selected-dispatch small { display: block; color: #78867d; font-size: 11px; }
+.execution-dispatch-order-link { display: block; padding: 0; border: 0; background: transparent; color: #2f6d54; font: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+.execution-fee-estimate { display: block; margin-top: 3px; color: #78867d; font-size: 11px; }
 .execution-detail-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; padding-top: 13px; border-top: 1px solid #edf0ec; }
 .complete-execution-action { min-height: 38px; padding: 0 15px; background: #34745b; }
 .complete-execution-action:hover { background: #286248; }

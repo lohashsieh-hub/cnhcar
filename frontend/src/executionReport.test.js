@@ -5,6 +5,7 @@ import {
   buildDispatchOrderReportRows,
   buildDriverReportRows,
   deduplicateSharedLegMileages,
+  estimateDispatchTransportFee,
   getDispatchLocationDetails,
   getOvertimeDispatchDetail,
   getReportExportColumns,
@@ -56,14 +57,14 @@ test('keeps a solo dispatch as one row without carpool passengers', () => {
   assert.deepEqual([rows[0].mileage, rows[0].fee], [7, 50]);
 });
 
-test('merges per-dispatch fees and mileage across outbound and return executions', () => {
+test('merges trip-indexed companion names, fees and mileage by dispatch order', () => {
   const firstExecutionRows = buildDispatchOrderReportRows([{ legId: 1, distance: 9, fee: 200, dispatchDetails: [
-      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', transportFee: 50, mileage: 9 },
-      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', transportFee: 50, mileage: null },
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', transportFee: 50, mileage: 9, coPassenger1: '乙' },
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', transportFee: 50, mileage: null, coPassenger1: '甲' },
     ] }]).map((row) => ({ ...row, tripTime: '08:30–09:05' }));
   const secondExecutionRows = buildDispatchOrderReportRows([{ legId: 2, distance: 10, fee: 200, dispatchDetails: [
-      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', transportFee: 100, mileage: null },
-      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', transportFee: 100, mileage: 10 },
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', transportFee: 100, mileage: null, coPassenger2: '丙' },
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', transportFee: 100, mileage: 10, coPassenger2: '丁' },
     ] }]).map((row) => ({ ...row, tripTime: '09:38–10:13' }));
   const merged = mergeDispatchOrderReportRows([...firstExecutionRows, ...secondExecutionRows]);
   assert.equal(merged.length, 2);
@@ -72,7 +73,30 @@ test('merges per-dispatch fees and mileage across outbound and return executions
     ['A115-0002', 10],
   ]);
   assert.deepEqual(merged.map((row) => row.fee), [150, 150]);
+  assert.deepEqual(merged.map((row) => [row.coPassenger1, row.coPassenger2]), [['乙', '丙'], ['甲', '丁']]);
   assert.equal(merged[0].tripTime, '08:30–09:05、09:38–10:13');
+});
+
+test('estimates dispatch fees across one or two trips and splits shared trip amounts', () => {
+  const executions = [
+    {
+      id: 1, executionNo: '1214-01', created_at: '2026-12-14T08:00:00',
+      legs: [{ dispatches: [{ id: 1 }, { id: 2 }] }],
+    },
+    {
+      id: 2, executionNo: '1214-02', created_at: '2026-12-14T10:00:00',
+      legs: [{ dispatches: [{ id: 1 }] }],
+    },
+    {
+      id: 3, executionNo: '1214-03', created_at: '2026-12-14T11:00:00',
+      legs: [{ dispatches: [{ id: 3 }] }],
+    },
+  ];
+
+  assert.equal(estimateDispatchTransportFee(1, 200, executions, 2, executions[1].legs[0]), 150);
+  assert.equal(estimateDispatchTransportFee(2, 200, executions, 1, executions[0].legs[0]), 100);
+  assert.equal(estimateDispatchTransportFee(3, 200, executions, 3, executions[2].legs[0]), 200);
+  assert.equal(estimateDispatchTransportFee(1, '', executions, 1, executions[0].legs[0]), null);
 });
 
 test('selects only the overtime-linked dispatch and leaves ambiguous links unmatched', () => {
@@ -201,6 +225,32 @@ test('driver report emits one row per execution and associated dispatch', () => 
     ['A115-0003', '陳厚', null, 100],
     ['A115-0002', '蔣金葉', 9, 100],
     ['A115-0003', '陳厚', null, 100],
+  ]);
+});
+
+test('driver report combines both directions into one row per execution dispatch', () => {
+  const rows = buildDriverReportRows([
+    {
+      executionId: 9, executionNo: '1214-01', legId: 11, slotNo: 1, date: '2026-12-14',
+      drivers: '王駕駛', actualTripTime: '08:30–10:13',
+      dispatchDetails: [
+        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', transportFee: 50, mileage: 10, coPassenger1: '陳厚' },
+        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', transportFee: 50, mileage: null, coPassenger1: '蔣金葉' },
+      ],
+    },
+    {
+      executionId: 9, executionNo: '1214-01', legId: 12, slotNo: 2, date: '2026-12-14',
+      drivers: '王駕駛', actualTripTime: '08:30–10:13',
+      dispatchDetails: [
+        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', transportFee: 50, mileage: null, coPassenger2: '陳厚' },
+        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', transportFee: 50, mileage: 10, coPassenger2: '蔣金葉' },
+      ],
+    },
+  ]);
+
+  assert.deepEqual(rows.map((row) => [row.dispatchNos, row.fee, row.mileage, row.coPassenger1, row.coPassenger2, row.tripTime]), [
+    ['A115-0002', 100, 10, '陳厚', '陳厚', '08:30–10:13'],
+    ['A115-0003', 100, 10, '蔣金葉', '蔣金葉', '08:30–10:13'],
   ]);
 });
 

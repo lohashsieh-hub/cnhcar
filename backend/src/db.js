@@ -222,6 +222,8 @@ export async function initDb() {
     await client.query('ALTER TABLE dispatches ALTER COLUMN scheduled_start_time DROP NOT NULL');
     await client.query('ALTER TABLE dispatches ALTER COLUMN scheduled_end_time DROP NOT NULL');
     await client.query('ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS assigned_driver_name TEXT');
+    await client.query('ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS transport_fee_base NUMERIC(10,2)');
+    await client.query('ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS transport_fee_override NUMERIC(10,2)');
 
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS dispatch_legs (
