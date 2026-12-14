@@ -450,7 +450,7 @@ export async function initDb() {
     await client.query("UPDATE execution_leg_dispatches eld SET slot_no=el.slot_no FROM execution_legs el WHERE el.id=eld.execution_leg_id AND eld.slot_no IS NULL");
     await client.query('ALTER TABLE execution_leg_dispatches ALTER COLUMN slot_no SET NOT NULL');
     await client.query('DROP INDEX IF EXISTS execution_leg_dispatches_active_unique_idx');
-    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS execution_leg_dispatches_active_unique_idx ON execution_leg_dispatches(dispatch_leg_id,slot_no) WHERE active=TRUE');
+    await client.query('CREATE INDEX IF NOT EXISTS execution_leg_dispatches_active_lookup_idx ON execution_leg_dispatches(dispatch_leg_id,active,created_at)');
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS execution_leg_shares (
         execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,

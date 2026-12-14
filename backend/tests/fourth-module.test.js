@@ -13,6 +13,7 @@ test.before(async () => {
   await query('DELETE FROM driver_leave_requests');
   await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM driver_leave_allowances');
+  await query('DELETE FROM executions');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
@@ -28,6 +29,7 @@ test.after(async () => {
   await query('DELETE FROM driver_leave_requests');
   await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM driver_leave_allowances');
+  await query('DELETE FROM executions');
   await query('DELETE FROM accounts');
   await query('DELETE FROM vehicles');
   await query('DELETE FROM persons');
@@ -160,4 +162,84 @@ test('update trip status and create notification when trip starts and ends', asy
 
   const completedNotifications = await request(app).get('/api/notifications');
   assert.ok(completedNotifications.body.some((item) => item.message.includes('車輛已歸還')));
+});
+
+test('create an execution for one or two dispatch orders and allow the same order to be linked again', async () => {
+  const unitRes = await request(app).post('/api/units').send({
+    code: 'E-002',
+    name: '執行單流程測試',
+    unitType: 'department',
+    status: 'active',
+  });
+  assert.equal(unitRes.status, 201, JSON.stringify(unitRes.body));
+  const driverRes = await request(app).post('/api/persons').send({
+    name: '執行單流程駕駛',
+    unitId: unitRes.body.id,
+    phone: '0911222333',
+    email: 'execution-flow-driver@example.com',
+    isDriver: true,
+    selfDrivingEligible: false,
+    status: 'active',
+  });
+  assert.equal(driverRes.status, 201, JSON.stringify(driverRes.body));
+  await grantTestDriverRole(driverRes.body.id);
+  const vehicleRes = await request(app).post('/api/vehicles').send({
+    plateNo: 'EXE-2222',
+    vehicleNo: 'V-404',
+    vehicleType: '電動車',
+    seats: 5,
+    ownerUnitId: unitRes.body.id,
+    status: 'available',
+  });
+  assert.equal(vehicleRes.status, 201, JSON.stringify(vehicleRes.body));
+
+  const createDispatch = async (purpose, startTime, endTime) => {
+    const requestRes = await request(app).post('/api/requests').send({
+      createdByPersonId: driverRes.body.id,
+      actualDriverPersonId: driverRes.body.id,
+      unitId: unitRes.body.id,
+      bookingType: 'dispatch',
+      requestCategory: 'official_business',
+      businessReason: purpose,
+      purpose,
+      startTime,
+      endTime,
+      departureLocation: '測試起點',
+      destination: '測試目的地',
+      passengerCount: 1,
+    });
+    assert.equal(requestRes.status, 201, JSON.stringify(requestRes.body));
+    const dispatchRes = await query(`UPDATE dispatches SET vehicle_id=$1,driver_person_id=$2,dispatch_status='assigned',trip_status='assigned',
+        scheduled_start_time=$3,scheduled_end_time=$4 WHERE request_id=$5 RETURNING id`,
+    [vehicleRes.body.id,driverRes.body.id,startTime,endTime,requestRes.body.id]);
+    assert.equal(dispatchRes.rows.length, 1);
+    return { id: Number(dispatchRes.rows[0].id) };
+  };
+  const firstDispatch = await createDispatch('執行單流程測試一', '2026-12-20T08:00:00', '2026-12-20T09:00:00');
+  const secondDispatch = await createDispatch('執行單流程測試二', '2026-12-20T10:00:00', '2026-12-20T11:00:00');
+
+  const sharedExecution = await request(app).post('/api/executions').send({
+    dispatchIds: [firstDispatch.id, secondDispatch.id],
+    vehicleId: vehicleRes.body.id,
+    driverPersonId: driverRes.body.id,
+  });
+  assert.equal(sharedExecution.status, 201);
+  assert.equal(sharedExecution.body.legs.length, 1);
+  assert.deepEqual(sharedExecution.body.legs[0].dispatches.map((item) => item.id).sort(), [firstDispatch.id, secondDispatch.id].sort());
+  assert.equal(sharedExecution.body.legs[0].dispatches.every((item) => item.requests.length > 0), true);
+
+  const completed = await request(app).put(`/api/executions/${sharedExecution.body.id}/paper-record`).send({
+    action: 'complete',
+    legs: [{ id: sharedExecution.body.legs[0].id, vehicleId: vehicleRes.body.id, driverPersonId: driverRes.body.id }],
+  });
+  assert.equal(completed.status, 200);
+
+  const repeatedExecution = await request(app).post('/api/executions').send({
+    dispatchIds: [firstDispatch.id],
+    vehicleId: vehicleRes.body.id,
+    driverPersonId: driverRes.body.id,
+  });
+  assert.equal(repeatedExecution.status, 201);
+  assert.equal(repeatedExecution.body.legs.length, 1);
+  assert.equal(repeatedExecution.body.legs[0].dispatches[0].id, firstDispatch.id);
 });

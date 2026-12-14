@@ -1584,9 +1584,9 @@ app.get('/api/dispatches', requireRoles('admin', 'administrative_admin', 'dispat
         (SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1) AS "destinationChangeReason",
         COALESCE((SELECT json_agg(json_build_object('id',dl.id,'legType',dl.leg_type,'scheduledStartTime',dl.scheduled_start_time,'scheduledEndTime',dl.scheduled_end_time,'departureLocation',dl.departure_location,'destination',dl.destination,
           'destinationChangeReason',(SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1),
-          'executionId',(SELECT el.execution_id FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1),
-          'executionNo',(SELECT e.execution_no FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1),
-          'executionStatus',(SELECT e.status FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1),
+          'executionId',(SELECT el.execution_id FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1 ORDER BY eld.created_at DESC LIMIT 1),
+          'executionNo',(SELECT e.execution_no FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1 ORDER BY eld.created_at DESC LIMIT 1),
+          'executionStatus',(SELECT e.status FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1 ORDER BY eld.created_at DESC LIMIT 1),
           'executionLinks',(SELECT COALESCE(json_agg(json_build_object('id',e.id,'executionNo',e.execution_no,'status',e.status,'slotNo',eld.slot_no,'active',eld.active) ORDER BY eld.slot_no,eld.active DESC,eld.created_at DESC),'[]'::json)
             FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id),
           'requests',(SELECT json_agg(json_build_object('id',tr.id,'requestNo',tr.request_no,'createdByName',COALESCE(tr.requester_name,person.name))) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id LEFT JOIN persons person ON person.id=tr.created_by_person_id WHERE x.dispatch_leg_id=dl.id)) ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM dispatch_legs dl WHERE dl.dispatch_id=d.id), '[]'::json) AS legs
@@ -1635,23 +1635,49 @@ async function getExecutionRecord(executionId) {
           LEFT JOIN travel_requests shared_r ON shared_r.id=shared_d.request_id
           WHERE share_link.execution_leg_id=el.id OR share_link.shared_execution_leg_id=el.id),
         'dispatches',(SELECT COALESCE(json_agg(json_build_object(
-          'id',d.id,'dispatchLegId',dl.id,'requestNo',r.request_no,
-          'departureLocation',dl.departure_location,'destination',dl.destination,
+          'id',d.id,'dispatchId',d.id,'dispatchLegId',linked.dispatch_leg_id,'dispatchLegIds',linked.dispatch_leg_ids,'requestNo',r.request_no,
+          'vehicleId',d.vehicle_id,'plateNo',dispatch_vehicle.plate_no,'driverName',COALESCE(d.assigned_driver_name,dispatch_driver.name),
+          'dispatchStatus',d.dispatch_status,'notes',d.notes,'scheduledStartTime',d.scheduled_start_time,'scheduledEndTime',d.scheduled_end_time,
+          'departureLocation',(SELECT string_agg(DISTINCT detail_dl.departure_location,' / ' ORDER BY detail_dl.departure_location) FROM dispatch_legs detail_dl WHERE detail_dl.dispatch_id=d.id),
+          'destination',(SELECT string_agg(DISTINCT detail_dl.destination,' / ' ORDER BY detail_dl.destination) FROM dispatch_legs detail_dl WHERE detail_dl.dispatch_id=d.id),
           'destinationChangeReason',(SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1),
-          'requestNumbers',(SELECT COALESCE(json_agg(tr.request_no ORDER BY tr.request_no),'[]'::json) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id WHERE x.dispatch_leg_id=dl.id),
+          'requestNumbers',(SELECT COALESCE(json_agg(DISTINCT detail_request.request_no ORDER BY detail_request.request_no),'[]'::json) FROM dispatch_legs detail_dl JOIN dispatch_leg_requests detail_link ON detail_link.dispatch_leg_id=detail_dl.id JOIN travel_request_legs detail_request_leg ON detail_request_leg.id=detail_link.travel_request_leg_id JOIN travel_requests detail_request ON detail_request.id=detail_request_leg.request_id WHERE detail_dl.dispatch_id=d.id),
           'requests',(SELECT COALESCE(json_agg(json_build_object(
-            'id',tr.id,'requestNo',tr.request_no,'unitName',u.name,'purpose',tr.purpose,'requestCategory',tr.request_category,
-            'bookingType',tr.booking_type,'caseNo',tr.case_no,'paymentType',tr.payment_type,'businessReason',tr.business_reason,'requesterName',tr.requester_name,
-            'residentName',tr.resident_name,'medicalInstitutionName',tr.medical_institution_name,'selfDriveDriverName',tr.self_drive_driver_name,
-            'hasInfectiousDisease',tr.has_infectious_disease,'startTime',trl.start_time,'endTime',trl.end_time,
-            'departureLocation',trl.departure_location,'destination',trl.destination,
-            'notes',tr.notes
-          ) ORDER BY tr.request_no),'[]'::json)
-            FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id LEFT JOIN units u ON u.id=tr.unit_id WHERE x.dispatch_leg_id=dl.id)
+            'id',request_detail.id,'requestNo',request_detail.request_no,'unitName',request_detail.unit_name,'purpose',request_detail.purpose,'requestCategory',request_detail.request_category,
+            'bookingType',request_detail.booking_type,'status',request_detail.status,'caseNo',request_detail.case_no,'paymentType',request_detail.payment_type,'businessReason',request_detail.business_reason,'requesterName',request_detail.requester_name,
+            'residentName',request_detail.resident_name,'medicalInstitutionName',request_detail.medical_institution_name,'selfDriveDriverName',request_detail.self_drive_driver_name,
+            'requestedVehicleType',request_detail.requested_vehicle_type,'hasInfectiousDisease',request_detail.has_infectious_disease,'startTime',request_detail.start_time,'endTime',request_detail.end_time,
+            'departureLocation',request_detail.departure_location,'destination',request_detail.destination,
+            'notes',request_detail.notes,'correctionReason',request_detail.correction_reason,'destinationChangeReason',request_detail.destination_change_reason
+          ) ORDER BY request_detail.request_no),'[]'::json)
+            FROM (
+              SELECT tr.id,tr.request_no,u.name AS unit_name,tr.purpose,tr.request_category,tr.booking_type,tr.status,tr.case_no,tr.payment_type,tr.business_reason,tr.requester_name,
+                tr.resident_name,tr.medical_institution_name,tr.self_drive_driver_name,tr.requested_vehicle_type,tr.has_infectious_disease,tr.notes,tr.correction_reason,
+                MIN(trl.start_time) AS start_time,MAX(trl.end_time) AS end_time,
+                string_agg(DISTINCT trl.departure_location,' / ' ORDER BY trl.departure_location) AS departure_location,
+                string_agg(DISTINCT trl.destination,' / ' ORDER BY trl.destination) AS destination,
+                (SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1) AS destination_change_reason
+              FROM dispatch_legs detail_dl
+              JOIN dispatch_leg_requests detail_link ON detail_link.dispatch_leg_id=detail_dl.id
+              JOIN travel_request_legs trl ON trl.id=detail_link.travel_request_leg_id
+              JOIN travel_requests tr ON tr.id=trl.request_id
+              LEFT JOIN units u ON u.id=tr.unit_id
+              WHERE detail_dl.dispatch_id=d.id
+              GROUP BY tr.id,u.name
+            ) request_detail)
         ) ORDER BY d.id),'[]'::json)
-         FROM execution_leg_dispatches eld JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
-         JOIN dispatches d ON d.id=dl.dispatch_id LEFT JOIN travel_requests r ON r.id=d.request_id
-         WHERE eld.execution_leg_id=el.id)
+         FROM (
+           SELECT linked_dl.dispatch_id,
+             (ARRAY_AGG(linked_dl.id ORDER BY CASE linked_dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END,linked_dl.id))[1] AS dispatch_leg_id,
+             ARRAY_AGG(linked_dl.id ORDER BY CASE linked_dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END,linked_dl.id) AS dispatch_leg_ids
+           FROM execution_leg_dispatches linked_eld JOIN dispatch_legs linked_dl ON linked_dl.id=linked_eld.dispatch_leg_id
+           WHERE linked_eld.execution_leg_id=el.id AND linked_eld.active=TRUE
+           GROUP BY linked_dl.dispatch_id
+         ) linked
+         JOIN dispatches d ON d.id=linked.dispatch_id
+         LEFT JOIN travel_requests r ON r.id=d.request_id
+         LEFT JOIN vehicles dispatch_vehicle ON dispatch_vehicle.id=d.vehicle_id
+         LEFT JOIN persons dispatch_driver ON dispatch_driver.id=d.driver_person_id)
       ) ORDER BY el.slot_no) FROM execution_legs el
        JOIN vehicles v ON v.id=el.vehicle_id LEFT JOIN persons p ON p.id=el.driver_person_id
        WHERE el.execution_id=e.id),'[]'::json) AS legs
@@ -1660,6 +1686,47 @@ async function getExecutionRecord(executionId) {
   const segmentDistances = (record?.legs || []).filter((leg) => leg.startMileage != null && leg.endMileage != null).map((leg) => Number(leg.endMileage) - Number(leg.startMileage));
   return record ? { ...record, executionNo: record.execution_no, startedAt: record.started_at, completedAt: record.completed_at,
     startMileage: record.start_mileage, endMileage: record.end_mileage, distance: segmentDistances.length ? segmentDistances.reduce((sum,value)=>sum+value,0) : record.start_mileage != null && record.end_mileage != null ? Number(record.end_mileage) - Number(record.start_mileage) : null } : null;
+}
+
+async function refreshDispatchExecutionStatus(client, dispatchId) {
+  const result = await client.query(`WITH execution_requirements AS (
+      SELECT dl.id,eld.execution_leg_id,e.status
+      FROM dispatch_legs dl
+      LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
+      LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id
+      LEFT JOIN executions e ON e.id=el.execution_id
+      WHERE dl.dispatch_id=$1
+    )
+    SELECT COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE status='completed')::int AS completed,
+      BOOL_OR(status='in_progress') AS in_progress
+    FROM execution_requirements`, [dispatchId]);
+  const state = result.rows[0];
+  const status = state.total > 0 && state.total === state.completed ? 'completed' : state.in_progress ? 'in_progress' : 'assigned';
+  await client.query(`UPDATE dispatches SET dispatch_status=$1,trip_status=$1,
+      started_at=CASE WHEN $1='assigned' THEN NULL WHEN $1='in_progress' THEN COALESCE(started_at,NOW()) ELSE started_at END,
+      completed_at=CASE WHEN $1='completed' THEN COALESCE(completed_at,NOW()) ELSE NULL END,updated_at=NOW()
+    WHERE id=$2 AND dispatch_status NOT IN ('cancelled','rejected')`, [status, dispatchId]);
+}
+
+async function refreshRequestExecutionStatus(client, requestId) {
+  const result = await client.query(`WITH execution_requirements AS (
+      SELECT trl.id,eld.execution_leg_id,e.status
+      FROM travel_request_legs trl
+      LEFT JOIN dispatch_leg_requests dlr ON dlr.travel_request_leg_id=trl.id
+      LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dlr.dispatch_leg_id AND eld.active=TRUE
+      LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id
+      LEFT JOIN executions e ON e.id=el.execution_id
+      WHERE trl.request_id=$1
+    )
+    SELECT COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE status='completed')::int AS completed,
+      BOOL_OR(status='in_progress') AS in_progress
+    FROM execution_requirements`, [requestId]);
+  const state = result.rows[0];
+  const status = state.total > 0 && state.total === state.completed ? 'completed' : state.in_progress ? 'in_progress' : 'approved';
+  await client.query(`UPDATE travel_requests SET status=$1,updated_at=NOW()
+    WHERE id=$2 AND status NOT IN ('cancelled','rejected')`, [status, requestId]);
 }
 
 app.put('/api/execution-legs/:id/paper-record', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
@@ -1760,16 +1827,9 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       const single=existing.length===1 ? normalized.get(Number(existing[0].id)) : null;
       await client.query(`UPDATE executions SET status='completed',started_at=COALESCE(started_at,NOW()),completed_at=NOW(),start_mileage=$1,end_mileage=$2,updated_at=NOW() WHERE id=$3`,[single?.startMileage ?? null,single?.endMileage ?? null,execution.id]);
       const touched=(await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[execution.id])).rows;
-      for (const row of touched) {
-        const state=(await client.query(`SELECT COUNT(DISTINCT dl.id)::int AS total,COUNT(DISTINCT dl.id) FILTER (WHERE e.status='completed')::int AS completed,BOOL_OR(e.status='in_progress') AS in_progress,COUNT(DISTINCT dl.id) FILTER (WHERE e.status='cancelled')::int AS cancelled FROM dispatch_legs dl LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE dl.dispatch_id=$1`,[row.dispatch_id])).rows[0];
-        const dispatchStatus=state.total>0&&state.completed===state.total?'completed':state.in_progress?'in_progress':state.cancelled===state.total?'cancelled':'assigned';
-        await client.query('UPDATE dispatches SET dispatch_status=$1,trip_status=$1,completed_at=CASE WHEN $1=\'completed\' THEN NOW() ELSE completed_at END,updated_at=NOW() WHERE id=$2',[dispatchStatus,row.dispatch_id]);
-      }
+      for (const row of touched) await refreshDispatchExecutionStatus(client, Number(row.dispatch_id));
       const requestRows=(await client.query('SELECT DISTINCT trl.request_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_leg_requests x ON x.dispatch_leg_id=eld.dispatch_leg_id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE el.execution_id=$1',[execution.id])).rows;
-      for (const row of requestRows) {
-        const state=(await client.query(`SELECT COUNT(DISTINCT trl.id)::int AS total,COUNT(DISTINCT trl.id) FILTER (WHERE e.status='completed')::int AS completed FROM travel_request_legs trl LEFT JOIN dispatch_leg_requests x ON x.travel_request_leg_id=trl.id LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=x.dispatch_leg_id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE trl.request_id=$1`,[row.request_id])).rows[0];
-        if (state.total) await client.query("UPDATE travel_requests SET status=$1,updated_at=NOW() WHERE id=$2 AND status NOT IN ('cancelled','rejected')",[state.completed===state.total?'completed':'approved',row.request_id]);
-      }
+      for (const row of requestRows) await refreshRequestExecutionStatus(client, Number(row.request_id));
     }
     await client.query('COMMIT');
     res.json(await getExecutionRecord(execution.id));
@@ -1867,71 +1927,64 @@ app.get('/api/execution-transport-fees', requireRoles('admin', 'administrative_a
 });
 
 app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
-  const { notes = '', legs } = req.body || {};
-  if (!Array.isArray(legs) || legs.length !== 1) return res.status(400).json({ message: '每個執行單號只能對應一筆派車行程。' });
-  const validLegs = legs.filter((leg) => Array.isArray(leg.dispatchLegIds) && leg.dispatchLegIds.length);
-  if (!validLegs.length || validLegs.some((leg) => !['outbound','return'].includes(leg.legType) || !leg.vehicleId || !leg.scheduledStartTime || !leg.scheduledEndTime || new Date(leg.scheduledEndTime) <= new Date(leg.scheduledStartTime))) return res.status(400).json({ message: '每筆行駛紀錄都需選擇車輛，並填寫正確的起訖時間。' });
-  if (validLegs.some((leg) => leg.dispatchLegIds.length > 2)) return res.status(400).json({ message: '每個執行單號最多只能關聯兩張派車單。' });
-  if (new Set(validLegs.map((leg) => leg.legType)).size !== validLegs.length) return res.status(400).json({ message: '去程或回程不可重複選取。' });
-  const selectedIds = validLegs.flatMap((leg) => leg.dispatchLegIds.map(Number));
-  if (selectedIds.some((id) => !Number.isInteger(id) || id < 1) || new Set(selectedIds).size !== selectedIds.length) return res.status(400).json({ message: '派車方向資料無效或重複，請重新選取。' });
+  const { notes = '', dispatchIds, vehicleId, driverPersonId } = req.body || {};
+  const selectedIds = Array.isArray(dispatchIds) ? dispatchIds.map(Number) : [];
+  if (!selectedIds.length || selectedIds.length > 2 || selectedIds.some((id) => !Number.isInteger(id) || id < 1) || new Set(selectedIds).size !== selectedIds.length) {
+    return res.status(400).json({ message: '請選擇一至兩張有效且不重複的派車單。' });
+  }
+  if (!Number.isInteger(Number(vehicleId)) || Number(vehicleId) < 1) return res.status(400).json({ message: '請選擇執行車輛。' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('SELECT id FROM dispatch_legs WHERE id=ANY($1::int[]) FOR UPDATE', [selectedIds]);
-    const details = await client.query(`SELECT dl.id,dl.dispatch_id,dl.leg_type,dl.scheduled_start_time,dl.scheduled_end_time,d.dispatch_status,d.vehicle_id AS current_vehicle_id,d.driver_person_id AS current_driver_id,d.assigned_driver_name,
-      COALESCE(BOOL_AND(r.status IN ('submitted','pending','approved')),FALSE) AS requests_available
-      FROM dispatch_legs dl JOIN dispatches d ON d.id=dl.dispatch_id
-      LEFT JOIN dispatch_leg_requests x ON x.dispatch_leg_id=dl.id
-      LEFT JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id
-      LEFT JOIN travel_requests r ON r.id=trl.request_id
-      WHERE dl.id=ANY($1::int[]) GROUP BY dl.id,d.id`, [selectedIds]);
-    if (details.rows.length !== selectedIds.length) throw new Error('部分派車資料已不存在，請重新整理後再試。');
-    const busy = await client.query('SELECT dispatch_leg_id FROM execution_leg_dispatches WHERE dispatch_leg_id=ANY($1::int[]) AND active=TRUE', [selectedIds]);
-    if (busy.rows.length) throw new Error('部分派車方向已建立執行單，請取消重複選取。');
-    const selectedDrivers = new Map();
-    for (const leg of validLegs) {
-      const linked = details.rows.filter((row) => leg.dispatchLegIds.map(Number).includes(Number(row.id)));
-      const inheritedDrivers = [...new Set(linked.map((row) => row.current_driver_id).filter(Boolean).map(Number))];
-      if (!leg.driverPersonId && inheritedDrivers.length > 1) throw new Error(`${leg.legType === 'outbound' ? '去程' : '回程'}派車安排有多位駕駛，請在執行單明確選擇一位駕駛。`);
-      const selectedDriverId = leg.driverPersonId ? Number(leg.driverPersonId) : inheritedDrivers[0] || null;
-      selectedDrivers.set(leg.legType, selectedDriverId);
-      if (linked.some((row) => row.leg_type !== leg.legType)) throw new Error('所選派車方向與執行單的行駛方向不符。');
-      if (linked.some((row) => new Date(row.scheduled_start_time).getTime() !== new Date(linked[0].scheduled_start_time).getTime()
-        || new Date(row.scheduled_end_time).getTime() !== new Date(linked[0].scheduled_end_time).getTime()
-        || new Date(row.scheduled_start_time).getTime() !== new Date(leg.scheduledStartTime).getTime()
-        || new Date(row.scheduled_end_time).getTime() !== new Date(leg.scheduledEndTime).getTime())) throw new Error('共乘派車單必須安排在相同的用車時間，並與執行單時間一致。');
-      if (linked.some((row) => row.dispatch_status !== 'assigned' || !row.requests_available)) throw new Error('僅能將尚有效且已安排的派車資料加入執行單。');
-      const vehicle = await client.query("SELECT id,seats FROM vehicles WHERE id=$1 AND status='available'", [Number(leg.vehicleId)]);
-      if (!vehicle.rows[0]) throw new Error('所選車輛目前不可用，請重新選擇車輛。');
-      if (selectedDriverId) {
-        const driver = await client.query(`SELECT p.id,p.name,p.status,${driverEligibilitySql} AS is_eligible_driver FROM persons p WHERE p.id=$1`, [selectedDriverId]);
-        if (!driver.rows[0]) throw new Error('找不到所選駕駛的人員資料，請重新選擇駕駛。');
-        if (driver.rows[0].status !== 'active') throw new Error(`駕駛「${driver.rows[0].name}」目前已停用，請重新選擇有效駕駛。`);
-        if (driver.rows[0].is_eligible_driver !== true) throw new Error(`人員「${driver.rows[0].name}」尚未關聯啟用中的駕駛角色帳號，請重新選擇有效駕駛。`);
-        const leave = await client.query("SELECT 1 FROM driver_leave_requests WHERE driver_person_id=$1 AND status='approved' AND start_date <= $3::date AND end_date >= $2::date LIMIT 1", [selectedDriverId,leg.scheduledStartTime,leg.scheduledEndTime]);
-        if (leave.rows.length) throw new Error(`駕駛「${driver.rows[0].name}」於執行時間已有核准假別，請重新安排。`);
-      }
+    const locked = await client.query('SELECT id FROM dispatches WHERE id=ANY($1::int[]) FOR UPDATE', [selectedIds]);
+    if (locked.rows.length !== selectedIds.length) throw new Error('部分派車單已不存在，請重新整理後再試。');
+    await client.query('SELECT id FROM dispatch_legs WHERE dispatch_id=ANY($1::int[]) FOR UPDATE', [selectedIds]);
+    const details = await client.query(`SELECT d.id,d.dispatch_status,d.vehicle_id AS current_vehicle_id,d.driver_person_id AS current_driver_id,d.assigned_driver_name,
+        d.scheduled_start_time,d.scheduled_end_time,
+        ARRAY(SELECT dl.id FROM dispatch_legs dl WHERE dl.dispatch_id=d.id ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END,dl.id) AS dispatch_leg_ids,
+        COALESCE((SELECT BOOL_AND(r.status IN ('submitted','pending','approved','completed'))
+          FROM dispatch_legs dl JOIN dispatch_leg_requests x ON x.dispatch_leg_id=dl.id
+          JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests r ON r.id=trl.request_id
+          WHERE dl.dispatch_id=d.id),FALSE) AS requests_available
+      FROM dispatches d WHERE d.id=ANY($1::int[])`, [selectedIds]);
+    if (details.rows.length !== selectedIds.length || details.rows.some((row) => !row.dispatch_leg_ids.length)) throw new Error('部分派車單沒有有效行程，請重新整理後再試。');
+    if (details.rows.some((row) => !['assigned','in_progress','completed'].includes(row.dispatch_status) || !row.requests_available)) throw new Error('僅能將尚有效且已安排的派車單加入執行單。');
+    const firstDispatch = details.rows.find((row) => Number(row.id) === selectedIds[0]);
+    const scheduledStartTime = firstDispatch.scheduled_start_time;
+    const scheduledEndTime = firstDispatch.scheduled_end_time;
+    if (!scheduledStartTime || !scheduledEndTime || new Date(scheduledEndTime) <= new Date(scheduledStartTime)) throw new Error('派車單缺少有效的預計用車時間，無法建立執行單。');
+    const inheritedDrivers = [...new Set(details.rows.map((row) => row.current_driver_id).filter(Boolean).map(Number))];
+    if (!driverPersonId && inheritedDrivers.length > 1) throw new Error('共乘派車單安排了不同駕駛，請在執行單明確選擇一位駕駛。');
+    const selectedDriverId = driverPersonId ? Number(driverPersonId) : inheritedDrivers[0] || null;
+    const vehicle = await client.query("SELECT id,seats FROM vehicles WHERE id=$1 AND status='available'", [Number(vehicleId)]);
+    if (!vehicle.rows[0]) throw new Error('所選車輛目前不可用，請重新選擇車輛。');
+    if (selectedDriverId) {
+      const driver = await client.query(`SELECT p.id,p.name,p.status,${driverEligibilitySql} AS is_eligible_driver FROM persons p WHERE p.id=$1`, [selectedDriverId]);
+      if (!driver.rows[0]) throw new Error('找不到所選駕駛的人員資料，請重新選擇駕駛。');
+      if (driver.rows[0].status !== 'active') throw new Error(`駕駛「${driver.rows[0].name}」目前已停用，請重新選擇有效駕駛。`);
+      if (driver.rows[0].is_eligible_driver !== true) throw new Error(`人員「${driver.rows[0].name}」尚未關聯啟用中的駕駛角色帳號，請重新選擇有效駕駛。`);
+      const leave = await client.query("SELECT 1 FROM driver_leave_requests WHERE driver_person_id=$1 AND status='approved' AND start_date <= $3::date AND end_date >= $2::date LIMIT 1", [selectedDriverId,scheduledStartTime,scheduledEndTime]);
+      if (leave.rows.length) throw new Error(`駕駛「${driver.rows[0].name}」於執行時間已有核准假別，請重新安排。`);
     }
     const executionNo = await generateDocumentNo(client, 'B');
     const execution = await client.query('INSERT INTO executions (execution_no,notes) VALUES ($1,$2) RETURNING id', [executionNo,String(notes || '').trim()]);
-    for (const leg of validLegs) {
-      const selectedDriverId = selectedDrivers.get(leg.legType) || null;
-      const linked = details.rows.filter((row) => leg.dispatchLegIds.map(Number).includes(Number(row.id)));
-      const inheritedName = linked.find((row) => row.assigned_driver_name)?.assigned_driver_name || null;
-      const slotNo=leg.legType==='return'?2:1;
-      const created = await client.query(`INSERT INTO execution_legs (execution_id,leg_type,slot_no,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time,actual_assignment_confirmed)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE) RETURNING id`, [execution.rows[0].id,leg.legType,slotNo,Number(leg.vehicleId),selectedDriverId,selectedDriverId ? null : inheritedName,leg.scheduledStartTime,leg.scheduledEndTime]);
-      for (const dispatchLegId of leg.dispatchLegIds) await client.query('INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id,slot_no) VALUES ($1,$2,$3)', [created.rows[0].id,Number(dispatchLegId),slotNo]);
-      const requestIds = await client.query('SELECT DISTINCT trl.request_id FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE x.dispatch_leg_id=ANY($1::int[])', [leg.dispatchLegIds]);
-      await client.query("UPDATE travel_requests SET status='approved',actual_driver_person_id=$1,updated_at=NOW() WHERE id=ANY($2::int[]) AND status NOT IN ('cancelled','rejected')", [selectedDriverId,requestIds.rows.map((row) => row.request_id)]);
+    const inheritedName = details.rows.find((row) => row.assigned_driver_name)?.assigned_driver_name || null;
+    const created = await client.query(`INSERT INTO execution_legs (execution_id,leg_type,slot_no,vehicle_id,driver_person_id,assigned_driver_name,scheduled_start_time,scheduled_end_time,actual_assignment_confirmed)
+      VALUES ($1,'outbound',1,$2,$3,$4,$5,$6,TRUE) RETURNING id`, [execution.rows[0].id,Number(vehicleId),selectedDriverId,selectedDriverId ? null : inheritedName,scheduledStartTime,scheduledEndTime]);
+    for (const dispatch of details.rows) {
+      for (const dispatchLegId of dispatch.dispatch_leg_ids) {
+        await client.query('INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id,slot_no) VALUES ($1,$2,1)', [created.rows[0].id,Number(dispatchLegId)]);
+      }
     }
+    const requestIds = await client.query('SELECT DISTINCT trl.request_id FROM dispatch_legs dl JOIN dispatch_leg_requests x ON x.dispatch_leg_id=dl.id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE dl.dispatch_id=ANY($1::int[])', [selectedIds]);
+    await client.query("UPDATE travel_requests SET actual_driver_person_id=$1,updated_at=NOW() WHERE id=ANY($2::int[]) AND status NOT IN ('cancelled','rejected')", [selectedDriverId,requestIds.rows.map((row) => row.request_id)]);
+    for (const dispatchId of selectedIds) await refreshDispatchExecutionStatus(client, dispatchId);
+    for (const row of requestIds.rows) await refreshRequestExecutionStatus(client, Number(row.request_id));
     await client.query('COMMIT');
     res.status(201).json(await getExecutionRecord(execution.rows[0].id));
   } catch (error) {
     await client.query('ROLLBACK');
-    const conflict = error.message?.includes('部分派車方向已建立');
-    res.status(conflict ? 409 : 400).json({ message: error.message });
+    res.status(400).json({ message: error.message });
   }
   finally { client.release(); }
 });
@@ -1949,15 +2002,13 @@ app.put('/api/executions/:id', requireRoles('admin','administrative_admin','disp
       EXISTS (SELECT 1 FROM execution_leg_shares share_link WHERE share_link.execution_leg_id=el.id OR share_link.shared_execution_leg_id=el.id) AS is_shared
       FROM execution_legs el LEFT JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE WHERE el.execution_id=$1 GROUP BY el.id`,[req.params.id]);
     const changes=new Map(legs.map((leg)=>[leg.legType,leg]));
-    if (changes.size!==legs.length || existing.rows.some((leg)=>!changes.has(leg.leg_type)) || existing.rows.length!==changes.size) throw new Error('修改時需保留原有的行駛方向。');
+    if (changes.size!==legs.length || existing.rows.some((leg)=>!changes.has(leg.leg_type)) || existing.rows.length!==changes.size) throw new Error('修改時需保留原有的執行資料。');
     for (const currentLeg of existing.rows) {
       const next=changes.get(currentLeg.leg_type);
       if (currentLeg.is_shared && (Number(next.vehicleId)!==Number(currentLeg.vehicle_id) || (next.driverPersonId ? Number(next.driverPersonId) : null)!==(currentLeg.driver_person_id ? Number(currentLeg.driver_person_id) : null) || new Date(next.scheduledStartTime).getTime()!==new Date(currentLeg.scheduled_start_time).getTime() || new Date(next.scheduledEndTime).getTime()!==new Date(currentLeg.scheduled_end_time).getTime())) throw new Error('共乘趟次已與其他執行單關聯，請取消後重新建立共乘安排再調整車輛、駕駛或時間。');
       const original=(currentLeg.dispatch_leg_ids||[]).map(Number).sort((a,b)=>a-b);
       const requested=(next.dispatchLegIds||[]).map(Number).sort((a,b)=>a-b);
       if (original.join(',')!==requested.join(',')) throw new Error('執行單建立後不可變更關聯的派車資料。');
-      const planned=await client.query('SELECT scheduled_start_time FROM dispatch_legs WHERE id=ANY($1::int[])',[currentLeg.dispatch_leg_ids||[]]);
-      if (planned.rows.some((row)=>new Date(row.scheduled_start_time).getTime()!==new Date(next.scheduledStartTime).getTime())) throw new Error('執行時間必須與關聯派車單的安排時間相同');
       if (!next.vehicleId || !next.scheduledStartTime || !next.scheduledEndTime || new Date(next.scheduledEndTime)<=new Date(next.scheduledStartTime)) throw new Error('每筆行駛紀錄都需選擇車輛，並填寫正確的起訖時間。');
       const vehicle=await client.query("SELECT seats FROM vehicles WHERE id=$1 AND status='available'",[Number(next.vehicleId)]);
       if (!vehicle.rows[0]) throw new Error('所選車輛目前不可用，請重新選擇車輛。');
@@ -1990,18 +2041,8 @@ app.post('/api/executions/:id/cancel', requireRoles('admin','administrative_admi
     const requests=await client.query('SELECT DISTINCT trl.request_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_leg_requests x ON x.dispatch_leg_id=eld.dispatch_leg_id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE el.execution_id=$1',[req.params.id]);
     await client.query("UPDATE executions SET status='cancelled',updated_at=NOW() WHERE id=$1",[req.params.id]);
     await client.query('UPDATE execution_leg_dispatches SET active=FALSE WHERE execution_leg_id IN (SELECT id FROM execution_legs WHERE execution_id=$1) AND active=TRUE',[req.params.id]);
-    for (const row of dispatches.rows) {
-      const state=await client.query(`SELECT COUNT(DISTINCT dl.id)::int AS total,COUNT(DISTINCT dl.id) FILTER (WHERE e.status='completed')::int AS completed,BOOL_OR(e.status='in_progress') AS in_progress
-        FROM dispatch_legs dl LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE dl.dispatch_id=$1`,[row.dispatch_id]);
-      const s=state.rows[0]; const status=s.total>0&&s.total===s.completed?'completed':s.in_progress?'in_progress':'assigned';
-      await client.query('UPDATE dispatches SET dispatch_status=$1,trip_status=$1,updated_at=NOW() WHERE id=$2 AND dispatch_status NOT IN (\'cancelled\',\'completed\')',[status,row.dispatch_id]);
-    }
-    for (const row of requests.rows) {
-      const state=await client.query(`SELECT COUNT(DISTINCT trl.id)::int AS total,COUNT(DISTINCT trl.id) FILTER (WHERE e.status='completed')::int AS completed,BOOL_OR(e.status='in_progress') AS in_progress
-        FROM travel_request_legs trl LEFT JOIN dispatch_leg_requests x ON x.travel_request_leg_id=trl.id LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=x.dispatch_leg_id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE trl.request_id=$1`,[row.request_id]);
-      const s=state.rows[0]; const status=s.total>0&&s.total===s.completed?'completed':'approved';
-      await client.query("UPDATE travel_requests SET status=$1,updated_at=NOW() WHERE id=$2 AND status NOT IN ('cancelled','rejected')",[status,row.request_id]);
-    }
+    for (const row of dispatches.rows) await refreshDispatchExecutionStatus(client, Number(row.dispatch_id));
+    for (const row of requests.rows) await refreshRequestExecutionStatus(client, Number(row.request_id));
     await client.query(`INSERT INTO audit_logs (entity_type,entity_id,action,actor,details,notes) VALUES ('execution',$1,'cancel',$2,$3,$4)`,[Number(req.params.id),req.authUser.username,JSON.stringify({executionNo:found.rows[0].execution_no,reason:String(req.body?.reason||'').trim()}),String(req.body?.reason||'').trim()]);
     await client.query('COMMIT');
     res.json(await getExecutionRecord(req.params.id));
@@ -2025,32 +2066,23 @@ app.post('/api/executions/:id/execute', requireRoles('admin','administrative_adm
     const linkedDispatchIds=await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1 AND eld.active=TRUE',[req.params.id]);
     for (const segment of segments.rows) {
       const reading=Number(mileageValues[segment.leg_type]);
-      const direction=segment.leg_type==='outbound'?'去程':'回程';
-      if (!Number.isSafeInteger(reading)||reading<0) { await client.query('ROLLBACK'); return res.status(400).json({ message: `${direction}里程必須為 0 或正整數。` }); }
+      if (!Number.isSafeInteger(reading)||reading<0) { await client.query('ROLLBACK'); return res.status(400).json({ message: '里程必須為 0 或正整數。' }); }
       const priorValue=tripStatus==='completed' ? segment.start_mileage ?? (segments.rows.length===1 ? current.start_mileage : null) : null;
       const prior=priorValue==null ? null : Number(priorValue);
-      if (tripStatus==='completed' && (prior==null||!Number.isSafeInteger(prior)||reading<prior)) { await client.query('ROLLBACK'); return res.status(400).json({ message: `${direction}需先登錄起始里程，結束里程不可小於起始里程。` }); }
+      if (tripStatus==='completed' && (prior==null||!Number.isSafeInteger(prior)||reading<prior)) { await client.query('ROLLBACK'); return res.status(400).json({ message: '需先登錄出車里程，還車里程不可小於出車里程。' }); }
       const latest=await client.query(`SELECT GREATEST(
         COALESCE((SELECT MAX(GREATEST(COALESCE(start_mileage,0),COALESCE(end_mileage,0))) FROM execution_legs el JOIN executions e ON e.id=el.execution_id WHERE el.vehicle_id=$1 AND el.execution_id<>$2 AND e.status IN ('in_progress','completed')),0),
         COALESCE((SELECT MAX(GREATEST(COALESCE(start_mileage,0),COALESCE(end_mileage,0))) FROM dispatches WHERE vehicle_id=$1 AND id<>ALL($3::int[])),0),
         COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id=$1),0))::int AS mileage`,[segment.vehicle_id,req.params.id,linkedDispatchIds.rows.map((row)=>Number(row.dispatch_id))]);
-      if (reading<Number(latest.rows[0].mileage)) { await client.query('ROLLBACK'); return res.status(409).json({message:`${direction}里程不可小於該車輛最近登錄的里程數（${latest.rows[0].mileage}）。`}); }
+      if (reading<Number(latest.rows[0].mileage)) { await client.query('ROLLBACK'); return res.status(409).json({message:`里程不可小於該車輛最近登錄的里程數（${latest.rows[0].mileage}）。`}); }
       await client.query(`UPDATE execution_legs SET start_mileage=CASE WHEN $1='in_progress' THEN $2 ELSE start_mileage END,end_mileage=CASE WHEN $1='completed' THEN $2 ELSE end_mileage END,updated_at=NOW() WHERE id=$3`,[tripStatus,reading,segment.id]);
     }
     const firstReading=Number(mileageValues[segments.rows[0].leg_type]);
     const updated=await client.query(`UPDATE executions SET status=$1,started_at=CASE WHEN $1='in_progress' THEN NOW() ELSE started_at END,completed_at=CASE WHEN $1='completed' THEN NOW() ELSE completed_at END,start_mileage=CASE WHEN $1='in_progress' AND $4=1 THEN $2 ELSE start_mileage END,end_mileage=CASE WHEN $1='completed' AND $4=1 THEN $3 ELSE end_mileage END,updated_at=NOW() WHERE id=$5 RETURNING *`,[tripStatus,tripStatus==='in_progress'?firstReading:null,tripStatus==='completed'?firstReading:null,segments.rows.length,req.params.id]);
     const touched=await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1 AND eld.active=TRUE',[req.params.id]);
-    for (const row of touched.rows) {
-      const state=await client.query(`SELECT COUNT(DISTINCT dl.id)::int AS total,COUNT(DISTINCT dl.id) FILTER (WHERE e.status='completed')::int AS completed,BOOL_OR(e.status='in_progress') AS in_progress,COUNT(DISTINCT dl.id) FILTER (WHERE e.status='cancelled')::int AS cancelled
-        FROM dispatch_legs dl LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE dl.dispatch_id=$1`,[row.dispatch_id]);
-      const s=state.rows[0]; const dispatchStatus=s.total>0&&s.completed===s.total?'completed':s.in_progress?'in_progress':s.cancelled===s.total?'cancelled':'assigned';
-      await client.query('UPDATE dispatches SET dispatch_status=$1,trip_status=$1,started_at=CASE WHEN $1=\'in_progress\' AND started_at IS NULL THEN NOW() ELSE started_at END,completed_at=CASE WHEN $1=\'completed\' THEN NOW() ELSE completed_at END,updated_at=NOW() WHERE id=$2',[dispatchStatus,row.dispatch_id]);
-    }
+    for (const row of touched.rows) await refreshDispatchExecutionStatus(client, Number(row.dispatch_id));
     const requests=await client.query('SELECT DISTINCT trl.request_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_leg_requests x ON x.dispatch_leg_id=eld.dispatch_leg_id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE el.execution_id=$1',[req.params.id]);
-    for (const row of requests.rows) {
-      const requestState=await client.query(`SELECT COUNT(DISTINCT trl.id)::int AS total,COUNT(DISTINCT trl.id) FILTER (WHERE e.status='completed')::int AS completed FROM travel_request_legs trl LEFT JOIN dispatch_leg_requests x ON x.travel_request_leg_id=trl.id LEFT JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=x.dispatch_leg_id AND eld.active=TRUE LEFT JOIN execution_legs el ON el.id=eld.execution_leg_id LEFT JOIN executions e ON e.id=el.execution_id WHERE trl.request_id=$1`,[row.request_id]);
-      if (requestState.rows[0].total) await client.query("UPDATE travel_requests SET status=$1,updated_at=NOW() WHERE id=$2 AND status NOT IN ('cancelled','rejected')",[requestState.rows[0].completed===requestState.rows[0].total?'completed':'approved',row.request_id]);
-    }
+    for (const row of requests.rows) await refreshRequestExecutionStatus(client, Number(row.request_id));
     await client.query('COMMIT');
     res.json(await getExecutionRecord(updated.rows[0].id));
   } catch(error) { await client.query('ROLLBACK'); res.status(500).json({message:error.message}); }

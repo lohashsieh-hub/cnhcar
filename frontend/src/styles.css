@@ -405,21 +405,22 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .execution-detail-dialog .panel-heading { margin-bottom: 14px; }
 .execution-detail-dialog .panel-heading h2 { font-size: 18px; line-height: 1.4; }
 .execution-detail-dialog .panel-heading > div > p:not(.panel-kicker) { font-size: 13px; }
-.execution-detail-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-.execution-meta-card { display: grid; gap: 5px; min-width: 0; padding: 12px 14px; border: 1px solid #e8ede8; border-radius: 8px; background: #f8faf8; }
-.execution-meta-card strong { color: #34453d; font-size: 14px; }
-.execution-meta-card span { color: #65756b; font-size: 12px; overflow-wrap: anywhere; }
+.execution-dispatch-detail-backdrop { z-index: 1060; }
+.execution-dispatch-detail-dialog { max-height: min(820px, 92vh); overflow: auto; }
+.execution-dispatch-detail-dialog .panel-heading { position: sticky; top: -24px; z-index: 1; padding: 4px 0 14px; background: #fff; }
+.execution-detail-dispatches { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; padding: 12px 14px; border: 1px solid #e8ede8; border-radius: 8px; background: #f8faf8; }
+.execution-detail-dispatches > strong { color: #34453d; font-size: 14px; }
 .execution-notes { display: flex; gap: 9px; }
 .execution-paper-form { display: grid; gap: 14px; }
 .execution-leg-sheet { min-width: 0; overflow: hidden; border: 1px solid #e4eae4; border-radius: 8px; background: #fff; }
-.execution-leg-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 13px; border-bottom: 1px solid #e4eae4; background: #f5f8f5; }
-.execution-leg-heading h3 { margin: 0; color: #35473d; font-size: 16px; }
-.execution-leg-heading span { color: #77867d; font-size: 10px; }
 .execution-paper-table th { width: 205px; color: #4a5c51; font-size: 13px; }
 .execution-paper-table td { color: #3f5046; font-size: 14px; line-height: 1.55; }
 .execution-paper-table .form-control { min-height: 36px; }
 .execution-paper-link { display: block; }
 .execution-paper-link + .execution-paper-link { margin-top: 4px; }
+.execution-dispatch-links { display: flex; flex-wrap: wrap; gap: 7px; }
+.execution-dispatch-button { min-height: 32px; padding: 0 10px; }
+.execution-dispatch-history { display: block; margin-top: 3px; color: #78867d; font-size: 11px; }
 .execution-detail-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; padding-top: 13px; border-top: 1px solid #edf0ec; }
 .complete-execution-action { min-height: 38px; padding: 0 15px; background: #34745b; }
 .complete-execution-action:hover { background: #286248; }
@@ -665,7 +666,7 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .execution-summary-status { grid-column: 2; grid-row: 1; }
   .execution-summary-status .status-badge { align-self: flex-end; }
   .execution-detail-button { grid-column: 1 / -1; width: 100%; justify-content: center; }
-  .execution-detail-meta { grid-template-columns: 1fr; }
+  .execution-detail-dispatches { align-items: flex-start; }
   .execution-paper-table th, .trip-paper-table th { width: 125px; white-space: normal; }
   .execution-detail-actions { align-items: center; justify-content: flex-end; flex-wrap: wrap; }
   .execution-detail-actions > button { flex: 0 0 auto; justify-content: center; }
@@ -769,7 +770,7 @@ body :is(.data-table th, .calendar-view-toggle button, .calendar-segmented butto
   .page-footer, .status-badge, .heading-count, .record-ready, .audit-action-badge) { font-size: var(--type-caption); }
 body :is(.data-table td, .primary-cell, .dispatch-time strong, .dispatch-main strong,
   .execution-summary-primary span, .execution-summary-route span, .execution-summary-vehicle span,
-  .execution-meta-card span, .execution-leg-heading span, .trip-paper-table td,
+  .trip-paper-table td,
   .execution-paper-table td, .schedule-event-detail-grid > div > strong) { font-size: var(--type-control); }
 body :is(.field-label, .form-field .form-control, .form-field .form-select,
   .search-box input, .primary-action, .trip-action-button, .master-action-button,
