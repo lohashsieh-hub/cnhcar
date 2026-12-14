@@ -146,6 +146,50 @@ export function deduplicateSharedLegMileages(rows) {
   }));
 }
 
+export function buildDispatchOrderReportRows(rows) {
+  return rows.flatMap((row) => {
+    const dispatchDetails = [...(row.dispatchDetails || [])]
+      .sort((first, second) => String(first.dispatchNo || '').localeCompare(String(second.dispatchNo || ''), 'zh-TW'));
+    if (!dispatchDetails.length) return [row];
+
+    return dispatchDetails.map((dispatch, index) => {
+      const ownsSharedAmounts = index === 0;
+      const value = (key) => dispatch[key] || (dispatchDetails.length === 1 ? row[key] : '');
+      const mileage = ownsSharedAmounts ? row.distance : row.distance == null ? null : 0;
+      const sharedPassenger = row.coPassenger1 || row.coPassenger2;
+      const carpoolPassengers = dispatchDetails.length > 1
+        ? [dispatchDetails[0].resident, dispatchDetails[1]?.resident]
+        : sharedPassenger
+          ? [dispatch.resident, sharedPassenger]
+          : [];
+      return {
+        ...row,
+        dispatchOrderId: dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo,
+        dispatchNos: dispatch.dispatchNo || '',
+        dispatchDetails: [dispatch],
+        unitNames: value('unitNames'),
+        caseNos: value('caseNos'),
+        names: value('resident'),
+        clinic: value('clinic'),
+        reason: value('reason'),
+        category: value('category'),
+        route: value('location'),
+        destinationChangeReason: value('destinationChangeReason'),
+        coPassenger1: carpoolPassengers[0] || '',
+        coPassenger2: carpoolPassengers[1] || '',
+        distance: mileage,
+        mileage,
+        fee: ownsSharedAmounts ? row.fee : 0,
+        fuel: ownsSharedAmounts ? row.fuel : 0,
+        paperOvertime: ownsSharedAmounts ? row.paperOvertime : 0,
+        hours: ownsSharedAmounts ? row.hours : 0,
+        hasTrafficFee: Number(row.fee) > 0,
+        keywordText: `${row.executionNo || ''} ${dispatch.dispatchNo || ''} ${value('caseNos')} ${value('resident')} ${row.drivers || ''} ${value('location')}`.toLowerCase(),
+      };
+    });
+  });
+}
+
 export function buildDriverReportRows(rows) {
   const reportRows = rows.map((row) => {
     const dispatchDetails = [...(row.dispatchDetails || [])]

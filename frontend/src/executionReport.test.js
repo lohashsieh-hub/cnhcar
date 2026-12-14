@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyDriverReportMileage,
+  buildDispatchOrderReportRows,
   buildDriverReportRows,
   deduplicateSharedLegMileages,
   getDispatchLocationDetails,
@@ -11,6 +12,48 @@ import {
   getSharedLegMileageGroup,
   reportExportColumns,
 } from './executionReport.js';
+
+test('creates one report row per dispatch order and only counts shared amounts once', () => {
+  const rows = buildDispatchOrderReportRows([{
+    id: 'execution-1-leg-1',
+    executionNo: 'B115-0001',
+    distance: 10,
+    fee: 100,
+    fuel: 5,
+    paperOvertime: 1,
+    hours: 2,
+    dispatchDetails: [
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', unitNames: '乙單位', caseNos: '乙案', clinic: '乙院', reason: '乙事由', category: '門診', location: '乙院' },
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', unitNames: '甲單位', caseNos: '甲案', clinic: '甲院', reason: '甲事由', category: '門診', location: '甲院' },
+    ],
+  }]);
+
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((row) => row.dispatchNos), ['A115-0001', 'A115-0002']);
+  assert.deepEqual(rows.map((row) => [row.names, row.unitNames, row.caseNos, row.clinic]), [
+    ['甲', '甲單位', '甲案', '甲院'],
+    ['乙', '乙單位', '乙案', '乙院'],
+  ]);
+  assert.deepEqual(rows.map((row) => [row.coPassenger1, row.coPassenger2]), [['甲', '乙'], ['甲', '乙']]);
+  assert.deepEqual(rows.map((row) => [row.mileage, row.fee, row.fuel, row.paperOvertime]), [
+    [10, 100, 5, 1],
+    [0, 0, 0, 0],
+  ]);
+  assert.deepEqual(rows.map((row) => row.hours), [2, 0]);
+  assert.deepEqual(rows.map((row) => row.hasTrafficFee), [true, true]);
+});
+
+test('keeps a solo dispatch as one row without carpool passengers', () => {
+  const rows = buildDispatchOrderReportRows([{
+    distance: 7,
+    fee: 50,
+    dispatchDetails: [{ dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲' }],
+  }]);
+
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].coPassenger1, rows[0].coPassenger2], ['', '']);
+  assert.deepEqual([rows[0].mileage, rows[0].fee], [7, 50]);
+});
 
 test('uses linked dispatch locations and only includes recorded correction reasons', () => {
   assert.deepEqual(getDispatchLocationDetails([

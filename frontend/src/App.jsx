@@ -42,7 +42,7 @@ import {
   parseTaipeiInstant,
   selectCalendarDispatches,
 } from './dispatchCalendar.js';
-import { applyDriverReportMileage, buildDriverReportRows, deduplicateSharedLegMileages, getDispatchLocationDetails, getReportExportColumns, getReportExportRows, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, reportExportColumns } from './executionReport.js';
+import { applyDriverReportMileage, buildDispatchOrderReportRows, buildDriverReportRows, deduplicateSharedLegMileages, getDispatchLocationDetails, getReportExportColumns, getReportExportRows, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, reportExportColumns } from './executionReport.js';
 import { sortMedicalInstitutions } from './medicalInstitutionSort.js';
 import dispatchPrintLayout from './dispatch-template-layout.json';
 const navigation = [
@@ -569,7 +569,6 @@ function ExecutionDispatchDetailDialog({ dispatch, onClose }) {
       ['申請狀態／用途', [statusLabels[get('status')] || get('status'), get('bookingType', 'booking_type')].filter(Boolean).join('／')],
       ['住民／案號', [get('residentName', 'resident_name'), get('caseNo', 'case_no')].filter(Boolean).join('／')],
       ['醫療院所', get('medicalInstitutionName', 'medical_institution_name')],
-      ['起訖地點', [request.departureLocation || request.departure_location, request.destination].filter(Boolean).join(' → ')],
       ['目的地異動原因', request.destinationChangeReason || dispatch.destinationChangeReason],
       ['身分／傳染病', `${payment}／${get('hasInfectiousDisease', 'has_infectious_disease') ? '是' : '否'}`],
       ['自駕駕駛', get('selfDriveDriverName', 'self_drive_driver_name')],
@@ -1669,9 +1668,16 @@ function App() {
         dispatchId: Number(dispatch.id),
         dispatchNo: dispatch.requestNo || dispatch.request_no || '',
         resident: uniqueJoined(dispatchRequests.map((request) => request.residentName || request.resident_name || request.passengerName || request.passenger_name)),
+        unitNames: uniqueJoined(dispatchRequests.map((request) => request.unitName || request.unit_name)),
+        caseNos: uniqueJoined(dispatchRequests.map((request) => request.caseNo || request.case_no)),
         clinic: uniqueJoined(dispatchRequests.map((request) => request.medicalInstitutionName || request.medical_institution_name)),
         reason: uniqueJoined(dispatchRequests.map((request) => request.businessReason || request.business_reason || request.purpose || request.reason)),
+        category: [...new Set(dispatchRequests.map((request) => {
+          const value = request.requestCategory || request.request_category || request.purpose;
+          return bookingCategoryLabels[value] || value;
+        }).filter(Boolean))].join('\u3001'),
         location: uniqueJoined(dispatchLocations.map((location) => location.destination)),
+        destinationChangeReason: uniqueJoined(dispatchLocations.map((location) => location.destinationChangeReason)),
       };
     });
     const drivers = leg.driverName || '';
@@ -1721,8 +1727,9 @@ function App() {
       keywordText: `${execution.executionNo} ${dispatchNos} ${caseNos} ${names} ${drivers} ${route}`.toLowerCase(),
     };
   }));
+  const dispatchReportBaseRows = buildDispatchOrderReportRows(reportBaseRows);
   const reportRowsFor = (key) => {
-    const matchingRows = reportRowsMatching(key, reportBaseRows);
+    const matchingRows = reportRowsMatching(key, dispatchReportBaseRows);
     return deduplicateSharedLegMileages(matchingRows);
   };
   const reportRowsMatching = (key, rows) => rows.filter((row) => {
@@ -1731,13 +1738,16 @@ function App() {
       if (filter.endDate && row.date > filter.endDate) return false;
       if (filter.unitId !== 'all') {
         const selectedUnit = units.find((unit) => String(unit.id) === filter.unitId);
-        if (!row.legs.some((leg) => (leg.dispatches || []).some((dispatch) => (dispatch.requests || []).some((request) => String(request.unitId || request.unit_id || '') === filter.unitId || (selectedUnit && (request.unitName || request.unit_name) === selectedUnit.name))))) return false;
+        const matchesUnit = row.dispatchOrderId != null
+          ? Boolean(selectedUnit && String(row.unitNames || '').split('、').includes(selectedUnit.name))
+          : row.legs.some((leg) => (leg.dispatches || []).some((dispatch) => (dispatch.requests || []).some((request) => String(request.unitId || request.unit_id || '') === filter.unitId || (selectedUnit && (request.unitName || request.unit_name) === selectedUnit.name))));
+        if (!matchesUnit) return false;
       }
       return !filter.keyword || row.keywordText.includes(filter.keyword.trim().toLowerCase());
     });
   const driverReportBaseRows = buildDriverReportRows(reportBaseRows);
   const driverReportRowsFor = () => applyDriverReportMileage(driverReportBaseRows, reportRowsMatching('driver', driverReportBaseRows));
-  const overtimeReportRows = driverOvertime.filter((row) => row.status === 'approved').map((row) => {
+  const overtimeReportRows = buildDispatchOrderReportRows(driverOvertime.filter((row) => row.status === 'approved').map((row) => {
     const execution = executions.find((item) => Number(item.id) === Number(row.execution_id));
     const baseRows = reportBaseRows.filter((item) => Number(item.executionId) === Number(row.execution_id));
     const base = baseRows[0];
@@ -1756,11 +1766,12 @@ function App() {
       clinic: uniqueJoined(baseRows.map((item) => item.clinic)),
       reason: uniqueJoined(baseRows.map((item) => item.reason)),
       tripTime: uniqueJoined(baseRows.map((item) => item.tripTime)),
+      dispatchDetails: baseRows.flatMap((item) => item.dispatchDetails),
       overtimeTimeRange: `${formatClock(row.start_time)}–${formatClock(row.end_time)}`,
       date: String(row.work_date || '').slice(0, 10),
       id: row.id || base?.id,
     };
-  });
+  }));
   const reportLabels = { executionNo:'執行單號',slotNo:'執行單號',dispatchNos:'派車單號',unitNames:'單位',date:'用車日期',tripTime:'起訖時間',category:'類別',caseNos:'案號',names:'住民',clinic:'醫療院所',reason:'事由',route:'實際地點',destinationChangeReason:'地點異動原因',coPassenger1:'共乘1',coPassenger2:'共乘2',drivers:'駕駛',plates:'車號',mileage:'里程數',fee:'交通費',fuel:'加油數',paperOvertime:'加班時數',hours:'加班時數',overtimeTimeRange:'起訖時間',dispatchNo1:'派車單1',resident1:'住民',clinic1:'醫療院所',reason1:'事由',location1:'地點',dispatchNo2:'派車單2',resident2:'住民',clinic2:'醫療院所',reason2:'事由',location2:'地點'};
   const reportColumns = Object.fromEntries(Object.entries({
     execution:['executionNo','slotNo','dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','route','destinationChangeReason','coPassenger1','coPassenger2','drivers','plates','mileage','fee','fuel','paperOvertime'],
@@ -1770,7 +1781,7 @@ function App() {
   }).map(([name,keys])=>[name,keys.map((key)=>({header:reportLabels[key],key}))]));
   const reportSections = [
     { key: 'execution', title: '派車單執行總表', rows: reportRowsFor('execution'), columns: reportColumns.execution, summaryKeys: ['executionNo', 'slotNo', 'unitNames', 'date', 'names', 'drivers', 'plates', 'mileage'], description: '查看已完成派車的執行資料。' },
-    { key: 'traffic', title: '交通費清冊', rows: reportRowsFor('traffic').filter((row) => row.fee > 0), columns: reportColumns.traffic, summaryKeys: ['executionNo', 'slotNo', 'unitNames', 'date', 'names'], description: '查看派車交通費資料。' },
+    { key: 'traffic', title: '交通費清冊', rows: reportRowsFor('traffic').filter((row) => row.hasTrafficFee || row.fee > 0), columns: reportColumns.traffic, summaryKeys: ['executionNo', 'slotNo', 'unitNames', 'date', 'names'], description: '查看派車交通費資料。' },
     { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['unitNames', 'date', 'names', 'drivers'], description: '僅列入已核准的加班資料。' },
     { key: 'driver', title: '駕駛執行清冊', rows: driverReportRowsFor(), columns: reportColumns.driver, summaryKeys: ['executionNo', 'drivers', 'date', 'dispatchNo1', 'dispatchNo2', 'mileage'], description: '查看駕駛執行派車的清冊。' },
   ];
