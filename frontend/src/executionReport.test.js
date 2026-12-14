@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyDriverReportMileage,
+  buildDriverReportRows,
   deduplicateSharedLegMileages,
   getDispatchLocationDetails,
   getReportExportColumns,
@@ -90,11 +92,68 @@ test('Excel exports use exactly the four approved register column lists', () => 
     execution: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '共乘1', '共乘2', '駕駛', '車號', '里程數', '交通費', '加油數', '加班時數'],
     traffic: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '案號', '住民', '醫療院所', '共乘1', '共乘2', '交通費'],
     overtime: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '駕駛', '加班時數', '起訖時間'],
-    driver: ['執行單號', '駕駛', '派車單號', '用車日期', '起訖時間', '住民', '醫療院所', '事由', '車號', '里程數', '加班時數'],
+    driver: ['執行單號', '駕駛', '用車日期', '起訖時間', '派車單1', '住民', '醫療院所', '事由', '地點', '派車單2', '住民', '醫療院所', '事由', '地點', '里程數', '加班時數'],
   };
 
   for (const [section, headers] of Object.entries(expectedHeaders)) {
     assert.deepEqual(getReportExportColumns(reportExportColumns[section]).map((column) => column.header), headers);
     assert.equal(reportExportColumns[section].some((column) => ['executionNo', 'slotNo', 'destinationChangeReason'].includes(column.key)), section === 'driver');
   }
+});
+
+test('driver report puts two shared dispatches in one execution row and counts round-trip mileage once', () => {
+  const rows = buildDriverReportRows([
+    {
+      executionNo: '1214-01', legId: 11, slotNo: 1, date: '2026-12-14', drivers: '王駕駛', plates: 'ABC-123',
+      distance: 10, dispatchDetails: [
+        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', clinic: '秀傳', reason: '門診', location: '彰基' },
+        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', clinic: '彰基', reason: '門診', location: '彰基' },
+      ],
+    },
+    {
+      executionNo: '1214-02', legId: 12, slotNo: 2, date: '2026-12-14', drivers: '李駕駛', plates: 'DEF-456',
+      distance: 9, dispatchDetails: [
+        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', clinic: '彰基', reason: '門診', location: '彰基' },
+        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', clinic: '秀傳', reason: '門診', location: '彰基' },
+      ],
+    },
+  ]);
+  const result = applyDriverReportMileage(rows, rows);
+
+  assert.deepEqual(result.map((row) => [row.dispatchNo1, row.dispatchNo2, row.mileage]), [
+    ['A115-0002', 'A115-0003', 19],
+    ['A115-0002', 'A115-0003', 0],
+  ]);
+  assert.equal(result[0].resident1, '蔣金葉');
+  assert.equal(result[0].resident2, '陳厚');
+});
+
+test('driver report keeps unshared mileage separate and preserves group totals when filters hide a row', () => {
+  const rows = buildDriverReportRows([
+    {
+      executionNo: '1214-01', legId: 11, slotNo: 1, date: '2026-12-14', drivers: '王駕駛', plates: 'ABC-123',
+      distance: 10, dispatchDetails: [{ dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉' }, { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚' }],
+    },
+    {
+      executionNo: '1214-02', legId: 12, slotNo: 2, date: '2026-12-14', drivers: '王駕駛', plates: 'ABC-123',
+      distance: 9, dispatchDetails: [{ dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚' }, { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉' }],
+    },
+    {
+      executionNo: '1214-03', legId: 13, slotNo: 1, date: '2026-12-14', drivers: '李駕駛', plates: 'DEF-456',
+      distance: 7, dispatchDetails: [{ dispatchId: 4, dispatchNo: 'A115-0004', resident: '黃永承' }],
+    },
+  ]);
+  const filtered = applyDriverReportMileage(rows, rows.slice(1));
+
+  assert.deepEqual(filtered.map((row) => row.mileage), [19, 7]);
+  assert.equal(applyDriverReportMileage(rows.slice(2), rows.slice(2))[0].mileage, 7);
+});
+
+test('driver report leaves shared round-trip mileage blank when either direction is unknown', () => {
+  const rows = buildDriverReportRows([
+    { legId: 11, slotNo: 1, distance: 10, dispatchDetails: [{ dispatchId: 2 }, { dispatchId: 3 }] },
+    { legId: 12, slotNo: 2, distance: null, dispatchDetails: [{ dispatchId: 2 }, { dispatchId: 3 }] },
+  ]);
+
+  assert.deepEqual(applyDriverReportMileage(rows, rows).map((row) => row.mileage), [null, null]);
 });

@@ -46,13 +46,18 @@ export const reportExportColumns = {
   driver: [
     { header: '執行單號', key: 'executionNo' },
     { header: '駕駛', key: 'drivers' },
-    { header: '派車單號', key: 'dispatchNos' },
     { header: '用車日期', key: 'date' },
     { header: '起訖時間', key: 'tripTime' },
-    { header: '住民', key: 'names' },
-    { header: '醫療院所', key: 'clinic' },
-    { header: '事由', key: 'reason' },
-    { header: '車號', key: 'plates' },
+    { header: '派車單1', key: 'dispatchNo1' },
+    { header: '住民', key: 'resident1' },
+    { header: '醫療院所', key: 'clinic1' },
+    { header: '事由', key: 'reason1' },
+    { header: '地點', key: 'location1' },
+    { header: '派車單2', key: 'dispatchNo2' },
+    { header: '住民', key: 'resident2' },
+    { header: '醫療院所', key: 'clinic2' },
+    { header: '事由', key: 'reason2' },
+    { header: '地點', key: 'location2' },
     { header: '里程數', key: 'mileage' },
     { header: '加班時數', key: 'paperOvertime' },
   ],
@@ -139,6 +144,84 @@ export function deduplicateSharedLegMileages(rows) {
     mileageDeduplicated: row.sharedMileageGroup != null && visibleRepresentativeByGroup.get(row.sharedMileageGroup) !== row.legId,
     mileage: row.sharedMileageGroup == null || visibleRepresentativeByGroup.get(row.sharedMileageGroup) === row.legId ? row.distance : null,
   }));
+}
+
+export function buildDriverReportRows(rows) {
+  const reportRows = rows.map((row) => {
+    const dispatchDetails = [...(row.dispatchDetails || [])]
+      .sort((first, second) => String(first.dispatchNo || '').localeCompare(String(second.dispatchNo || ''), 'zh-TW'));
+    const first = dispatchDetails[0] || {};
+    const second = dispatchDetails[1] || {};
+    const dispatchIds = dispatchDetails.map((dispatch) => Number(dispatch.dispatchId)).filter(Number.isInteger);
+    const sharedRoundTripKey = dispatchDetails.length === 2 && dispatchIds.length === 2
+      ? JSON.stringify(dispatchIds.sort((a, b) => a - b))
+      : null;
+
+    return {
+      ...row,
+      dispatchNo1: first.dispatchNo || '',
+      resident1: first.resident || '',
+      clinic1: first.clinic || '',
+      reason1: first.reason || '',
+      location1: first.location || '',
+      dispatchNo2: second.dispatchNo || '',
+      resident2: second.resident || '',
+      clinic2: second.clinic || '',
+      reason2: second.reason || '',
+      location2: second.location || '',
+      sharedRoundTripKey,
+      mileage: row.distance,
+    };
+  });
+
+  const groups = new Map();
+  for (const row of reportRows) {
+    if (!row.sharedRoundTripKey) continue;
+    const group = groups.get(row.sharedRoundTripKey) || [];
+    group.push(row);
+    groups.set(row.sharedRoundTripKey, group);
+  }
+
+  for (const group of groups.values()) {
+    const distances = group.map((row) => row.distance);
+    const total = distances.length && distances.every((distance) => distance != null)
+      ? distances.reduce((sum, distance) => sum + Number(distance), 0)
+      : null;
+    for (const row of group) row.sharedRoundTripMileage = total;
+  }
+
+  return reportRows;
+}
+
+export function applyDriverReportMileage(allRows, visibleRows) {
+  const totalsByGroup = new Map();
+  for (const row of allRows) {
+    if (row.sharedRoundTripKey) totalsByGroup.set(row.sharedRoundTripKey, row.sharedRoundTripMileage);
+  }
+
+  const visibleGroups = new Map();
+  for (const row of visibleRows) {
+    if (!row.sharedRoundTripKey) continue;
+    const group = visibleGroups.get(row.sharedRoundTripKey) || [];
+    group.push(row);
+    visibleGroups.set(row.sharedRoundTripKey, group);
+  }
+
+  const representativeByGroup = new Map();
+  for (const [groupKey, group] of visibleGroups) {
+    const representative = [...group].sort((first, second) => Number(first.slotNo) - Number(second.slotNo) || Number(first.legId) - Number(second.legId))[0];
+    representativeByGroup.set(groupKey, representative.legId);
+  }
+
+  return visibleRows.map((row) => {
+    if (!row.sharedRoundTripKey) return { ...row, mileage: row.distance };
+    const total = totalsByGroup.get(row.sharedRoundTripKey);
+    return {
+      ...row,
+      mileage: representativeByGroup.get(row.sharedRoundTripKey) === row.legId ? total : total == null ? null : 0,
+      mileageDeduplicated: representativeByGroup.get(row.sharedRoundTripKey) !== row.legId,
+    };
+  });
 }
 
 export function getReportExportColumns(columns) {
