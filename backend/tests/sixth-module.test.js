@@ -11,6 +11,7 @@ test.before(async () => {
   await query('DELETE FROM mileage_records');
   await query('DELETE FROM incident_reports');
   await query('DELETE FROM notifications');
+  await query('DELETE FROM executions');
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
   await query('DELETE FROM driver_leave_requests');
@@ -29,6 +30,7 @@ test.after(async () => {
   await query('DELETE FROM mileage_records');
   await query('DELETE FROM incident_reports');
   await query('DELETE FROM notifications');
+  await query('DELETE FROM executions');
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
   await query('DELETE FROM driver_leave_requests');
@@ -77,12 +79,23 @@ test('return fleet dashboard summary with request, maintenance and incident metr
     ownerUnitId: unitRes.body.id,
     status: 'available',
   });
+  const vehicleCRes = await request(app).post('/api/vehicles').send({
+    plateNo: 'RPT-1003',
+    vehicleNo: 'V-9003',
+    vehicleType: '電動車',
+    seats: 5,
+    ownerUnitId: unitRes.body.id,
+    status: 'available',
+  });
+  assert.equal((await request(app).patch(`/api/vehicles/${vehicleBRes.body.id}`).send({ status: 'maintenance' })).status, 200);
+  assert.equal((await request(app).patch(`/api/vehicles/${vehicleCRes.body.id}`).send({ status: 'disabled' })).status, 200);
 
   const requestRes = await request(app).post('/api/requests').send({
     createdByPersonId: driverRes.body.id,
     actualDriverPersonId: driverRes.body.id,
     unitId: unitRes.body.id,
     bookingType: 'dispatch',
+    requestCategory: 'official_business',
     purpose: '報表測試',
     startTime: '2026-12-10T08:00:00',
     endTime: '2026-12-10T12:00:00',
@@ -92,16 +105,13 @@ test('return fleet dashboard summary with request, maintenance and incident metr
     notes: '統計用車',
   });
 
-  await request(app)
-    .post(`/api/requests/${requestRes.body.id}/dispatch`)
-    .send({
-      vehicleId: vehicleARes.body.id,
-      driverPersonId: driverRes.body.id,
-      dispatchStatus: 'assigned',
-      scheduledStartTime: '2026-12-10T08:30:00',
-      scheduledEndTime: '2026-12-10T11:30:00',
-      notes: '報表派車',
-    });
+  const dispatchResult = await query(
+    `UPDATE dispatches SET vehicle_id=$1,driver_person_id=$2,dispatch_status='assigned',trip_status='assigned',
+       scheduled_start_time=$3,scheduled_end_time=$4 WHERE request_id=$5 RETURNING id`,
+    [vehicleARes.body.id, driverRes.body.id, '2026-12-10T08:30:00', '2026-12-10T11:30:00', requestRes.body.id],
+  );
+  assert.equal(dispatchResult.rows.length, 1);
+  await query("UPDATE travel_requests SET status='approved' WHERE id=$1", [requestRes.body.id]);
 
   await request(app)
     .post(`/api/vehicles/${vehicleARes.body.id}/maintenance`)
@@ -127,7 +137,11 @@ test('return fleet dashboard summary with request, maintenance and incident metr
   const res = await request(app).get('/api/reports/dashboard');
 
   assert.equal(res.status, 200);
-  assert.equal(res.body.totalVehicles, 2);
+  assert.equal(res.body.totalVehicles, 3);
+  assert.equal(res.body.availableVehicles, 0);
+  assert.equal(res.body.inUseVehicles, 1);
+  assert.equal(res.body.maintenanceVehicles, 1);
+  assert.equal(res.body.disabledVehicles, 1);
   assert.equal(res.body.requestSummary.total, 1);
   assert.ok(res.body.requestSummary.byStatus.approved >= 1);
   assert.equal(res.body.maintenanceSummary.total, 1);

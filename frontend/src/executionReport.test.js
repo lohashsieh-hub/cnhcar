@@ -15,7 +15,7 @@ import {
   reportExportColumns,
 } from './executionReport.js';
 
-test('creates one report row per dispatch order and only counts shared amounts once', () => {
+test('creates one report row per dispatch order with its own fare and shared-leg values', () => {
   const rows = buildDispatchOrderReportRows([{
     id: 'execution-1-leg-1',
     executionNo: 'B115-0001',
@@ -25,8 +25,8 @@ test('creates one report row per dispatch order and only counts shared amounts o
     paperOvertime: 1,
     hours: 2,
     dispatchDetails: [
-      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', unitNames: '乙單位', caseNos: '乙案', clinic: '乙院', reason: '乙事由', category: '門診', location: '乙院' },
-      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', unitNames: '甲單位', caseNos: '甲案', clinic: '甲院', reason: '甲事由', category: '門診', location: '甲院' },
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', unitNames: '乙單位', caseNos: '乙案', clinic: '乙院', reason: '乙事由', category: '門診', location: '乙院', coPassenger1: '甲', transportFee: 40, mileage: null, fuelLiters: null, paperOvertime: 0 },
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', unitNames: '甲單位', caseNos: '甲案', clinic: '甲院', reason: '甲事由', category: '門診', location: '甲院', coPassenger1: '乙', transportFee: 60, mileage: 10, fuelLiters: 5, paperOvertime: 1 },
     ],
   }]);
 
@@ -36,12 +36,11 @@ test('creates one report row per dispatch order and only counts shared amounts o
     ['甲', '甲單位', '甲案', '甲院'],
     ['乙', '乙單位', '乙案', '乙院'],
   ]);
-  assert.deepEqual(rows.map((row) => [row.coPassenger1, row.coPassenger2]), [['甲', '乙'], ['甲', '乙']]);
+  assert.deepEqual(rows.map((row) => [row.coPassenger1, row.coPassenger2]), [['乙', ''], ['甲', '']]);
   assert.deepEqual(rows.map((row) => [row.mileage, row.fee, row.fuel, row.paperOvertime]), [
-    [10, 100, 5, 1],
-    [0, 0, 0, 0],
+    [10, 60, 5, 1],
+    ['', 40, '', 0],
   ]);
-  assert.deepEqual(rows.map((row) => row.hours), [2, 0]);
   assert.deepEqual(rows.map((row) => row.hasTrafficFee), [true, true]);
 });
 
@@ -57,22 +56,22 @@ test('keeps a solo dispatch as one row without carpool passengers', () => {
   assert.deepEqual([rows[0].mileage, rows[0].fee], [7, 50]);
 });
 
-test('merges repeated dispatch rows and adds mileage while preserving shared zero rows', () => {
-  const firstExecutionRows = buildDispatchOrderReportRows([{ legId: 1, distance: 9, fee: 100, dispatchDetails: [
-      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲' },
-      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙' },
+test('merges per-dispatch fees and mileage across outbound and return executions', () => {
+  const firstExecutionRows = buildDispatchOrderReportRows([{ legId: 1, distance: 9, fee: 200, dispatchDetails: [
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', transportFee: 50, mileage: 9 },
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', transportFee: 50, mileage: null },
     ] }]).map((row) => ({ ...row, tripTime: '08:30–09:05' }));
-  const secondExecutionRows = buildDispatchOrderReportRows([{ legId: 2, distance: 10, fee: 100, dispatchDetails: [
-      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲' },
-      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙' },
+  const secondExecutionRows = buildDispatchOrderReportRows([{ legId: 2, distance: 10, fee: 200, dispatchDetails: [
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲', transportFee: 100, mileage: null },
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙', transportFee: 100, mileage: 10 },
     ] }]).map((row) => ({ ...row, tripTime: '09:38–10:13' }));
   const merged = mergeDispatchOrderReportRows([...firstExecutionRows, ...secondExecutionRows]);
   assert.equal(merged.length, 2);
   assert.deepEqual(merged.map((row) => [row.dispatchNos, row.mileage]), [
-    ['A115-0001', 19],
-    ['A115-0002', 0],
+    ['A115-0001', 9],
+    ['A115-0002', 10],
   ]);
-  assert.deepEqual(merged.map((row) => row.fee), [200, 0]);
+  assert.deepEqual(merged.map((row) => row.fee), [150, 150]);
   assert.equal(merged[0].tripTime, '08:30–09:05、09:38–10:13');
 });
 
@@ -137,7 +136,7 @@ test('shows shared mileage once per filtered report while keeping separate vehic
   assert.deepEqual(deduplicateSharedLegMileages(rows.slice(1, 2)).map((row) => row.mileage), [19]);
 });
 
-test('Excel columns omit duplicate locations and change reasons', () => {
+test('Excel columns keep medical institutions and destination locations separate', () => {
   const columns = getReportExportColumns([
     { key: 'clinic', header: '醫療院所' },
     { key: 'route', header: '實際地點' },
@@ -147,26 +146,29 @@ test('Excel columns omit duplicate locations and change reasons', () => {
 
   assert.deepEqual(columns, [
     { key: 'clinic', header: '醫療院所' },
+    { key: 'route', header: '實際地點' },
+    { key: 'destinationChangeReason', header: '地點異動原因' },
     { key: 'mileage', header: '里程數' },
   ]);
 });
 
-test('Excel uses the actual location in the medical institution field when changed', () => {
+test('Excel preserves the medical institution and separate location values', () => {
   const rows = [
     { clinic: '彰基', route: '漢基' },
     { clinic: '彰基', route: '' },
   ];
 
-  assert.deepEqual(getReportExportRows(rows).map((row) => row.clinic), ['漢基', '彰基']);
+  assert.deepEqual(getReportExportRows(rows).map((row) => row.clinic), ['彰基', '彰基']);
+  assert.deepEqual(getReportExportRows(rows).map((row) => row.route), ['漢基', '']);
   assert.deepEqual(rows.map((row) => row.clinic), ['彰基', '彰基']);
 });
 
 test('Excel exports use exactly the four approved register column lists', () => {
   const expectedHeaders = {
-    execution: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '共乘1', '共乘2', '駕駛', '車號', '里程數', '交通費', '加油數', '加班時數'],
+    execution: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '地點', '共乘1', '共乘2', '車號', '里程數', '交通費', '加油數', '加班時數'],
     traffic: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '案號', '住民', '醫療院所', '共乘1', '共乘2', '交通費'],
-    overtime: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '住民', '醫療院所', '事由', '駕駛', '加班時數', '起訖時間'],
-    driver: ['執行單號', '駕駛', '用車日期', '起訖時間', '派車單1', '住民', '醫療院所', '事由', '地點', '派車單2', '住民', '醫療院所', '事由', '地點', '里程數', '加班時數'],
+    overtime: ['派車單號', '單位', '用車日期', '起訖時間', '類別', '案號', '住民', '醫療院所', '事由', '地點', '駕駛', '加班時數', '加班起訖時間'],
+    driver: ['執行單號', '駕駛', '用車日期', '起訖時間', '派車單號', '案號', '住民', '醫療院所', '事由', '地點', '交通費'],
   };
 
   for (const [section, headers] of Object.entries(expectedHeaders)) {
@@ -175,59 +177,59 @@ test('Excel exports use exactly the four approved register column lists', () => 
   }
 });
 
-test('driver report puts two shared dispatches in one execution row and counts round-trip mileage once', () => {
+test('driver report emits one row per execution and associated dispatch', () => {
   const rows = buildDriverReportRows([
     {
       executionNo: '1214-01', legId: 11, slotNo: 1, date: '2026-12-14', drivers: '王駕駛', plates: 'ABC-123',
       distance: 10, dispatchDetails: [
-        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', clinic: '秀傳', reason: '門診', location: '彰基' },
-        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', clinic: '彰基', reason: '門診', location: '彰基' },
+        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', clinic: '秀傳', reason: '', location: '', transportFee: 100, mileage: 10 },
+        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', clinic: '彰基', reason: '', location: '', transportFee: 100, mileage: null },
       ],
     },
     {
       executionNo: '1214-02', legId: 12, slotNo: 2, date: '2026-12-14', drivers: '李駕駛', plates: 'DEF-456',
       distance: 9, dispatchDetails: [
-        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', clinic: '彰基', reason: '門診', location: '彰基' },
-        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', clinic: '秀傳', reason: '門診', location: '彰基' },
+        { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', clinic: '彰基', reason: '', location: '', transportFee: 100, mileage: null },
+        { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', clinic: '秀傳', reason: '', location: '', transportFee: 100, mileage: 9 },
       ],
     },
   ]);
   const result = applyDriverReportMileage(rows, rows);
 
-  assert.deepEqual(result.map((row) => [row.dispatchNo1, row.dispatchNo2, row.mileage]), [
-    ['A115-0002', 'A115-0003', 19],
-    ['A115-0002', 'A115-0003', 0],
+  assert.deepEqual(result.map((row) => [row.dispatchNos, row.names, row.mileage, row.fee]), [
+    ['A115-0002', '蔣金葉', 10, 100],
+    ['A115-0003', '陳厚', null, 100],
+    ['A115-0002', '蔣金葉', 9, 100],
+    ['A115-0003', '陳厚', null, 100],
   ]);
-  assert.equal(result[0].resident1, '蔣金葉');
-  assert.equal(result[0].resident2, '陳厚');
 });
 
-test('driver report keeps unshared mileage separate and preserves group totals when filters hide a row', () => {
+test('driver report keeps mileage on its assigned dispatch row without copying it to peers', () => {
   const rows = buildDriverReportRows([
     {
       executionNo: '1214-01', legId: 11, slotNo: 1, date: '2026-12-14', drivers: '王駕駛', plates: 'ABC-123',
-      distance: 10, dispatchDetails: [{ dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉' }, { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚' }],
+      distance: 10, dispatchDetails: [{ dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', mileage: 10 }, { dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', mileage: null }],
     },
     {
       executionNo: '1214-02', legId: 12, slotNo: 2, date: '2026-12-14', drivers: '王駕駛', plates: 'ABC-123',
-      distance: 9, dispatchDetails: [{ dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚' }, { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉' }],
+      distance: 9, dispatchDetails: [{ dispatchId: 3, dispatchNo: 'A115-0003', resident: '陳厚', mileage: null }, { dispatchId: 2, dispatchNo: 'A115-0002', resident: '蔣金葉', mileage: null }],
     },
     {
       executionNo: '1214-03', legId: 13, slotNo: 1, date: '2026-12-14', drivers: '李駕駛', plates: 'DEF-456',
-      distance: 7, dispatchDetails: [{ dispatchId: 4, dispatchNo: 'A115-0004', resident: '黃永承' }],
+      distance: 7, dispatchDetails: [{ dispatchId: 4, dispatchNo: 'A115-0004', resident: '黃永承', mileage: 7 }],
     },
   ]);
   const filtered = applyDriverReportMileage(rows, rows.slice(1));
 
-  assert.deepEqual(filtered.map((row) => row.mileage), [19, 7]);
-  assert.equal(applyDriverReportMileage(rows.slice(2), rows.slice(2))[0].mileage, 7);
+  assert.deepEqual(rows.map((row) => row.mileage), [10, null, null, null, 7]);
+  assert.deepEqual(filtered.map((row) => row.mileage), [null, null, null, 7]);
 });
 
-test('driver report leaves shared round-trip mileage blank when either direction is unknown', () => {
+test('driver report leaves mileage blank when it was not assigned to a dispatch', () => {
   const rows = buildDriverReportRows([
-    { legId: 11, slotNo: 1, distance: 10, dispatchDetails: [{ dispatchId: 2 }, { dispatchId: 3 }] },
-    { legId: 12, slotNo: 2, distance: null, dispatchDetails: [{ dispatchId: 2 }, { dispatchId: 3 }] },
+    { legId: 11, slotNo: 1, distance: 10, dispatchDetails: [{ dispatchId: 2, mileage: null }, { dispatchId: 3, mileage: null }] },
+    { legId: 12, slotNo: 2, distance: null, dispatchDetails: [{ dispatchId: 2, mileage: null }, { dispatchId: 3, mileage: null }] },
   ]);
 
-  assert.deepEqual(applyDriverReportMileage(rows, rows).map((row) => row.mileage), [null, null]);
+  assert.deepEqual(applyDriverReportMileage(rows, rows).map((row) => row.mileage), [null, null, null, null]);
 });

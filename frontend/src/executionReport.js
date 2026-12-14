@@ -8,9 +8,9 @@ export const reportExportColumns = {
     { header: '住民', key: 'names' },
     { header: '醫療院所', key: 'clinic' },
     { header: '事由', key: 'reason' },
+    { header: '地點', key: 'location' },
     { header: '共乘1', key: 'coPassenger1' },
     { header: '共乘2', key: 'coPassenger2' },
-    { header: '駕駛', key: 'drivers' },
     { header: '車號', key: 'plates' },
     { header: '里程數', key: 'mileage' },
     { header: '交通費', key: 'fee' },
@@ -36,30 +36,27 @@ export const reportExportColumns = {
     { header: '用車日期', key: 'date' },
     { header: '起訖時間', key: 'tripTime' },
     { header: '類別', key: 'category' },
+    { header: '案號', key: 'caseNos' },
     { header: '住民', key: 'names' },
     { header: '醫療院所', key: 'clinic' },
     { header: '事由', key: 'reason' },
+    { header: '地點', key: 'location' },
     { header: '駕駛', key: 'drivers' },
     { header: '加班時數', key: 'hours' },
-    { header: '起訖時間', key: 'overtimeTimeRange' },
+    { header: '加班起訖時間', key: 'overtimeTimeRange' },
   ],
   driver: [
     { header: '執行單號', key: 'executionNo' },
     { header: '駕駛', key: 'drivers' },
     { header: '用車日期', key: 'date' },
     { header: '起訖時間', key: 'tripTime' },
-    { header: '派車單1', key: 'dispatchNo1' },
-    { header: '住民', key: 'resident1' },
-    { header: '醫療院所', key: 'clinic1' },
-    { header: '事由', key: 'reason1' },
-    { header: '地點', key: 'location1' },
-    { header: '派車單2', key: 'dispatchNo2' },
-    { header: '住民', key: 'resident2' },
-    { header: '醫療院所', key: 'clinic2' },
-    { header: '事由', key: 'reason2' },
-    { header: '地點', key: 'location2' },
-    { header: '里程數', key: 'mileage' },
-    { header: '加班時數', key: 'paperOvertime' },
+    { header: '派車單號', key: 'dispatchNos' },
+    { header: '案號', key: 'caseNos' },
+    { header: '住民', key: 'names' },
+    { header: '醫療院所', key: 'clinic' },
+    { header: '事由', key: 'reason' },
+    { header: '地點', key: 'location' },
+    { header: '交通費', key: 'fee' },
   ],
 };
 
@@ -152,16 +149,9 @@ export function buildDispatchOrderReportRows(rows) {
       .sort((first, second) => String(first.dispatchNo || '').localeCompare(String(second.dispatchNo || ''), 'zh-TW'));
     if (!dispatchDetails.length) return [row];
 
-    return dispatchDetails.map((dispatch, index) => {
-      const ownsSharedAmounts = index === 0;
-      const value = (key) => dispatch[key] || (dispatchDetails.length === 1 ? row[key] : '');
-      const mileage = ownsSharedAmounts ? row.distance : row.distance == null ? null : 0;
-      const sharedPassenger = row.coPassenger1 || row.coPassenger2;
-      const carpoolPassengers = dispatchDetails.length > 1
-        ? [dispatchDetails[0].resident, dispatchDetails[1]?.resident]
-        : sharedPassenger
-          ? [dispatch.resident, sharedPassenger]
-          : [];
+    return dispatchDetails.map((dispatch) => {
+      const value = (key, fallbackKey = key) => dispatch[key] ?? (dispatchDetails.length === 1 ? row[fallbackKey] : '');
+      const actualTripTime = row.actualTripTime ?? row.tripTime;
       return {
         ...row,
         dispatchOrderId: dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo,
@@ -174,16 +164,18 @@ export function buildDispatchOrderReportRows(rows) {
         reason: value('reason'),
         category: value('category'),
         route: value('location'),
+        location: value('location'),
         destinationChangeReason: value('destinationChangeReason'),
-        coPassenger1: carpoolPassengers[0] || '',
-        coPassenger2: carpoolPassengers[1] || '',
-        distance: mileage,
-        mileage,
-        fee: ownsSharedAmounts ? row.fee : 0,
-        fuel: ownsSharedAmounts ? row.fuel : 0,
-        paperOvertime: ownsSharedAmounts ? row.paperOvertime : 0,
-        hours: ownsSharedAmounts ? row.hours : 0,
-        hasTrafficFee: Number(row.fee) > 0,
+        coPassenger1: value('coPassenger1') ?? '',
+        coPassenger2: value('coPassenger2') ?? '',
+        tripTime: value('scheduledTripTime') || row.scheduledTripTime || row.tripTime,
+        actualTripTime,
+        distance: value('mileage', 'distance'),
+        mileage: value('mileage', 'distance'),
+        fee: value('transportFee', 'fee'),
+        fuel: value('fuelLiters', 'fuel'),
+        paperOvertime: value('paperOvertime'),
+        hasTrafficFee: value('transportFee') !== '' && value('transportFee') != null,
         keywordText: `${row.executionNo || ''} ${dispatch.dispatchNo || ''} ${value('caseNos')} ${value('resident')} ${row.drivers || ''} ${value('location')}`.toLowerCase(),
       };
     });
@@ -208,8 +200,8 @@ export function mergeDispatchOrderReportRows(rows) {
     return values.length ? values.reduce((total, value) => total + value, 0) : null;
   };
   const textFields = [
-    'executionNo', 'dispatchNos', 'unitNames', 'tripTime', 'caseNos', 'names', 'drivers', 'plates',
-    'route', 'destinationChangeReason', 'category', 'clinic', 'reason', 'coPassenger1', 'coPassenger2',
+    'executionNo', 'dispatchNos', 'unitNames', 'tripTime', 'actualTripTime', 'caseNos', 'names', 'drivers', 'plates',
+    'route', 'location', 'destinationChangeReason', 'category', 'clinic', 'reason', 'coPassenger1', 'coPassenger2',
     'keywordText',
   ];
 
@@ -240,91 +232,40 @@ export function getOvertimeDispatchDetail(overtime, dispatchDetails) {
 }
 
 export function buildDriverReportRows(rows) {
-  const reportRows = rows.map((row) => {
+  return rows.flatMap((row) => {
     const dispatchDetails = [...(row.dispatchDetails || [])]
       .sort((first, second) => String(first.dispatchNo || '').localeCompare(String(second.dispatchNo || ''), 'zh-TW'));
-    const first = dispatchDetails[0] || {};
-    const second = dispatchDetails[1] || {};
-    const dispatchIds = dispatchDetails.map((dispatch) => Number(dispatch.dispatchId)).filter(Number.isInteger);
-    const sharedRoundTripKey = dispatchDetails.length === 2 && dispatchIds.length === 2
-      ? JSON.stringify(dispatchIds.sort((a, b) => a - b))
-      : null;
-
-    return {
+    if (!dispatchDetails.length) return [row];
+    return dispatchDetails.map((dispatch) => ({
       ...row,
-      dispatchNo1: first.dispatchNo || '',
-      resident1: first.resident || '',
-      clinic1: first.clinic || '',
-      reason1: first.reason || '',
-      location1: first.location || '',
-      dispatchNo2: second.dispatchNo || '',
-      resident2: second.resident || '',
-      clinic2: second.clinic || '',
-      reason2: second.reason || '',
-      location2: second.location || '',
-      sharedRoundTripKey,
-      mileage: row.distance,
-    };
+      dispatchOrderId: dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo,
+      dispatchNos: dispatch.dispatchNo || '',
+      dispatchDetails: [dispatch],
+      unitNames: dispatch.unitNames || '',
+      caseNos: dispatch.caseNos || '',
+      names: dispatch.resident || '',
+      clinic: dispatch.clinic || '',
+      reason: dispatch.reason || '',
+      route: dispatch.location || '',
+      location: dispatch.location || '',
+      coPassenger1: dispatch.coPassenger1 || '',
+      coPassenger2: dispatch.coPassenger2 || '',
+      mileage: dispatch.mileage ?? null,
+      fee: dispatch.transportFee ?? null,
+      tripTime: row.actualTripTime ?? row.tripTime,
+      keywordText: `${row.executionNo || ''} ${dispatch.dispatchNo || ''} ${dispatch.caseNos || ''} ${dispatch.resident || ''} ${row.drivers || ''} ${dispatch.location || ''}`.toLowerCase(),
+    }));
   });
-
-  const groups = new Map();
-  for (const row of reportRows) {
-    if (!row.sharedRoundTripKey) continue;
-    const group = groups.get(row.sharedRoundTripKey) || [];
-    group.push(row);
-    groups.set(row.sharedRoundTripKey, group);
-  }
-
-  for (const group of groups.values()) {
-    const distances = group.map((row) => row.distance);
-    const total = distances.length && distances.every((distance) => distance != null)
-      ? distances.reduce((sum, distance) => sum + Number(distance), 0)
-      : null;
-    for (const row of group) row.sharedRoundTripMileage = total;
-  }
-
-  return reportRows;
 }
 
 export function applyDriverReportMileage(allRows, visibleRows) {
-  const totalsByGroup = new Map();
-  for (const row of allRows) {
-    if (row.sharedRoundTripKey) totalsByGroup.set(row.sharedRoundTripKey, row.sharedRoundTripMileage);
-  }
-
-  const visibleGroups = new Map();
-  for (const row of visibleRows) {
-    if (!row.sharedRoundTripKey) continue;
-    const group = visibleGroups.get(row.sharedRoundTripKey) || [];
-    group.push(row);
-    visibleGroups.set(row.sharedRoundTripKey, group);
-  }
-
-  const representativeByGroup = new Map();
-  for (const [groupKey, group] of visibleGroups) {
-    const representative = [...group].sort((first, second) => Number(first.slotNo) - Number(second.slotNo) || Number(first.legId) - Number(second.legId))[0];
-    representativeByGroup.set(groupKey, representative.legId);
-  }
-
-  return visibleRows.map((row) => {
-    if (!row.sharedRoundTripKey) return { ...row, mileage: row.distance };
-    const total = totalsByGroup.get(row.sharedRoundTripKey);
-    return {
-      ...row,
-      mileage: representativeByGroup.get(row.sharedRoundTripKey) === row.legId ? total : total == null ? null : 0,
-      mileageDeduplicated: representativeByGroup.get(row.sharedRoundTripKey) !== row.legId,
-    };
-  });
+  return visibleRows.map((row) => ({ ...row, mileage: row.mileage ?? null }));
 }
 
 export function getReportExportColumns(columns) {
-  return columns
-    .filter((column) => column.key !== 'destinationChangeReason' && column.key !== 'route');
+  return columns;
 }
 
 export function getReportExportRows(rows) {
-  return rows.map((row) => ({
-    ...row,
-    clinic: row.route || row.clinic,
-  }));
+  return rows;
 }

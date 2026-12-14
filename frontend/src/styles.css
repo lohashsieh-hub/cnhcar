@@ -206,7 +206,13 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .metric-panel-button { width: 100%; color: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, box-shadow .15s ease; }
 .metric-panel-button { font: inherit; }
 .metric-panel-button:hover, .metric-panel-button:focus-visible { border-color: #b8cfc0; box-shadow: 0 5px 16px rgba(34,72,51,.08); outline: none; }
-.fleet-card-breakdown { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 10px; color: #64766b; font-size: 11px; }
+.fleet-card-breakdown { display: flex; flex-wrap: wrap; gap: 7px 12px; margin-top: 10px; color: #64766b; font-size: 11px; }
+.fleet-card-breakdown > span { display: inline-flex; align-items: center; gap: 5px; }
+.fleet-status-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; }
+.fleet-status-available { background: #4a9a62; }
+.fleet-status-in-use { background: #d6a22e; }
+.fleet-status-maintenance { background: #cf5750; }
+.fleet-status-disabled { background: #8d9690; }
 .metric-icon { width: 33px; height: 33px; border-radius: 9px; display: grid; place-items: center; margin-bottom: 14px; }
 .tone-coral { background: #fae9e1; color: #bb7152; }
 .tone-yellow { background: #f8efd9; color: #a7822d; }
@@ -415,6 +421,10 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .execution-notes { display: flex; gap: 9px; }
 .execution-paper-form { display: grid; gap: 14px; }
 .execution-leg-sheet { min-width: 0; overflow: hidden; border: 1px solid #e4eae4; border-radius: 8px; background: #fff; }
+.execution-dispatch-costs { margin-top: 10px; }
+.execution-dispatch-costs .data-table { min-width: 760px; }
+.execution-dispatch-costs .form-control { min-width: 100px; min-height: 34px; }
+.execution-dispatch-costs input[type="radio"] { width: 16px; height: 16px; accent-color: #34735a; }
 .execution-paper-table th { width: 205px; color: #4a5c51; font-size: 13px; }
 .execution-paper-table td { color: #3f5046; font-size: 14px; line-height: 1.55; }
 .execution-paper-table .form-control { min-height: 36px; }

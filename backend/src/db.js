@@ -447,10 +447,66 @@ export async function initDb() {
     await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS slot_no SMALLINT');
     await client.query('ALTER TABLE execution_leg_dispatches DROP CONSTRAINT IF EXISTS execution_leg_dispatches_dispatch_leg_id_key');
     await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE');
+    await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS transport_fee NUMERIC(10,2)');
     await client.query("UPDATE execution_leg_dispatches eld SET slot_no=el.slot_no FROM execution_legs el WHERE el.id=eld.execution_leg_id AND eld.slot_no IS NULL");
     await client.query('ALTER TABLE execution_leg_dispatches ALTER COLUMN slot_no SET NOT NULL');
     await client.query('DROP INDEX IF EXISTS execution_leg_dispatches_active_unique_idx');
     await client.query('CREATE INDEX IF NOT EXISTS execution_leg_dispatches_active_lookup_idx ON execution_leg_dispatches(dispatch_leg_id,active,created_at)');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS mileage_dispatch_leg_id INTEGER REFERENCES dispatch_legs(id)');
+    await client.query('ALTER TABLE execution_legs ADD COLUMN IF NOT EXISTS fuel_dispatch_leg_id INTEGER REFERENCES dispatch_legs(id)');
+    await client.query(`
+      WITH execution_legs_to_migrate AS (
+        SELECT DISTINCT el.id,el.transport_fee
+        FROM execution_legs el
+        JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
+        WHERE eld.transport_fee IS NULL AND el.transport_fee IS NOT NULL
+      ),
+      dispatch_groups AS (
+        SELECT eld.execution_leg_id,dl.dispatch_id,
+          ARRAY_AGG(eld.dispatch_leg_id ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END,eld.dispatch_leg_id) AS dispatch_leg_ids,
+          (ARRAY_AGG(eld.dispatch_leg_id ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END,eld.dispatch_leg_id))[1] AS primary_dispatch_leg_id,
+          migrated.transport_fee
+        FROM execution_leg_dispatches eld
+        JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+        JOIN execution_legs_to_migrate migrated ON migrated.id=eld.execution_leg_id
+        WHERE eld.active=TRUE
+        GROUP BY eld.execution_leg_id,dl.dispatch_id,migrated.transport_fee
+      ),
+      ranked_dispatches AS (
+        SELECT dispatch_groups.*,
+          ROW_NUMBER() OVER (PARTITION BY execution_leg_id ORDER BY dispatch_id) AS position,
+          COUNT(*) OVER (PARTITION BY execution_leg_id) AS dispatch_count,
+          ROUND(transport_fee * 100)::bigint AS total_cents
+        FROM dispatch_groups
+      )
+      UPDATE execution_leg_dispatches eld
+      SET transport_fee = CASE WHEN eld.dispatch_leg_id=ranked.primary_dispatch_leg_id THEN (
+        ranked.total_cents / ranked.dispatch_count
+        + CASE WHEN ranked.position <= MOD(ranked.total_cents,ranked.dispatch_count) THEN 1 ELSE 0 END
+      )::numeric / 100 ELSE 0 END
+      FROM ranked_dispatches ranked
+      WHERE eld.execution_leg_id=ranked.execution_leg_id
+        AND eld.dispatch_leg_id=ANY(ranked.dispatch_leg_ids)
+        AND eld.active=TRUE
+    `);
+    await client.query(`
+      UPDATE execution_legs el
+      SET mileage_dispatch_leg_id = (
+        SELECT eld.dispatch_leg_id FROM execution_leg_dispatches eld
+        WHERE eld.execution_leg_id=el.id AND eld.active=TRUE
+        ORDER BY eld.dispatch_leg_id LIMIT 1
+      )
+      WHERE el.mileage_dispatch_leg_id IS NULL AND el.start_mileage IS NOT NULL AND el.end_mileage IS NOT NULL
+    `);
+    await client.query(`
+      UPDATE execution_legs el
+      SET fuel_dispatch_leg_id = (
+        SELECT eld.dispatch_leg_id FROM execution_leg_dispatches eld
+        WHERE eld.execution_leg_id=el.id AND eld.active=TRUE
+        ORDER BY eld.dispatch_leg_id LIMIT 1
+      )
+      WHERE el.fuel_dispatch_leg_id IS NULL AND el.fuel_liters IS NOT NULL
+    `);
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS execution_leg_shares (
         execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,

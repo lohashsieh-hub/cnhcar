@@ -181,6 +181,11 @@ function RocDatePicker({ value = '', onChange, required = false, ariaLabel = '�
 }
 
 const vehicleTypeOptions = ['復康巴士', '救護車', '電動車', '8人座', '1+12人座中巴', '2+8人座中巴', '機車'];
+const vehicleStatusOptions = [
+  ['available', '啟用'],
+  ['maintenance', '維修'],
+  ['disabled', '停用'],
+];
 const bookingCategories = [
   ['emergency_outbound', '急診-去'],
   ['emergency_return', '急診-回'],
@@ -217,7 +222,13 @@ const emptyVehicleForm = { plateNo: '', vehicleType: '', seats: '5', status: 'av
 const emptyDispatchForm = { vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '', notes: '' };
 const emptyExecutionSegment = () => ({ dispatchLegIds: [], vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '' });
 const emptyExecutionForm = () => ({ legs: [], notes: '' });
-const emptyExecutionCreateForm = () => ({ dispatchIds: [], vehicleId: '', driverPersonId: '' });
+const emptyExecutionCreateForm = () => ({
+  dispatchLegIds: [],
+  date: getTaipeiDocumentDateTime(new Date()).date,
+  legType: 'outbound',
+  vehicleId: '',
+  driverPersonId: '',
+});
 const emptyDriverLeaveForm = () => ({ driverPersonId: '', leaveType: '特休', leaveDate: '', leaveHours: '', startTime: '', endTime: '', substitutePersonId: '' });
 const emptyDriverOvertimeForm = () => ({ driverPersonId: '', overtimeType: '平日加班', workDate: '', hours: '', startTime: '', endTime: '', reason: '', executionId: '', dispatchId: '' });
 const emptyReportFilter = () => ({ startDate: '', endDate: '', unitId: 'all', keyword: '' });
@@ -499,8 +510,11 @@ function DispatchRequestPrint({ request = {}, values = {}, unitName = '', medica
   put('notes', 'B11', values.notes || request.notes);
   return <section className="dispatch-paper print-only"><img className="dispatch-paper-template" src="/dispatch-template.svg" alt="" />{slots}</section>;
 }
-function getSharedResidentNames(leg) {
-  return [...new Set((leg.dispatches || []).flatMap((dispatch) => (dispatch.requests || []).map((request) => request.residentName || request.resident_name)).map((name) => String(name || '').trim()).filter(Boolean))].join('、');
+function getSharedResidentNames(leg, excludedDispatchId = null) {
+  return [...new Set((leg.dispatches || [])
+    .filter((dispatch) => Number(dispatch.id || dispatch.dispatchId) !== Number(excludedDispatchId))
+    .flatMap((dispatch) => (dispatch.requests || []).map((request) => request.residentName || request.resident_name || request.passengerName || request.passenger_name))
+    .map((name) => String(name || '').trim()).filter(Boolean))].join('、');
 }
 function DispatchLocationDisplay({ dispatches }) {
   const locations = getDispatchLocationDetails(dispatches);
@@ -523,7 +537,11 @@ function ExecutionPaperDetail({ execution, vehicles, persons, onSaved, canComple
         if (!draft) return leg;
         return {
           ...leg,
-          ...Object.fromEntries(['vehicleId', 'driverPersonId', 'actualTime', 'startMileage', 'endMileage', 'fuelLiters', 'transportFee', 'overtimeHours', 'overtimeTime', 'coPassengers'].map((key) => [key, draft[key]])),
+          ...Object.fromEntries(['vehicleId', 'driverPersonId', 'actualTime', 'startMileage', 'endMileage', 'fuelLiters', 'transportFee', 'overtimeHours', 'overtimeTime', 'coPassengers', 'mileageDispatchLegId'].map((key) => [key, draft[key]])),
+          dispatches: (leg.dispatches || []).map((dispatch) => {
+            const draftDispatch = (draft.dispatches || []).find((item) => Number(item.id || item.dispatchId) === Number(dispatch.id || dispatch.dispatchId));
+            return draftDispatch ? { ...dispatch, transportFee: draftDispatch.transportFee, fuelLiters: draftDispatch.fuelLiters } : dispatch;
+          }),
         };
       });
     });
@@ -535,10 +553,31 @@ function ExecutionPaperDetail({ execution, vehicles, persons, onSaved, canComple
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [onCancel]);
   const update = (id, key, value) => setLegs((current) => current.map((leg) => leg.id === id ? { ...leg, [key]: value } : leg));
+  const updateDispatch = (legId, dispatchId, changes) => setLegs((current) => current.map((leg) => leg.id === legId
+    ? { ...leg, dispatches: (leg.dispatches || []).map((dispatch) => Number(dispatch.id || dispatch.dispatchId) === Number(dispatchId) ? { ...dispatch, ...changes } : dispatch) }
+    : leg));
+  const feeShareFor = (leg, dispatch) => {
+    if (leg.transportFee === '' || leg.transportFee == null || !Number.isFinite(Number(leg.transportFee))) return null;
+    const orderedDispatches = [...(leg.dispatches || [])].sort((first, second) => Number(first.id || first.dispatchId) - Number(second.id || second.dispatchId));
+    const index = orderedDispatches.findIndex((item) => Number(item.id || item.dispatchId) === Number(dispatch.id || dispatch.dispatchId));
+    if (index < 0 || !orderedDispatches.length) return null;
+    const totalCents = Math.round(Number(leg.transportFee) * 100);
+    const baseCents = Math.floor(totalCents / orderedDispatches.length);
+    const remainderCents = totalCents % orderedDispatches.length;
+    return (baseCents + (index < remainderCents ? 1 : 0)) / 100;
+  };
   async function submit(event) {
     event.preventDefault(); const action = event.nativeEvent.submitter?.value || 'draft'; setError(''); setMessage(''); setSaving(true);
     try {
-      const response = await fetch(`/api/executions/${execution.id}/paper-record`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, legs }) });
+      const submittedLegs = legs.map((leg) => ({
+        ...leg,
+        dispatchRecords: (leg.dispatches || []).map((dispatch) => ({
+          dispatchId: Number(dispatch.id || dispatch.dispatchId),
+          fuelLiters: dispatch.fuelLiters ?? '',
+          mileageOwner: leg.mileageDispatchLegId != null && Number(leg.mileageDispatchLegId) === Number(dispatch.dispatchLegId),
+        })),
+      }));
+      const response = await fetch(`/api/executions/${execution.id}/paper-record`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, legs: submittedLegs }) });
       const result = await response.json().catch(() => ({})); if (!response.ok) throw new Error(result.message || '儲存執行單失敗');
       setMessage(action === 'complete' ? '執行單已完成結案' : '紙本資料已儲存'); await onSaved(result, action); if (execution.status === 'completed') setIsEditing(false);
     } catch (failure) { setError(failure.message || '儲存執行單失敗'); } finally { setSaving(false); }
@@ -550,18 +589,33 @@ function ExecutionPaperDetail({ execution, vehicles, persons, onSaved, canComple
     <div className="panel-heading"><div><p className="panel-kicker">EXECUTION DETAILS</p><h2 id="execution-detail-title">執行單 {execution.executionNo} <StatusBadge status={execution.status} /></h2><p>依紙本資料回填本次執行內容。</p></div><button className="icon-button" type="button" aria-label="關閉執行單完整內容" onClick={onCancel}><X size={18} /></button></div>
     <div className="execution-detail-dispatches"><strong>關聯派車單</strong><div className="execution-dispatch-links">{linkedDispatches.map((dispatch) => <button className="trip-action-button execution-dispatch-button" type="button" key={dispatch.id || dispatch.dispatchId} onClick={() => setSelectedDispatch(dispatch)}>{dispatch.requestNo || `派車單 #${dispatch.id || dispatch.dispatchId}`}</button>)}</div></div>
     {execution.notes && <p className="form-notice execution-notes"><strong>執行單備註</strong>{execution.notes}</p>}
+    {isEditing && <p className="mileage-context">本趟交通費輸入一次，系統會平均分攤給本趟關聯派車單（無費用填 0）；里程只指定一張派車單，加油公升數填在實際加油所屬派車單。</p>}
     <form className="execution-paper-form" onSubmit={submit}>
       {legs.map((leg) => {
         const linkedDispatches = leg.dispatches || [];
         return <Fragment key={leg.id}><section className="execution-leg-sheet"><div className="table-responsive"><table className="execution-paper-table"><tbody>
           <tr><th scope="row">車輛</th><td>{isEditing ? <select className="form-select" value={leg.vehicleId || ''} onChange={(event) => update(leg.id, 'vehicleId', event.target.value)}><option value="">選擇車輛</option>{vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no}</option>)}</select> : leg.plateNo || '—'}</td></tr>
           <tr><th scope="row">駕駛</th><td>{isEditing ? <select className="form-select" value={leg.driverPersonId || ''} onChange={(event) => update(leg.id, 'driverPersonId', event.target.value)}><option value="">選擇駕駛</option>{persons.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select> : leg.driverName || '—'}</td></tr>
-          {updateField(leg, 'actualTime', '實際執行時間', 'text', { placeholder: '例如：08:15–09:40', maxLength: 120 })}
+          {updateField(leg, 'actualTime', '起訖時間', 'text', { placeholder: '例如：08:15–09:40', maxLength: 120 })}
           {updateField(leg, 'startMileage', '出車里程', 'number', { min: 0, step: 1, inputMode: 'numeric' })}{updateField(leg, 'endMileage', '還車里程', 'number', { min: 0, step: 1, inputMode: 'numeric' })}
-          {updateField(leg, 'fuelLiters', '加油（公升）', 'number', { min: 0, step: '0.01' })}{updateField(leg, 'transportFee', '交通費（元）', 'number', { min: 0, step: 1 })}
-          {updateField(leg, 'overtimeHours', '加班時數', 'number', { min: 0, step: '0.25' })}{updateField(leg, 'overtimeTime', '加班時間', 'text', { placeholder: '例如：18:30–19:15', maxLength: 120 })}
+          {updateField(leg, 'transportFee', '本趟交通費總額（元）', 'number', { min: 0, step: '0.01' })}
           <tr><th scope="row">地點</th><td><DispatchLocationDisplay dispatches={leg.dispatches} /></td></tr>
-        </tbody></table></div></section></Fragment>;
+        </tbody></table></div>
+        <div className="table-responsive execution-dispatch-costs"><table className="data-table full-table"><thead><tr><th>派車單／住民</th><th>共乘1（去程）</th><th>共乘2（回程）</th><th>本張分攤交通費（元）</th><th>里程歸屬</th><th>加油（公升）</th></tr></thead><tbody>
+          {linkedDispatches.map((dispatch) => {
+            const isOutbound = Number(leg.slotNo || (leg.legType === 'return' ? 2 : 1)) === 1;
+            const passengers = getSharedResidentNames(leg, dispatch.id || dispatch.dispatchId);
+            return <tr key={dispatch.id || dispatch.dispatchId}>
+              <td><strong>{dispatch.requestNo || `派車單 #${dispatch.id || dispatch.dispatchId}`}</strong><span className="secondary-cell">{getSharedResidentNames({ dispatches: [dispatch] }) || '未提供住民'}</span></td>
+              <td>{isEditing && isOutbound ? passengers || '—' : isOutbound ? passengers || '—' : '—'}</td>
+              <td>{isEditing && !isOutbound ? passengers || '—' : !isOutbound ? passengers || '—' : '—'}</td>
+              <td>{isEditing ? (feeShareFor(leg, dispatch) ?? '—') : dispatch.transportFee == null ? '—' : dispatch.transportFee}</td>
+              <td>{isEditing ? <input type="radio" name={`mileage-owner-${leg.id}`} aria-label={`${dispatch.requestNo || '派車單'}里程歸屬`} checked={leg.mileageDispatchLegId != null && Number(leg.mileageDispatchLegId) === Number(dispatch.dispatchLegId)} onChange={() => update(leg.id, 'mileageDispatchLegId', dispatch.dispatchLegId)} /> : leg.mileageDispatchLegId != null && Number(leg.mileageDispatchLegId) === Number(dispatch.dispatchLegId) ? '本趟里程' : '—'}</td>
+              <td>{isEditing ? <input className="form-control" type="number" min="0" step="0.01" value={dispatch.fuelLiters ?? ''} aria-label={`${dispatch.requestNo || '派車單'}加油公升數`} onChange={(event) => updateDispatch(leg.id, dispatch.id || dispatch.dispatchId, { fuelLiters: event.target.value })} /> : dispatch.fuelLiters == null ? '—' : dispatch.fuelLiters}</td>
+            </tr>;
+          })}
+        </tbody></table></div>
+        </section></Fragment>;
       })}
       {error && <div className="form-error" role="alert"><CircleAlert size={16} />{error}</div>}{message && <div className="success-bar" role="status"><Check size={16} />{message}</div>}
       <div className="execution-detail-actions">{execution.status === 'completed' && !isEditing && <button className="trip-action-button" type="button" onClick={() => { setMessage(''); setIsEditing(true); }}><Pencil size={15} />編輯</button>}{isEditing && <button className="trip-action-button" type="submit" value="draft" disabled={saving}><Check size={15} />{saving ? '儲存中…' : '儲存'}</button>}{isEditing && canComplete && <button className="primary-action complete-execution-action" type="submit" value="complete" disabled={saving}>{saving ? '儲存中…' : '儲存並完成執行單'}</button>}<button className="trip-action-button" type="button" onClick={onCancel}>關閉</button>{canVoid && <button className="trip-action-button return-action" type="button" onClick={onVoid}>取消執行單</button>}</div>
@@ -1079,12 +1133,12 @@ function App() {
   async function submitExecution(event) {
     event.preventDefault(); setDispatchError('');
     if (!executionEditingId) {
-      if (!executionCreateForm.dispatchIds.length) { setDispatchError('請至少選擇一張派車單。'); return; }
-      if (executionCreateForm.dispatchIds.length > 2) { setDispatchError('每張執行單最多只能關聯兩張派車單。'); return; }
-      const selectedDispatches = executionCreateCandidates.filter((candidate) => executionCreateForm.dispatchIds.includes(String(candidate.id)));
+      if (!executionCreateForm.dispatchLegIds.length) { setDispatchError('請至少選擇一張派車單行程。'); return; }
+      const selectedDispatches = executionCreateCandidates.filter((candidate) => executionCreateForm.dispatchLegIds.includes(String(candidate.id)));
       const firstDispatch = selectedDispatches[0];
-      if (selectedDispatches.length !== executionCreateForm.dispatchIds.length) { setDispatchError('選取的派車單資料已變更，請重新選擇。'); return; }
+      if (selectedDispatches.length !== executionCreateForm.dispatchLegIds.length) { setDispatchError('選取的派車單行程資料已變更，請重新選擇。'); return; }
       if (new Set(selectedDispatches.map((dispatch) => dispatch.scheduledDate)).size > 1) { setDispatchError('同一筆執行單只能關聯同一天的派車單。'); return; }
+      if (selectedDispatches.some((dispatch) => dispatch.legType !== executionCreateForm.legType)) { setDispatchError('同一筆執行單只能關聯相同方向的派車行程。'); return; }
       const vehicleId = executionCreateForm.vehicleId || firstDispatch.vehicleId;
       if (!vehicleId) { setDispatchError('請選擇執行車輛。'); return; }
       try {
@@ -1092,7 +1146,7 @@ function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            dispatchIds: selectedDispatches.map((dispatch) => Number(dispatch.id)),
+            dispatchLegIds: selectedDispatches.map((dispatch) => dispatch.dispatchLegId),
             vehicleId: Number(vehicleId),
             driverPersonId: executionCreateForm.driverPersonId ? Number(executionCreateForm.driverPersonId) : null,
           }),
@@ -1401,7 +1455,7 @@ function App() {
     } else if (type === 'medical-institution') {
       setEntityForm({ name: record.name || '' });
     } else if (type === 'vehicle') {
-      setEntityForm({ plateNo: record.plate_no || '', vehicleType: vehicleTypeOptions.includes(record.vehicle_type) ? record.vehicle_type : '', seats: String(record.seats || '') });
+      setEntityForm({ plateNo: record.plate_no || '', vehicleType: vehicleTypeOptions.includes(record.vehicle_type) ? record.vehicle_type : '', seats: String(record.seats || ''), status: record.status || 'available' });
     } else {
       setEntityForm({ username: record.username || '', email: record.email || '', password: '', roleIds: (record.role_ids || []).map(String), personId: record.person_id ? String(record.person_id) : '' });
     }
@@ -1567,34 +1621,40 @@ function App() {
   const completedTrips = executions.filter((execution) => execution.status === 'completed');
   const requestsById = new Map(requests.map((request) => [Number(request.id), request]));
   const executionCreateCandidates = dispatches
-    .filter((dispatch) => ['assigned', 'in_progress'].includes(dispatch.dispatchStatus || dispatch.tripStatus) && (dispatch.legs || []).length)
-    .map((dispatch) => {
-      const firstLeg = dispatch.legs.find((leg) => leg.legType === 'outbound') || dispatch.legs[0];
-      const scheduledStartTime = dispatch.scheduledStartTime || firstLeg.scheduledStartTime;
-      return {
-        ...dispatch,
-        id: String(dispatch.id),
-        dispatchId: dispatch.id,
-        requestNo: dispatch.request_no,
-        residentNames: [...new Set((dispatch.legs || []).flatMap((leg) => leg.requests || [])
+    .flatMap((dispatch) => (dispatch.legs || [])
+      .filter((leg) => ['assigned', 'in_progress'].includes(dispatch.dispatchStatus || dispatch.tripStatus)
+        && !(leg.executionLinks || []).some((link) => link.active))
+      .map((leg) => {
+        const scheduledStartTime = leg.scheduledStartTime;
+        const residentNames = [...new Set((leg.requests || [])
           .map((request) => {
             const details = requestsById.get(Number(request.id));
             return details?.residentName || details?.resident_name || details?.passengerName || details?.passenger_name;
           })
-          .filter(Boolean))].join('、'),
-        driverId: dispatch.driverPersonId,
-        scheduledStartTime,
-        scheduledEndTime: dispatch.scheduledEndTime || firstLeg.scheduledEndTime,
-        scheduledDate: getTaipeiDocumentDateTime(scheduledStartTime).date,
-        destination: [...new Set((dispatch.legs || []).map((leg) => leg.destination).filter(Boolean))].join(' / '),
-      };
-    })
+          .filter(Boolean))].join('、');
+        return {
+          id: String(leg.id),
+          dispatchLegId: Number(leg.id),
+          dispatchId: Number(dispatch.id),
+          requestNo: dispatch.request_no,
+          legType: leg.legType,
+          residentNames,
+          vehicleId: dispatch.vehicleId,
+          driverId: dispatch.driverPersonId,
+          scheduledStartTime,
+          scheduledEndTime: leg.scheduledEndTime,
+          scheduledDate: getTaipeiDocumentDateTime(scheduledStartTime).date,
+          destination: leg.destination || '',
+          executionLinks: leg.executionLinks || [],
+        };
+      }))
     .filter((dispatch) => Boolean(dispatch.scheduledDate))
-    .sort((first, second) => first.scheduledDate.localeCompare(second.scheduledDate) || String(first.requestNo).localeCompare(String(second.requestNo), 'zh-TW'));
-  const selectedExecutionDispatches = executionCreateCandidates.filter((dispatch) => executionCreateForm.dispatchIds.includes(String(dispatch.id)));
+    .sort((first, second) => first.scheduledDate.localeCompare(second.scheduledDate)
+      || String(first.requestNo).localeCompare(String(second.requestNo), 'zh-TW')
+      || String(first.legType).localeCompare(String(second.legType)));
+  const selectedExecutionDispatches = executionCreateCandidates.filter((dispatch) => executionCreateForm.dispatchLegIds.includes(String(dispatch.id)));
   const selectedExecutionFirstDispatch = selectedExecutionDispatches[0];
-  const selectedExecutionDate = selectedExecutionFirstDispatch?.scheduledDate || '';
-  const executionCreateCandidateDates = [...new Set(executionCreateCandidates.map((dispatch) => dispatch.scheduledDate))];
+  const selectedExecutionDate = executionCreateForm.date;
   const filteredExecutions = executions.filter((execution) => {
     const legs = execution.legs || [];
     const dispatchNumbers = legs.flatMap((leg) => (leg.dispatches || []).flatMap((item) => item.requestNumbers || [item.requestNo])).filter(Boolean).join(' ');
@@ -1678,6 +1738,17 @@ function App() {
   const openMasterListDetail = (list) => { setSearch(''); setMasterListDetail(list); };
   const sharedMileageRepresentatives = getSharedLegMileageRepresentatives(executions);
   const uniqueJoined = (values) => [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))].join('、');
+  const approvedOvertimeHoursByExecutionDispatch = new Map();
+  for (const overtime of driverOvertime.filter((row) => row.status === 'approved' && row.dispatch_id != null)) {
+    const key = `${Number(overtime.execution_id)}:${Number(overtime.dispatch_id)}`;
+    approvedOvertimeHoursByExecutionDispatch.set(key, (approvedOvertimeHoursByExecutionDispatch.get(key) || 0) + Number(overtime.hours || 0));
+  }
+  const scheduledTimeRange = (start, end) => {
+    if (!start || !end) return '';
+    const startValue = getTaipeiDocumentDateTime(start);
+    const endValue = getTaipeiDocumentDateTime(end);
+    return `${startValue.time}–${endValue.time}`;
+  };
   const reportBaseRows = completedTrips.flatMap((execution) => (execution.legs || []).map((leg) => {
     const dispatchesForLeg = leg.dispatches || [];
     const reqs = [...new Map(dispatchesForLeg.flatMap((dispatch) => dispatch.requests || []).map((request) => [Number(request.id), { ...requestsById.get(Number(request.id)), ...request }])).values()];
@@ -1689,20 +1760,40 @@ function App() {
     const dispatchDetails = dispatchesForLeg.map((dispatch) => {
       const dispatchRequests = dispatch.requests || [];
       const dispatchLocations = getDispatchLocationDetails([dispatch]);
+      const requestCategory = dispatchRequests[0]?.requestCategory || dispatchRequests[0]?.request_category || '';
+      const isOfficialBusiness = requestCategory === 'official_business';
+      const peerResidents = uniqueJoined(dispatchesForLeg
+        .filter((peer) => Number(peer.id || peer.dispatchId) !== Number(dispatch.id || dispatch.dispatchId))
+        .flatMap((peer) => (peer.requests || []).map((request) =>
+          request.residentName || request.resident_name || request.passengerName || request.passenger_name)));
+      const sharedResidents = uniqueJoined((leg.sharedExecutions || []).flatMap((shared) => shared.residentNames || []));
+      const carpoolNames = uniqueJoined([peerResidents, sharedResidents]);
+      const resident = uniqueJoined(dispatchRequests.map((request) =>
+        request.residentName || request.resident_name || request.passengerName || request.passenger_name));
+      const category = [...new Set(dispatchRequests.map((request) => {
+        const value = request.requestCategory || request.request_category;
+        return bookingCategoryLabels[value] || bookingCategoryLabels[request.purpose] || (bookingCategories.some(([, label]) => label === request.purpose) ? request.purpose : '');
+      }).filter(Boolean))].join('、');
       return {
         dispatchId: Number(dispatch.id),
         dispatchNo: dispatch.requestNo || dispatch.request_no || '',
-        resident: uniqueJoined(dispatchRequests.map((request) => request.residentName || request.resident_name || request.passengerName || request.passenger_name)),
+        dispatchLegId: Number(dispatch.dispatchLegId),
+        dispatchLegIds: (dispatch.dispatchLegIds || [dispatch.dispatchLegId]).map(Number).filter(Number.isInteger),
+        resident,
         unitNames: uniqueJoined(dispatchRequests.map((request) => request.unitName || request.unit_name)),
         caseNos: uniqueJoined(dispatchRequests.map((request) => request.caseNo || request.case_no)),
-        clinic: uniqueJoined(dispatchRequests.map((request) => request.medicalInstitutionName || request.medical_institution_name)),
-        reason: uniqueJoined(dispatchRequests.map((request) => request.businessReason || request.business_reason || request.purpose || request.reason)),
-        category: [...new Set(dispatchRequests.map((request) => {
-          const value = request.requestCategory || request.request_category || request.purpose;
-          return bookingCategoryLabels[value] || value;
-        }).filter(Boolean))].join('\u3001'),
-        location: uniqueJoined(dispatchLocations.map((location) => location.destination)),
+        clinic: isOfficialBusiness ? '' : uniqueJoined(dispatchRequests.map((request) => request.medicalInstitutionName || request.medical_institution_name)),
+        reason: isOfficialBusiness ? uniqueJoined(dispatchRequests.map((request) => request.businessReason || request.business_reason)) : '',
+        location: isOfficialBusiness ? uniqueJoined(dispatchLocations.map((location) => location.destination)) : '',
+        category,
         destinationChangeReason: uniqueJoined(dispatchLocations.map((location) => location.destinationChangeReason)),
+        scheduledTripTime: scheduledTimeRange(dispatch.scheduledStartTime, dispatch.scheduledEndTime),
+        coPassenger1: Number(leg.slotNo || (leg.legType === 'return' ? 2 : 1)) === 1 ? carpoolNames : '',
+        coPassenger2: Number(leg.slotNo || (leg.legType === 'return' ? 2 : 1)) === 2 ? carpoolNames : '',
+        mileage: dispatch.mileage == null ? null : Number(dispatch.mileage),
+        transportFee: dispatch.transportFee == null ? null : Number(dispatch.transportFee),
+        fuelLiters: dispatch.fuelLiters == null ? null : Number(dispatch.fuelLiters),
+        paperOvertime: approvedOvertimeHoursByExecutionDispatch.get(`${Number(execution.id)}:${Number(dispatch.id)}`) || 0,
       };
     });
     const drivers = leg.driverName || '';
@@ -1710,16 +1801,18 @@ function App() {
     const dispatchLocations = getDispatchLocationDetails(dispatchesForLeg);
     const route = uniqueJoined(dispatchLocations.map((location) => location.destination));
     const destinationChangeReason = uniqueJoined(dispatchLocations.map((location) => location.destinationChangeReason));
-    const tripTime = leg.actualTime || `${getTaipeiDocumentDateTime(leg.scheduledStartTime).time}–${getTaipeiDocumentDateTime(leg.scheduledEndTime).time}`;
+    const tripTime = leg.actualTime || scheduledTimeRange(leg.scheduledStartTime, leg.scheduledEndTime);
     const distance = leg.startMileage != null && leg.endMileage != null ? Math.max(0, Number(leg.endMileage) - Number(leg.startMileage)) : null;
     const sharedResidents = uniqueJoined((leg.sharedExecutions || []).flatMap((shared) => shared.residentNames || []));
     const slotNo = Number(leg.slotNo || (leg.legType === 'return' ? 2 : 1));
     const category = [...new Set(reqs.map((request) => {
       const value = request.requestCategory || request.request_category || request.purpose;
-      return bookingCategoryLabels[value] || value;
+      return bookingCategoryLabels[value] || (bookingCategories.some(([, label]) => label === value) ? value : '');
     }).filter(Boolean))].join('\u3001');
-    const clinic = uniqueJoined(reqs.map((request) => request.medicalInstitutionName || request.medical_institution_name));
-    const reason = uniqueJoined(reqs.map((request) => request.businessReason || request.business_reason || request.purpose || request.reason));
+    const officialBusiness = reqs.some((request) => (request.requestCategory || request.request_category) === 'official_business');
+    const clinic = officialBusiness ? '' : uniqueJoined(reqs.map((request) => request.medicalInstitutionName || request.medical_institution_name));
+    const reason = officialBusiness ? uniqueJoined(reqs.map((request) => request.businessReason || request.business_reason)) : '';
+    const location = officialBusiness ? route : '';
     return {
       id: `${execution.id}-${leg.id}`,
       executionId: execution.id,
@@ -1737,6 +1830,7 @@ function App() {
       drivers,
       plates,
       route,
+      location,
       destinationChangeReason,
       distance,
       mileage: distance,
@@ -1791,11 +1885,12 @@ function App() {
       drivers: row.driver_name || '',
       plates: uniqueJoined(driverRows.map((item) => item.plates)),
       route: linkedDispatch?.location || uniqueJoined(driverRows.map((item) => item.route)),
+      location: linkedDispatch?.location || uniqueJoined(driverRows.map((item) => item.location)),
       destinationChangeReason: linkedDispatch?.destinationChangeReason || uniqueJoined(driverRows.map((item) => item.destinationChangeReason)),
       category: linkedDispatch?.category || uniqueJoined(driverRows.map((item) => item.category)),
       clinic: linkedDispatch?.clinic || uniqueJoined(driverRows.map((item) => item.clinic)),
       reason: linkedDispatch?.reason || uniqueJoined(driverRows.map((item) => item.reason)),
-      tripTime: uniqueJoined(driverRows.map((item) => item.tripTime)),
+      tripTime: linkedDispatch?.scheduledTripTime || uniqueJoined(driverRows.map((item) => item.tripTime)),
       dispatchDetails: linkedDispatch ? [linkedDispatch] : [],
       overtimeTimeRange: `${formatClock(row.start_time)}–${formatClock(row.end_time)}`,
       date: String(row.work_date || '').slice(0, 10),
@@ -1809,18 +1904,18 @@ function App() {
       && (!overtimeFormDriverPersonId || Number(leg.driverPersonId) === Number(overtimeFormDriverPersonId))));
   const selectedOvertimeExecution = overtimeEligibleExecutions.find((execution) => String(execution.id) === driverOvertimeForm.executionId);
   const selectedOvertimeDispatchChoices = getExecutionDispatchChoices(selectedOvertimeExecution, overtimeFormDriverPersonId, driverOvertimeForm.workDate);
-  const reportLabels = { executionNo:'執行單號',slotNo:'執行單號',dispatchNos:'派車單號',unitNames:'單位',date:'用車日期',tripTime:'起訖時間',category:'類別',caseNos:'案號',names:'住民',clinic:'醫療院所',reason:'事由',route:'實際地點',destinationChangeReason:'地點異動原因',coPassenger1:'共乘1',coPassenger2:'共乘2',drivers:'駕駛',plates:'車號',mileage:'里程數',fee:'交通費',fuel:'加油數',paperOvertime:'加班時數',hours:'加班時數',overtimeTimeRange:'起訖時間',dispatchNo1:'派車單1',resident1:'住民',clinic1:'醫療院所',reason1:'事由',location1:'地點',dispatchNo2:'派車單2',resident2:'住民',clinic2:'醫療院所',reason2:'事由',location2:'地點'};
+  const reportLabels = { executionNo:'執行單號',slotNo:'執行單號',dispatchNos:'派車單號',unitNames:'單位',date:'用車日期',tripTime:'起訖時間',category:'類別',caseNos:'案號',names:'住民',clinic:'醫療院所',reason:'事由',route:'地點',location:'地點',destinationChangeReason:'地點異動原因',coPassenger1:'共乘1',coPassenger2:'共乘2',drivers:'駕駛',plates:'車號',mileage:'里程數',fee:'交通費',fuel:'加油數',paperOvertime:'加班時數',hours:'加班時數',overtimeTimeRange:'加班起訖時間'};
   const reportColumns = Object.fromEntries(Object.entries({
-    execution:['executionNo','slotNo','dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','route','destinationChangeReason','coPassenger1','coPassenger2','drivers','plates','mileage','fee','fuel','paperOvertime'],
-    traffic:['executionNo','slotNo','dispatchNos','unitNames','date','tripTime','category','caseNos','names','clinic','route','destinationChangeReason','coPassenger1','coPassenger2','fee'],
-    overtime:['dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','route','destinationChangeReason','drivers','hours','overtimeTimeRange'],
-    driver:['executionNo','drivers','date','tripTime','dispatchNo1','resident1','clinic1','reason1','location1','dispatchNo2','resident2','clinic2','reason2','location2','mileage','paperOvertime'],
+    execution:['dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','location','coPassenger1','coPassenger2','drivers','plates','mileage','fee','fuel','paperOvertime'],
+    traffic:['dispatchNos','unitNames','date','tripTime','category','caseNos','names','clinic','coPassenger1','coPassenger2','fee'],
+    overtime:['dispatchNos','unitNames','date','tripTime','category','caseNos','names','clinic','reason','location','drivers','hours','overtimeTimeRange'],
+    driver:['executionNo','drivers','date','tripTime','dispatchNos','caseNos','names','clinic','reason','location','fee'],
   }).map(([name,keys])=>[name,keys.map((key)=>({header:reportLabels[key],key}))]));
   const reportSections = [
     { key: 'execution', title: '派車單執行總表', rows: reportRowsFor('execution'), columns: reportColumns.execution, summaryKeys: ['executionNo', 'slotNo', 'unitNames', 'date', 'names', 'drivers', 'plates', 'mileage'], description: '查看已完成派車的執行資料。' },
     { key: 'traffic', title: '交通費清冊', rows: reportRowsFor('traffic').filter((row) => row.hasTrafficFee || row.fee > 0), columns: reportColumns.traffic, summaryKeys: ['executionNo', 'slotNo', 'unitNames', 'date', 'names'], description: '查看派車交通費資料。' },
     { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['dispatchNos', 'unitNames', 'date', 'names', 'drivers'], description: '僅列入已核准的加班資料。' },
-    { key: 'driver', title: '駕駛執行清冊', rows: driverReportRowsFor(), columns: reportColumns.driver, summaryKeys: ['executionNo', 'drivers', 'date', 'dispatchNo1', 'dispatchNo2', 'mileage'], description: '查看駕駛執行派車的清冊。' },
+    { key: 'driver', title: '駕駛執行清冊', rows: driverReportRowsFor(), columns: reportColumns.driver, summaryKeys: ['executionNo', 'drivers', 'date', 'dispatchNos', 'fee'], description: '查看駕駛執行派車的清冊。' },
   ];
   const currentDate = formatRocDate(getTaipeiDocumentDateTime(new Date()).date);
   if (['/book', '/booking'].includes(window.location.pathname)) return <PublicBookingForm />;
@@ -2057,8 +2152,13 @@ function App() {
                 <Metric label="全部派車單" value={loading ? '—' : dashboard?.requestSummary?.total ?? requests.length} note="累計派車單" icon={CalendarDays} tone="tone-coral" />
                 <Metric label="待處理派車單" value={loading ? '—' : waitingRequests.length} note="等待調度安排" icon={Clock3} tone="tone-yellow" trend={waitingRequests.length ? '需要留意' : ''} />
                 <Metric label="執行中派車" value={loading ? '—' : activeTrips.length} note="已派車或行程中" icon={Truck} tone="tone-green" />
-                <Metric label="可用車輛" value={loading ? '—' : dashboard?.availableVehicles ?? 0} note={`車輛總數 ${dashboard?.totalVehicles ?? 0} 輛 · 點擊查看車隊概況`} icon={CarFront} tone="tone-blue" onClick={() => setFleetExpanded((current) => !current)} expanded={fleetExpanded}>
-                  {fleetExpanded && <span className="fleet-card-breakdown"><span>派遣中 {dashboard?.dispatchSummary?.active ?? activeTrips.length}</span><span>行程已完成 {completedTrips.length}</span></span>}
+                <Metric label="可用車輛" value={loading ? '—' : dashboard?.availableVehicles ?? 0} note={`車隊共 ${dashboard?.totalVehicles ?? 0} 輛 · 點擊查看車隊點名`} icon={CarFront} tone="tone-blue" onClick={() => setFleetExpanded((current) => !current)} expanded={fleetExpanded}>
+                  {fleetExpanded && <span className="fleet-card-breakdown" aria-label="車隊車輛狀態">
+                    <span><i className="fleet-status-dot fleet-status-available" aria-hidden="true" />可用 {dashboard?.availableVehicles ?? 0}</span>
+                    <span><i className="fleet-status-dot fleet-status-in-use" aria-hidden="true" />派遣中 {dashboard?.inUseVehicles ?? 0}</span>
+                    <span><i className="fleet-status-dot fleet-status-maintenance" aria-hidden="true" />維修 {dashboard?.maintenanceVehicles ?? 0}</span>
+                    <span><i className="fleet-status-dot fleet-status-disabled" aria-hidden="true" />停用 {dashboard?.disabledVehicles ?? 0}</span>
+                  </span>}
                 </Metric>
             </section>
               <section className="overview-grid">
@@ -2164,6 +2264,12 @@ function App() {
                   <label className="form-field">
                     <span className="field-label">{'\u5ea7\u4f4d\u6578'} <b>*</b></span>
                     <input className="form-control" type="number" name="seats" value={vehicleForm.seats} onChange={(event) => setVehicleForm((current) => ({ ...current, seats: event.target.value }))} min="1" max="100" required />
+                  </label>
+                  <label className="form-field">
+                    <span className="field-label">車輛狀態</span>
+                    <select className="form-select" value={vehicleForm.status} onChange={(event) => setVehicleForm((current) => ({ ...current, status: event.target.value }))}>
+                      {vehicleStatusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
                   </label>
                   {vehicleMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{vehicleMessage.error}</div>}
                   {vehicleMessage.success && <div className="success-bar" role="status"><Check size={16} />{vehicleMessage.success}</div>}
@@ -2625,7 +2731,7 @@ function App() {
               {tripMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{tripMessage.error}</div>}
               {tripMessage.success && <div className="success-bar" role="status"><Check size={17} />{tripMessage.success}</div>}
               {canOperateFleet && (!executionDetailId || executionEditingId) && <section className="content-panel booking-panel">
-                <div className="panel-heading"><div><p className="panel-kicker">EXECUTION SHEET</p><h2>{executionEditingId ? '修改執行單' : '建立執行單'}</h2><p>可選擇當天尚未結案的派車單；每筆執行單最多關聯兩張。</p></div></div>
+                <div className="panel-heading"><div><p className="panel-kicker">EXECUTION SHEET</p><h2>{executionEditingId ? '修改執行單' : '建立執行單'}</h2><p>選擇日期與同方向的派車行程；同一趟共乘可關聯多張派車單，去程與回程分別建立。</p></div></div>
                 {dispatchError && <div className="form-error" role="alert"><CircleAlert size={16} />{dispatchError}</div>}
                 <form className="booking-form" onSubmit={submitExecution}>
                   {executionEditingId ? <div className="form-grid">
@@ -2638,34 +2744,35 @@ function App() {
                     })}
                     <label className="form-field form-field-wide"><span className="field-label">{'\u5099\u8a3b'}</span><input className="form-control" value={executionForm.notes} onChange={(event)=>setExecutionForm((current)=>({...current,notes:event.target.value}))} maxLength="500"/></label>
                   </div> : <div className="form-grid">
+                    <label className="form-field"><span className="field-label">用車日期 <b>*</b></span><RocDatePicker value={executionCreateForm.date} onChange={(date) => setExecutionCreateForm((current) => ({ ...current, date, dispatchLegIds: [], vehicleId: '', driverPersonId: '' }))} required ariaLabel="選擇執行單用車日期" /></label>
+                    <label className="form-field"><span className="field-label">行程方向 <b>*</b></span><select className="form-select" value={executionCreateForm.legType} onChange={(event) => setExecutionCreateForm((current) => ({ ...current, legType: event.target.value, dispatchLegIds: [], vehicleId: '', driverPersonId: '' }))}><option value="outbound">去程</option><option value="return">回程</option></select></label>
                     <fieldset className="form-field form-field-wide">
-                      <legend className="field-label">關聯派車單（同日最多兩張） <b>*</b></legend>
-                      {executionCreateCandidates.length ? <div className="master-options">{executionCreateCandidateDates.map((date) => <div className="execution-dispatch-date-group" key={date}>
-                        <strong>{formatRocDate(date)}</strong>
-                        {executionCreateCandidates.filter((candidate) => candidate.scheduledDate === date).map((candidate) => {
-                        const checked = executionCreateForm.dispatchIds.includes(String(candidate.id));
-                        const disabled = !checked && (executionCreateForm.dispatchIds.length >= 2 || Boolean(selectedExecutionDate && candidate.scheduledDate !== selectedExecutionDate));
-                        const linkedExecutionNumbers = [...new Set((candidate.legs || []).flatMap((leg) => (leg.executionLinks || []).filter((link) => link.active).map((link) => link.executionNo)).filter(Boolean))];
-                        return <label className="check-option" key={candidate.id}>
-                          <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => {
-                            const nextIds = event.target.checked
-                              ? [...executionCreateForm.dispatchIds, String(candidate.id)]
-                              : executionCreateForm.dispatchIds.filter((id) => id !== String(candidate.id));
-                            const first = executionCreateCandidates.find((dispatch) => nextIds.includes(String(dispatch.id)));
-                            setExecutionCreateForm((current) => ({
-                              ...current,
-                              dispatchIds: nextIds,
-                              vehicleId: first ? String(first.vehicleId || '') : '',
-                              driverPersonId: first ? String(first.driverId || '') : '',
-                            }));
-                          }} />
-                          <span>{candidate.requestNo || `派車單 #${candidate.dispatchId}`} · {candidate.residentNames || '未提供姓名'} · {candidate.destination || '未提供地點'} · {formatTaipeiInterval(candidate.scheduledStartTime, candidate.scheduledEndTime)}{linkedExecutionNumbers.length > 0 && <small className="execution-dispatch-history">已關聯執行單：{linkedExecutionNumbers.join('、')}</small>}</span>
-                        </label>;
-                      })}</div>)}</div> : <p className="mileage-context">目前沒有可建立執行單的未結案派車單。</p>}
+                      <legend className="field-label">關聯派車單行程 <b>*</b></legend>
+                      {executionCreateCandidates.some((candidate) => candidate.scheduledDate === selectedExecutionDate && candidate.legType === executionCreateForm.legType) ? <div className="master-options">
+                        {executionCreateCandidates.filter((candidate) => candidate.scheduledDate === selectedExecutionDate && candidate.legType === executionCreateForm.legType).map((candidate) => {
+                          const checked = executionCreateForm.dispatchLegIds.includes(String(candidate.id));
+                          const linkedExecutionNumbers = candidate.executionLinks.filter((link) => link.active).map((link) => link.executionNo).filter(Boolean);
+                          return <label className="check-option" key={candidate.id}>
+                            <input type="checkbox" checked={checked} onChange={(event) => {
+                              const nextIds = event.target.checked
+                                ? [...executionCreateForm.dispatchLegIds, String(candidate.id)]
+                                : executionCreateForm.dispatchLegIds.filter((id) => id !== String(candidate.id));
+                              const first = executionCreateCandidates.find((dispatch) => nextIds.includes(String(dispatch.id)));
+                              setExecutionCreateForm((current) => ({
+                                ...current,
+                                dispatchLegIds: nextIds,
+                                vehicleId: first ? String(first.vehicleId || '') : '',
+                                driverPersonId: first ? String(first.driverId || '') : '',
+                              }));
+                            }} />
+                            <span>{candidate.requestNo || `派車單 #${candidate.dispatchId}`} · {candidate.residentNames || '未提供姓名'} · {candidate.destination || '未提供地點'} · {formatTaipeiInterval(candidate.scheduledStartTime, candidate.scheduledEndTime)}{linkedExecutionNumbers.length > 0 && <small className="execution-dispatch-history">已關聯執行單：{linkedExecutionNumbers.join('、')}</small>}</span>
+                          </label>;
+                        })}
+                      </div> : <p className="mileage-context">所選日期目前沒有尚未建立執行單的{executionCreateForm.legType === 'outbound' ? '去程' : '回程'}派車行程。</p>}
                     </fieldset>
                     <label className="form-field"><span className="field-label">執行車輛 <b>*</b></span><select className="form-select" value={executionCreateForm.vehicleId || selectedExecutionFirstDispatch?.vehicleId || ''} onChange={(event) => setExecutionCreateForm((current) => ({ ...current, vehicleId: event.target.value }))} required><option value="">選擇車輛</option>{availableVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.plate_no} · {vehicle.seats} 人座</option>)}</select></label>
                     <label className="form-field"><span className="field-label">駕駛</span><select className="form-select" value={executionCreateForm.driverPersonId || selectedExecutionFirstDispatch?.driverId || ''} onChange={(event) => setExecutionCreateForm((current) => ({ ...current, driverPersonId: event.target.value }))}><option value="">沿用派車單指派駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>
-                    {selectedExecutionDispatches.length === 2 && (selectedExecutionDispatches.some((dispatch) => new Date(dispatch.scheduledStartTime).getTime() !== new Date(selectedExecutionDispatches[0].scheduledStartTime).getTime() || new Date(dispatch.scheduledEndTime).getTime() !== new Date(selectedExecutionDispatches[0].scheduledEndTime).getTime()) || selectedExecutionDispatches.some((dispatch) => Number(dispatch.vehicleId) !== Number(selectedExecutionFirstDispatch.vehicleId)) || selectedExecutionDispatches.some((dispatch) => Number(dispatch.driverId) !== Number(selectedExecutionFirstDispatch.driverId))) && <p className="mileage-context">所選派車單的時間、車輛或駕駛安排不同，請確認是否為同一趟共乘；仍由調度員決定是否建立。</p>}
+                    {selectedExecutionDispatches.length > 1 && (selectedExecutionDispatches.some((dispatch) => new Date(dispatch.scheduledStartTime).getTime() !== new Date(selectedExecutionDispatches[0].scheduledStartTime).getTime() || new Date(dispatch.scheduledEndTime).getTime() !== new Date(selectedExecutionDispatches[0].scheduledEndTime).getTime()) || selectedExecutionDispatches.some((dispatch) => Number(dispatch.vehicleId) !== Number(selectedExecutionFirstDispatch.vehicleId)) || selectedExecutionDispatches.some((dispatch) => Number(dispatch.driverId) !== Number(selectedExecutionFirstDispatch.driverId))) && <p className="mileage-context">所選派車行程的時間、車輛或駕駛安排不同，請確認是否為同一趟共乘；仍由調度員決定是否建立。</p>}
                   </div>}
                   <div className="inline-form-actions">{executionEditingId&&<button className="trip-action-button return-action" type="button" onClick={()=>{setExecutionEditingId(null);setExecutionForm(emptyExecutionForm());}}>取消修改</button>}<button className="primary-action" type="submit">{executionEditingId?'儲存修改':'建立執行單'}</button></div>
                 </form>
@@ -2912,6 +3019,7 @@ function App() {
                   <label className="form-field"><span className="field-label">車牌號碼 <b>*</b></span><input className="form-control" value={entityForm.plateNo || ''} onChange={(event) => setEntityForm((current) => ({ ...current, plateNo: event.target.value }))} maxLength="20" required /></label>
                   <label className="form-field"><span className="field-label">車種 <b>*</b></span><select className="form-select" value={entityForm.vehicleType || ''} onChange={(event) => setEntityForm((current) => ({ ...current, vehicleType: event.target.value }))} required><option value="">請重新分類車種</option>{vehicleTypeOptions.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
                   <label className="form-field"><span className="field-label">座位數 <b>*</b></span><input className="form-control" type="number" min="1" max="100" value={entityForm.seats || ''} onChange={(event) => setEntityForm((current) => ({ ...current, seats: event.target.value }))} required /></label>
+                  <label className="form-field"><span className="field-label">車輛狀態 <b>*</b></span><select className="form-select" value={entityForm.status || 'available'} onChange={(event) => setEntityForm((current) => ({ ...current, status: event.target.value }))} required>{vehicleStatusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
                 </>}
                 {editingRecord.type === 'account' && <>
                   <label className="form-field"><span className="field-label">帳號 <b>*</b></span><input className="form-control" value={entityForm.username || ''} onChange={(event) => setEntityForm((current) => ({ ...current, username: event.target.value }))} maxLength="60" required /></label>
