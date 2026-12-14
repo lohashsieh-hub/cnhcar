@@ -111,16 +111,11 @@ test('update trip status and create notification when trip starts and ends', asy
     .send({ tripStatus: 'in_progress' });
   assert.equal(missingStartMileage.status, 400);
 
-  const staleStartMileage = await request(app)
-    .post(`/api/dispatches/${dispatchRes.body.id}/execute`)
-    .send({ tripStatus: 'in_progress', startMileage: 10499 });
-  assert.equal(staleStartMileage.status, 409);
-
   const startRes = await request(app)
     .post(`/api/dispatches/${dispatchRes.body.id}/execute`)
     .send({
       tripStatus: 'in_progress',
-      startMileage: 10520,
+      startMileage: 10499,
       eventType: 'departed',
       message: '車輛已出發',
     });
@@ -128,7 +123,7 @@ test('update trip status and create notification when trip starts and ends', asy
   assert.equal(startRes.status, 201);
   assert.equal(startRes.body.tripStatus, 'in_progress');
   assert.equal(startRes.body.dispatchStatus, 'in_progress');
-  assert.equal(startRes.body.startMileage, 10520);
+  assert.equal(startRes.body.startMileage, 10499);
 
   const notificationRes = await request(app).get('/api/notifications');
   assert.equal(notificationRes.status, 200);
@@ -138,7 +133,7 @@ test('update trip status and create notification when trip starts and ends', asy
     .post(`/api/dispatches/${dispatchRes.body.id}/execute`)
     .send({
       tripStatus: 'completed',
-      endMileage: 10519,
+      endMileage: 10498,
       eventType: 'returned',
       message: '車輛已歸還',
     });
@@ -158,13 +153,13 @@ test('update trip status and create notification when trip starts and ends', asy
   assert.equal(completedRes.body.tripStatus, 'completed');
   assert.equal(completedRes.body.dispatchStatus, 'completed');
   assert.equal(completedRes.body.endMileage, 10545);
-  assert.equal(completedRes.body.distance, 25);
+  assert.equal(completedRes.body.distance, 46);
 
   const completedNotifications = await request(app).get('/api/notifications');
   assert.ok(completedNotifications.body.some((item) => item.message.includes('車輛已歸還')));
 });
 
-test('create an execution for up to two same-day active dispatch orders and reject completed orders', async () => {
+test('create an execution for up to two same-day active dispatch orders and allow mileage completion out of order', async () => {
   const unitRes = await request(app).post('/api/units').send({
     code: 'E-002',
     name: '執行單流程測試',
@@ -257,4 +252,34 @@ test('create an execution for up to two same-day active dispatch orders and reje
   });
   assert.equal(repeatedExecution.status, 400);
   assert.equal(repeatedExecution.body.message, '僅能將尚未結案且已安排的派車單加入執行單。');
+
+  const earlyDispatch = await createDispatch('較早執行單', '2026-12-22T08:00:00', '2026-12-22T09:00:00');
+  const lateDispatch = await createDispatch('較晚執行單', '2026-12-22T10:00:00', '2026-12-22T11:00:00');
+  const createSingleDispatchExecution = async (dispatchId) => request(app).post('/api/executions').send({
+    dispatchIds: [dispatchId],
+    vehicleId: vehicleRes.body.id,
+    driverPersonId: driverRes.body.id,
+  });
+  const earlyExecution = await createSingleDispatchExecution(earlyDispatch.id);
+  const lateExecution = await createSingleDispatchExecution(lateDispatch.id);
+  assert.equal(earlyExecution.status, 201);
+  assert.equal(lateExecution.status, 201);
+
+  const finishExecution = (execution, startMileage, endMileage) => request(app)
+    .put(`/api/executions/${execution.body.id}/paper-record`)
+    .send({
+      action: 'complete',
+      legs: [{
+        id: execution.body.legs[0].id,
+        vehicleId: vehicleRes.body.id,
+        driverPersonId: driverRes.body.id,
+        startMileage,
+        endMileage,
+      }],
+    });
+  const laterFinishedFirst = await finishExecution(lateExecution, 55510, 55519);
+  assert.equal(laterFinishedFirst.status, 200);
+  const earlierFinishedSecond = await finishExecution(earlyExecution, 55500, 55509);
+  assert.equal(earlierFinishedSecond.status, 200);
+  assert.equal(earlierFinishedSecond.body.legs[0].startMileage, 55500);
 });

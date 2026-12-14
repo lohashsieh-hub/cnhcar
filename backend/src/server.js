@@ -1789,24 +1789,6 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       if(sharedExecutionLegIds!=null&&(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length)){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
       normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedExecutionLegIds:(sharedExecutionLegIds||[]).map(Number)});
     }
-    const linkedDispatchIds=(await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[execution.id])).rows.map((row)=>Number(row.dispatch_id));
-    if (action==='complete') {
-      const latestByVehicle=new Map();
-      for (const leg of existing) {
-        const entry=normalized.get(Number(leg.id));
-        if (!latestByVehicle.has(Number(entry.vehicleId))) {
-          const latest=await client.query(`SELECT GREATEST(
-            COALESCE((SELECT MAX(GREATEST(COALESCE(el.start_mileage,0),COALESCE(el.end_mileage,0))) FROM execution_legs el JOIN executions e ON e.id=el.execution_id WHERE el.vehicle_id=$1 AND el.execution_id<>$2 AND e.status IN ('in_progress','completed')
-              AND NOT EXISTS (SELECT 1 FROM execution_leg_shares share_link WHERE (share_link.execution_leg_id=el.id AND share_link.shared_execution_leg_id=ANY($4::int[])) OR (share_link.shared_execution_leg_id=el.id AND share_link.execution_leg_id=ANY($4::int[])))),0),
-            COALESCE((SELECT MAX(GREATEST(COALESCE(d.start_mileage,0),COALESCE(d.end_mileage,0))) FROM dispatches d WHERE d.vehicle_id=$1 AND d.id<>ALL($3::int[])),0),
-            COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id=$1),0))::int AS mileage`,[entry.vehicleId,execution.id,linkedDispatchIds,existing.map((item)=>Number(item.id))]);
-          latestByVehicle.set(Number(entry.vehicleId),Number(latest.rows[0].mileage));
-        }
-        const prior=latestByVehicle.get(Number(entry.vehicleId));
-        if (entry.startMileage!==null && entry.startMileage<prior) { await client.query('ROLLBACK'); return res.status(409).json({message:`Departure mileage cannot be below the vehicle's latest recorded mileage (${prior}).`}); }
-        if(entry.endMileage!==null) latestByVehicle.set(Number(entry.vehicleId),entry.endMileage);
-      }
-    }
     for (const leg of existing) {
       const value=normalized.get(Number(leg.id));
       await client.query(`UPDATE execution_legs SET vehicle_id=$1,driver_person_id=$2,assigned_driver_name=CASE WHEN $2::int IS NOT NULL THEN NULL ELSE assigned_driver_name END,actual_assignment_confirmed=$3,start_mileage=$4,end_mileage=$5,fuel_liters=$6,transport_fee=$7,overtime_hours=$8,overtime_time=$9,co_passengers=$10,actual_time=$11,updated_at=NOW() WHERE id=$12`,[value.vehicleId,value.driverPersonId,value.assignmentConfirmed,value.startMileage,value.endMileage,value.fuelLiters,value.transportFee,value.overtimeHours,value.overtimeTime||null,value.vehicleType==='復康巴士'?value.coPassengers||null:null,value.actualTime||null,leg.id]);
@@ -2065,18 +2047,12 @@ app.post('/api/executions/:id/execute', requireRoles('admin','administrative_adm
     if (tripStatus==='in_progress' && current.status!=='assigned') { await client.query('ROLLBACK'); return res.status(409).json({ message: '只有尚未出車的執行單可以登錄出車。' }); }
     if (tripStatus==='completed' && current.status!=='in_progress') { await client.query('ROLLBACK'); return res.status(409).json({ message: '只有行程中的執行單可以登錄完成。' }); }
     const mileageValues=segmentMileages && typeof segmentMileages==='object' ? segmentMileages : segments.rows.length===1 ? { [segments.rows[0].leg_type]: tripStatus==='in_progress'?startMileage:endMileage } : {};
-    const linkedDispatchIds=await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1 AND eld.active=TRUE',[req.params.id]);
     for (const segment of segments.rows) {
       const reading=Number(mileageValues[segment.leg_type]);
       if (!Number.isSafeInteger(reading)||reading<0) { await client.query('ROLLBACK'); return res.status(400).json({ message: '里程必須為 0 或正整數。' }); }
       const priorValue=tripStatus==='completed' ? segment.start_mileage ?? (segments.rows.length===1 ? current.start_mileage : null) : null;
       const prior=priorValue==null ? null : Number(priorValue);
       if (tripStatus==='completed' && (prior==null||!Number.isSafeInteger(prior)||reading<prior)) { await client.query('ROLLBACK'); return res.status(400).json({ message: '需先登錄出車里程，還車里程不可小於出車里程。' }); }
-      const latest=await client.query(`SELECT GREATEST(
-        COALESCE((SELECT MAX(GREATEST(COALESCE(start_mileage,0),COALESCE(end_mileage,0))) FROM execution_legs el JOIN executions e ON e.id=el.execution_id WHERE el.vehicle_id=$1 AND el.execution_id<>$2 AND e.status IN ('in_progress','completed')),0),
-        COALESCE((SELECT MAX(GREATEST(COALESCE(start_mileage,0),COALESCE(end_mileage,0))) FROM dispatches WHERE vehicle_id=$1 AND id<>ALL($3::int[])),0),
-        COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id=$1),0))::int AS mileage`,[segment.vehicle_id,req.params.id,linkedDispatchIds.rows.map((row)=>Number(row.dispatch_id))]);
-      if (reading<Number(latest.rows[0].mileage)) { await client.query('ROLLBACK'); return res.status(409).json({message:`里程不可小於該車輛最近登錄的里程數（${latest.rows[0].mileage}）。`}); }
       await client.query(`UPDATE execution_legs SET start_mileage=CASE WHEN $1='in_progress' THEN $2 ELSE start_mileage END,end_mileage=CASE WHEN $1='completed' THEN $2 ELSE end_mileage END,updated_at=NOW() WHERE id=$3`,[tripStatus,reading,segment.id]);
     }
     const firstReading=Number(mileageValues[segments.rows[0].leg_type]);
@@ -2572,20 +2548,6 @@ app.post('/api/dispatches/:id/execute', requireRoles('admin', 'administrative_ad
       if (current.start_mileage !== null && current.start_mileage !== undefined && endMileage < current.start_mileage) {
         return res.status(400).json({ message: 'endMileage cannot be less than startMileage' });
       }
-    }
-
-    const latestMileageResult = await query(
-      `SELECT GREATEST(
-         COALESCE((SELECT MAX(start_mileage) FROM dispatches WHERE vehicle_id = $1 AND id != $2), 0),
-         COALESCE((SELECT MAX(end_mileage) FROM dispatches WHERE vehicle_id = $1 AND id != $2), 0),
-         COALESCE((SELECT MAX(mileage) FROM mileage_records WHERE vehicle_id = $1), 0)
-       )::int AS mileage`,
-      [Number(current.vehicle_id), Number(req.params.id)],
-    );
-    const latestMileage = latestMileageResult.rows[0].mileage;
-    const submittedMileage = tripStatus === 'in_progress' ? startMileage : endMileage;
-    if (submittedMileage < latestMileage) {
-      return res.status(409).json({ message: `里程數不可低於此車前次紀錄（${latestMileage} 公里）。` });
     }
 
     const statusMessage = message || (tripStatus === 'in_progress' ? '車輛已出發' : tripStatus === 'completed' ? '車輛已歸還' : '車輛狀態已更新');
