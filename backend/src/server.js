@@ -958,25 +958,27 @@ app.put('/api/driver-attendance/allowance', requireRoles('admin', 'administrativ
   } finally { client.release(); }
 });
 
-app.post('/api/driver-overtime', requireRoles('admin', 'driver'), async (req, res) => {
+app.post('/api/driver-overtime', requireRoles('admin', 'administrative_admin', 'driver'), async (req, res) => {
   const manager = canManageDriverRecords(req);
   const driverId = manager ? req.body?.driverPersonId : req.authUser.personId;
   const { overtimeType, workDate, startTime, endTime, hours, reason, executionId } = req.body || {};
+  const dispatchId = Number(req.body?.dispatchId);
   const numericHours = Number(hours);
-  if (!driverId || !executionId || !workDate || !startTime || !endTime || !String(reason || '').trim() || !driverOvertimeTypes.has(overtimeType)) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\uff0c\u4e26\u586b\u5beb\u99d5\u99db\u3001\u52a0\u73ed\u65e5\u671f\u8207\u8d77\u8fc4\u6642\u9593\u53ca\u4e8b\u7531\u3002' });
+  if (!driverId || !executionId || !Number.isInteger(dispatchId) || dispatchId < 1 || !workDate || !startTime || !endTime || !String(reason || '').trim() || !driverOvertimeTypes.has(overtimeType)) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3001\u95dc\u806f\u6d3e\u8eca\u55ae\uff0c\u4e26\u586b\u5beb\u99d5\u99db\u3001\u52a0\u73ed\u65e5\u671f\u8207\u8d77\u8fc4\u6642\u9593\u53ca\u4e8b\u7531\u3002' });
   if (!Number.isFinite(numericHours) || numericHours <= 0 || numericHours > 24) return res.status(400).json({ message: '\u52a0\u73ed\u6642\u6578\u5fc5\u9808\u5927\u65bc 0 \u4e14\u4e0d\u5f97\u8d85\u904e 24 \u5c0f\u6642\u3002' });
   if (String(endTime) <= String(startTime)) return res.status(400).json({ message: '\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002' });
   try {
     const person = await query(`SELECT p.id FROM persons p WHERE p.id=$1 AND p.status='active' AND ${driverEligibilitySql}`, [driverId]);
     if (!person.rows[0]) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u6709\u6548\u7684\u5728\u8077\u99d5\u99db\u3002' });
     const linkedExecution = await query(`SELECT e.id,
-        EXISTS (SELECT 1 FROM execution_legs el WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date) AS driver_matches,
-        (SELECT MIN(dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_id,
-        (SELECT COUNT(DISTINCT dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_count
-      FROM executions e WHERE e.id=$1 AND e.status='completed'`, [Number(executionId), Number(driverId), workDate]);
-    if (!linkedExecution.rows[0] || linkedExecution.rows[0].driver_matches !== true) return res.status(400).json({ message: '\u6240\u9078\u57f7\u884c\u55ae\u5fc5\u9808\u5df2\u5b8c\u6210\uff0c\u4e14\u5305\u542b\u8a72\u99d5\u99db\u5728\u52a0\u73ed\u65e5\u671f\u7684\u884c\u7a0b\u3002' });
+        EXISTS (SELECT 1 FROM execution_legs el
+          JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
+          JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+          WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date
+            AND dl.dispatch_id=$4) AS link_matches
+      FROM executions e WHERE e.id=$1 AND e.status='completed'`, [Number(executionId), Number(driverId), workDate, dispatchId]);
+    if (!linkedExecution.rows[0] || linkedExecution.rows[0].link_matches !== true) return res.status(400).json({ message: '\u6240\u9078\u6d3e\u8eca\u55ae\u5fc5\u9808\u96b8\u5c6c\u65bc\u8a72\u99d5\u99db\u7684\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3002' });
     const starts = `${workDate} ${startTime}:00`, ends = `${workDate} ${endTime}:00`;
-    const dispatchId = Number(linkedExecution.rows[0].dispatch_count) === 1 ? linkedExecution.rows[0].dispatch_id : null;
     const created = await query(`INSERT INTO driver_overtime_records (driver_person_id,dispatch_id,execution_id,work_date,start_time,end_time,hours,reason,overtime_type,created_by_account_id)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [driverId,dispatchId,Number(executionId),workDate,starts,ends,numericHours,String(reason).trim(),overtimeType,req.authUser.id]);
     res.status(201).json(created.rows[0]);
@@ -985,7 +987,8 @@ app.post('/api/driver-overtime', requireRoles('admin', 'driver'), async (req, re
 
 app.patch('/api/driver-overtime/:id/link', requireRoles('admin', 'administrative_admin'), async (req, res) => {
   const executionId = Number(req.body?.executionId);
-  if (!Number.isInteger(executionId) || executionId < 1) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u57f7\u884c\u55ae\u3002' });
+  const dispatchId = Number(req.body?.dispatchId);
+  if (!Number.isInteger(executionId) || executionId < 1 || !Number.isInteger(dispatchId) || dispatchId < 1) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u57f7\u884c\u55ae\u8207\u95dc\u806f\u6d3e\u8eca\u55ae\u3002' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -993,12 +996,13 @@ app.patch('/api/driver-overtime/:id/link', requireRoles('admin', 'administrative
     if (!overtime.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ message: '\u627e\u4e0d\u5230\u52a0\u73ed\u7d00\u9304\u3002' }); }
     const row = overtime.rows[0];
     const linked = await client.query(`SELECT e.id,
-        EXISTS (SELECT 1 FROM execution_legs el WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date) AS driver_matches,
-        (SELECT MIN(dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_id,
-        (SELECT COUNT(DISTINCT dl.dispatch_id) FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=e.id) AS dispatch_count
-      FROM executions e WHERE e.id=$1 AND e.status='completed' FOR UPDATE`, [executionId,row.driver_person_id,row.work_date]);
-    if (!linked.rows[0] || linked.rows[0].driver_matches !== true) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u6240\u9078\u57f7\u884c\u55ae\u5fc5\u9808\u5df2\u5b8c\u6210\uff0c\u4e14\u5305\u542b\u8a72\u99d5\u99db\u5728\u52a0\u73ed\u65e5\u671f\u7684\u884c\u7a0b\u3002' }); }
-    const dispatchId = Number(linked.rows[0].dispatch_count) === 1 ? linked.rows[0].dispatch_id : null;
+        EXISTS (SELECT 1 FROM execution_legs el
+          JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
+          JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+          WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date
+            AND dl.dispatch_id=$4) AS link_matches
+      FROM executions e WHERE e.id=$1 AND e.status='completed' FOR UPDATE`, [executionId,row.driver_person_id,row.work_date,dispatchId]);
+    if (!linked.rows[0] || linked.rows[0].link_matches !== true) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u6240\u9078\u6d3e\u8eca\u55ae\u5fc5\u9808\u96b8\u5c6c\u65bc\u8a72\u99d5\u99db\u7684\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3002' }); }
     const updated = await client.query('UPDATE driver_overtime_records SET execution_id=$1,dispatch_id=$2,updated_at=NOW() WHERE id=$3 RETURNING *', [executionId,dispatchId,req.params.id]);
     await client.query('COMMIT');
     res.json(updated.rows[0]);

@@ -6,10 +6,12 @@ import {
   buildDriverReportRows,
   deduplicateSharedLegMileages,
   getDispatchLocationDetails,
+  getOvertimeDispatchDetail,
   getReportExportColumns,
   getReportExportRows,
   getSharedLegMileageRepresentatives,
   getSharedLegMileageGroup,
+  mergeDispatchOrderReportRows,
   reportExportColumns,
 } from './executionReport.js';
 
@@ -53,6 +55,35 @@ test('keeps a solo dispatch as one row without carpool passengers', () => {
   assert.equal(rows.length, 1);
   assert.deepEqual([rows[0].coPassenger1, rows[0].coPassenger2], ['', '']);
   assert.deepEqual([rows[0].mileage, rows[0].fee], [7, 50]);
+});
+
+test('merges repeated dispatch rows and adds mileage while preserving shared zero rows', () => {
+  const firstExecutionRows = buildDispatchOrderReportRows([{ legId: 1, distance: 9, fee: 100, dispatchDetails: [
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲' },
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙' },
+    ] }]).map((row) => ({ ...row, tripTime: '08:30–09:05' }));
+  const secondExecutionRows = buildDispatchOrderReportRows([{ legId: 2, distance: 10, fee: 100, dispatchDetails: [
+      { dispatchId: 1, dispatchNo: 'A115-0001', resident: '甲' },
+      { dispatchId: 2, dispatchNo: 'A115-0002', resident: '乙' },
+    ] }]).map((row) => ({ ...row, tripTime: '09:38–10:13' }));
+  const merged = mergeDispatchOrderReportRows([...firstExecutionRows, ...secondExecutionRows]);
+  assert.equal(merged.length, 2);
+  assert.deepEqual(merged.map((row) => [row.dispatchNos, row.mileage]), [
+    ['A115-0001', 19],
+    ['A115-0002', 0],
+  ]);
+  assert.deepEqual(merged.map((row) => row.fee), [200, 0]);
+  assert.equal(merged[0].tripTime, '08:30–09:05、09:38–10:13');
+});
+
+test('selects only the overtime-linked dispatch and leaves ambiguous links unmatched', () => {
+  const dispatches = [
+    { dispatchId: 1, dispatchNo: 'A115-0001' },
+    { dispatchId: 2, dispatchNo: 'A115-0002' },
+  ];
+  assert.equal(getOvertimeDispatchDetail({ dispatch_id: 2 }, dispatches), dispatches[1]);
+  assert.equal(getOvertimeDispatchDetail({ dispatch_id: null }, dispatches), null);
+  assert.equal(getOvertimeDispatchDetail({ dispatch_id: null }, dispatches.slice(0, 1)), dispatches[0]);
 });
 
 test('uses linked dispatch locations and only includes recorded correction reasons', () => {

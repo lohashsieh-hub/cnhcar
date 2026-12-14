@@ -8,10 +8,10 @@ test.before(async () => {
   process.env.NODE_ENV = 'test';
   await initDb();
   await query('DELETE FROM notifications');
+  await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
   await query('DELETE FROM driver_leave_requests');
-  await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM executions');
   await query('DELETE FROM accounts');
@@ -24,10 +24,10 @@ test.before(async () => {
 test.after(async () => {
   await logoutTestAdminSession(app);
   await query('DELETE FROM notifications');
+  await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM dispatches');
   await query('DELETE FROM travel_requests');
   await query('DELETE FROM driver_leave_requests');
-  await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM driver_leave_allowances');
   await query('DELETE FROM executions');
   await query('DELETE FROM accounts');
@@ -244,6 +244,34 @@ test('create an execution for up to two same-day active dispatch orders and allo
     legs: [{ id: sharedExecution.body.legs[0].id, vehicleId: vehicleRes.body.id, driverPersonId: driverRes.body.id }],
   });
   assert.equal(completed.status, 200);
+
+  const overtimeForFirstDispatch = await request(app).post('/api/driver-overtime').send({
+    driverPersonId: driverRes.body.id,
+    overtimeType: '平日加班',
+    workDate: '2026-12-20',
+    startTime: '11:30',
+    endTime: '12:00',
+    hours: 0.5,
+    reason: '接送甲住民加班',
+    executionId: sharedExecution.body.id,
+    dispatchId: firstDispatch.id,
+  });
+  assert.equal(overtimeForFirstDispatch.status, 201, JSON.stringify(overtimeForFirstDispatch.body));
+  assert.equal(overtimeForFirstDispatch.body.dispatch_id, firstDispatch.id);
+  assert.equal(overtimeForFirstDispatch.body.execution_id, sharedExecution.body.id);
+
+  const overtimeForUnlinkedDispatch = await request(app).post('/api/driver-overtime').send({
+    driverPersonId: driverRes.body.id,
+    overtimeType: '平日加班',
+    workDate: '2026-12-20',
+    startTime: '11:30',
+    endTime: '12:00',
+    hours: 0.5,
+    reason: '測試不相符派車單',
+    executionId: sharedExecution.body.id,
+    dispatchId: nextDayDispatch.id,
+  });
+  assert.equal(overtimeForUnlinkedDispatch.status, 400);
 
   const repeatedExecution = await request(app).post('/api/executions').send({
     dispatchIds: [firstDispatch.id],

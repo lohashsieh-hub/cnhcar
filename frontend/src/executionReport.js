@@ -190,6 +190,55 @@ export function buildDispatchOrderReportRows(rows) {
   });
 }
 
+export function mergeDispatchOrderReportRows(rows) {
+  const grouped = new Map();
+  rows.forEach((row, index) => {
+    const key = row.dispatchOrderId == null ? `row-${index}` : String(row.dispatchOrderId);
+    const group = grouped.get(key) || [];
+    group.push(row);
+    grouped.set(key, group);
+  });
+
+  const mergeText = (values) => [...new Set(values
+    .flatMap((value) => String(value || '').split('、'))
+    .map((value) => value.trim())
+    .filter(Boolean))].join('、');
+  const sum = (group, key) => {
+    const values = group.map((row) => row[key]).filter((value) => value != null && value !== '').map(Number).filter(Number.isFinite);
+    return values.length ? values.reduce((total, value) => total + value, 0) : null;
+  };
+  const textFields = [
+    'executionNo', 'dispatchNos', 'unitNames', 'tripTime', 'caseNos', 'names', 'drivers', 'plates',
+    'route', 'destinationChangeReason', 'category', 'clinic', 'reason', 'coPassenger1', 'coPassenger2',
+    'keywordText',
+  ];
+
+  return [...grouped.values()].map((group) => {
+    const row = { ...group[0] };
+    for (const field of textFields) row[field] = mergeText(group.map((item) => item[field]));
+    for (const field of ['mileage', 'fee', 'fuel', 'paperOvertime']) row[field] = sum(group, field);
+    row.distance = row.mileage;
+    row.hasTrafficFee = group.some((item) => item.hasTrafficFee) || Number(row.fee) > 0;
+    row.mileageDeduplicated = false;
+    row.dispatchDetails = [...new Map(group.flatMap((item) => item.dispatchDetails || [])
+      .map((dispatch) => [String(dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo), dispatch])).values()];
+    row.legs = [...new Map(group.flatMap((item) => item.legs || []).map((leg) => [Number(leg.id), leg])).values()];
+    return row;
+  });
+}
+
+export function getOvertimeDispatchDetail(overtime, dispatchDetails) {
+  const uniqueDetails = [...new Map(dispatchDetails.map((dispatch) => [
+    String(dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo),
+    dispatch,
+  ])).values()];
+  const dispatchId = Number(overtime.dispatch_id);
+  if (Number.isInteger(dispatchId) && dispatchId > 0) {
+    return uniqueDetails.find((dispatch) => Number(dispatch.dispatchId ?? dispatch.id) === dispatchId) || null;
+  }
+  return uniqueDetails.length === 1 ? uniqueDetails[0] : null;
+}
+
 export function buildDriverReportRows(rows) {
   const reportRows = rows.map((row) => {
     const dispatchDetails = [...(row.dispatchDetails || [])]

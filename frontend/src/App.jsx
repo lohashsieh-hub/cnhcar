@@ -42,7 +42,7 @@ import {
   parseTaipeiInstant,
   selectCalendarDispatches,
 } from './dispatchCalendar.js';
-import { applyDriverReportMileage, buildDispatchOrderReportRows, buildDriverReportRows, deduplicateSharedLegMileages, getDispatchLocationDetails, getReportExportColumns, getReportExportRows, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, reportExportColumns } from './executionReport.js';
+import { applyDriverReportMileage, buildDispatchOrderReportRows, buildDriverReportRows, deduplicateSharedLegMileages, getDispatchLocationDetails, getOvertimeDispatchDetail, getReportExportColumns, getReportExportRows, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, mergeDispatchOrderReportRows, reportExportColumns } from './executionReport.js';
 import { sortMedicalInstitutions } from './medicalInstitutionSort.js';
 import dispatchPrintLayout from './dispatch-template-layout.json';
 const navigation = [
@@ -219,8 +219,21 @@ const emptyExecutionSegment = () => ({ dispatchLegIds: [], vehicleId: '', driver
 const emptyExecutionForm = () => ({ legs: [], notes: '' });
 const emptyExecutionCreateForm = () => ({ dispatchIds: [], vehicleId: '', driverPersonId: '' });
 const emptyDriverLeaveForm = () => ({ driverPersonId: '', leaveType: '特休', leaveDate: '', leaveHours: '', startTime: '', endTime: '', substitutePersonId: '' });
-const emptyDriverOvertimeForm = () => ({ driverPersonId: '', overtimeType: '平日加班', workDate: '', hours: '', startTime: '', endTime: '', reason: '', executionId: '' });
+const emptyDriverOvertimeForm = () => ({ driverPersonId: '', overtimeType: '平日加班', workDate: '', hours: '', startTime: '', endTime: '', reason: '', executionId: '', dispatchId: '' });
 const emptyReportFilter = () => ({ startDate: '', endDate: '', unitId: 'all', keyword: '' });
+function getExecutionDispatchChoices(execution, driverPersonId, workDate) {
+  const matchingLegs = (execution?.legs || []).filter((leg) =>
+    (!driverPersonId || Number(leg.driverPersonId) === Number(driverPersonId))
+      && (!workDate || String(leg.scheduledStartTime || '').slice(0, 10) === workDate));
+  return [...new Map(matchingLegs.flatMap((leg) => leg.dispatches || [])
+    .map((dispatch) => [String(dispatch.id || dispatch.dispatchId), dispatch])).values()];
+}
+function getOvertimeDispatchLabel(dispatch) {
+  const residents = [...new Set((dispatch.requests || [])
+    .map((request) => request.residentName || request.resident_name || request.passengerName || request.passenger_name)
+    .filter(Boolean))].join('、');
+  return [dispatch.requestNo || `派車單 #${dispatch.id || dispatch.dispatchId}`, residents, dispatch.destination].filter(Boolean).join(' · ');
+}
 async function downloadReportWorkbook(title, fileName, columns, rows) {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(title.slice(0, 31), { views: [{ state: 'frozen', ySplit: 2 }] });
@@ -1143,20 +1156,19 @@ function App() {
     event.preventDefault(); setError('');
     const response = await fetch('/api/driver-overtime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
       driverPersonId: driverOvertimeForm.driverPersonId || undefined, overtimeType: driverOvertimeForm.overtimeType, workDate: driverOvertimeForm.workDate,
-      startTime: driverOvertimeForm.startTime, endTime: driverOvertimeForm.endTime, hours: Number(driverOvertimeForm.hours), reason: driverOvertimeForm.reason.trim(), executionId: Number(driverOvertimeForm.executionId),
+      startTime: driverOvertimeForm.startTime, endTime: driverOvertimeForm.endTime, hours: Number(driverOvertimeForm.hours), reason: driverOvertimeForm.reason.trim(), executionId: Number(driverOvertimeForm.executionId), dispatchId: Number(driverOvertimeForm.dispatchId),
     }) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) { setError(result.message || '送出加班紀錄失敗。'); return; }
     setDriverOvertimeForm(emptyDriverOvertimeForm());
     await loadData({ quiet: true });
   }
-  async function linkDriverOvertime(recordId) {
-    const executionId = overtimeLinkSelections[recordId];
-    if (!executionId) return;
-    const response = await fetch(`/api/driver-overtime/${recordId}/link`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ executionId: Number(executionId) }) });
+  async function linkDriverOvertime(recordId, executionId, dispatchId) {
+    if (!executionId || !dispatchId) return;
+    const response = await fetch(`/api/driver-overtime/${recordId}/link`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ executionId: Number(executionId), dispatchId: Number(dispatchId) }) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) { setError(result.message || '加班紀錄關聯執行單失敗'); return; }
-    setOvertimeLinkSelections((current) => ({ ...current, [recordId]: '' }));
+    setOvertimeLinkSelections((current) => ({ ...current, [recordId]: {} }));
     await loadData({ quiet: true });
   }
   async function saveDriverAllowance(driverPersonId) {
@@ -1743,7 +1755,7 @@ function App() {
   const dispatchReportBaseRows = buildDispatchOrderReportRows(reportBaseRows);
   const reportRowsFor = (key) => {
     const matchingRows = reportRowsMatching(key, dispatchReportBaseRows);
-    return deduplicateSharedLegMileages(matchingRows);
+    return mergeDispatchOrderReportRows(deduplicateSharedLegMileages(matchingRows));
   };
   const reportRowsMatching = (key, rows) => rows.filter((row) => {
       const filter = reportFilters[key];
@@ -1760,31 +1772,43 @@ function App() {
     });
   const driverReportBaseRows = buildDriverReportRows(reportBaseRows);
   const driverReportRowsFor = () => applyDriverReportMileage(driverReportBaseRows, reportRowsMatching('driver', driverReportBaseRows));
-  const overtimeReportRows = buildDispatchOrderReportRows(driverOvertime.filter((row) => row.status === 'approved').map((row) => {
+  const overtimeReportRows = driverOvertime.filter((row) => row.status === 'approved').flatMap((row) => {
     const execution = executions.find((item) => Number(item.id) === Number(row.execution_id));
     const baseRows = reportBaseRows.filter((item) => Number(item.executionId) === Number(row.execution_id));
-    const base = baseRows[0];
-    return {
+    const driverRows = baseRows.filter((item) => item.legs.some((leg) => Number(leg.driverPersonId) === Number(row.driver_person_id)));
+    if (row.execution_id && !driverRows.length) return [];
+    const linkedDetails = [...new Map(driverRows.flatMap((item) => item.dispatchDetails)
+      .map((dispatch) => [String(dispatch.dispatchId), dispatch])).values()];
+    const linkedDispatch = getOvertimeDispatchDetail(row, linkedDetails);
+    const base = driverRows[0] || baseRows[0];
+    const overtimeRow = {
       ...row,
       executionNo: row.execution_no || execution?.executionNo || '',
-      dispatchNos: uniqueJoined(baseRows.map((item) => item.dispatchNos)),
-      unitNames: uniqueJoined(baseRows.map((item) => item.unitNames)),
-      caseNos: uniqueJoined(baseRows.map((item) => item.caseNos)),
-      names: uniqueJoined(baseRows.map((item) => item.names)),
+      dispatchNos: linkedDispatch?.dispatchNo || uniqueJoined(linkedDetails.map((item) => item.dispatchNo)),
+      unitNames: linkedDispatch?.unitNames || uniqueJoined(driverRows.map((item) => item.unitNames)),
+      caseNos: linkedDispatch?.caseNos || uniqueJoined(driverRows.map((item) => item.caseNos)),
+      names: linkedDispatch?.resident || uniqueJoined(driverRows.map((item) => item.names)),
       drivers: row.driver_name || '',
-      plates: uniqueJoined(baseRows.map((item) => item.plates)),
-      route: uniqueJoined(baseRows.map((item) => item.route)),
-      destinationChangeReason: uniqueJoined(baseRows.map((item) => item.destinationChangeReason)),
-      category: uniqueJoined(baseRows.map((item) => item.category)),
-      clinic: uniqueJoined(baseRows.map((item) => item.clinic)),
-      reason: uniqueJoined(baseRows.map((item) => item.reason)),
-      tripTime: uniqueJoined(baseRows.map((item) => item.tripTime)),
-      dispatchDetails: baseRows.flatMap((item) => item.dispatchDetails),
+      plates: uniqueJoined(driverRows.map((item) => item.plates)),
+      route: linkedDispatch?.location || uniqueJoined(driverRows.map((item) => item.route)),
+      destinationChangeReason: linkedDispatch?.destinationChangeReason || uniqueJoined(driverRows.map((item) => item.destinationChangeReason)),
+      category: linkedDispatch?.category || uniqueJoined(driverRows.map((item) => item.category)),
+      clinic: linkedDispatch?.clinic || uniqueJoined(driverRows.map((item) => item.clinic)),
+      reason: linkedDispatch?.reason || uniqueJoined(driverRows.map((item) => item.reason)),
+      tripTime: uniqueJoined(driverRows.map((item) => item.tripTime)),
+      dispatchDetails: linkedDispatch ? [linkedDispatch] : [],
       overtimeTimeRange: `${formatClock(row.start_time)}–${formatClock(row.end_time)}`,
       date: String(row.work_date || '').slice(0, 10),
       id: row.id || base?.id,
     };
-  }));
+    return linkedDispatch ? buildDispatchOrderReportRows([overtimeRow]) : [overtimeRow];
+  });
+  const overtimeFormDriverPersonId = canManageDriverRecords ? driverOvertimeForm.driverPersonId : String(authUser?.personId || '');
+  const overtimeEligibleExecutions = completedTrips.filter((execution) => (execution.legs || []).some((leg) =>
+    String(leg.scheduledStartTime || '').slice(0, 10) === driverOvertimeForm.workDate
+      && (!overtimeFormDriverPersonId || Number(leg.driverPersonId) === Number(overtimeFormDriverPersonId))));
+  const selectedOvertimeExecution = overtimeEligibleExecutions.find((execution) => String(execution.id) === driverOvertimeForm.executionId);
+  const selectedOvertimeDispatchChoices = getExecutionDispatchChoices(selectedOvertimeExecution, overtimeFormDriverPersonId, driverOvertimeForm.workDate);
   const reportLabels = { executionNo:'執行單號',slotNo:'執行單號',dispatchNos:'派車單號',unitNames:'單位',date:'用車日期',tripTime:'起訖時間',category:'類別',caseNos:'案號',names:'住民',clinic:'醫療院所',reason:'事由',route:'實際地點',destinationChangeReason:'地點異動原因',coPassenger1:'共乘1',coPassenger2:'共乘2',drivers:'駕駛',plates:'車號',mileage:'里程數',fee:'交通費',fuel:'加油數',paperOvertime:'加班時數',hours:'加班時數',overtimeTimeRange:'起訖時間',dispatchNo1:'派車單1',resident1:'住民',clinic1:'醫療院所',reason1:'事由',location1:'地點',dispatchNo2:'派車單2',resident2:'住民',clinic2:'醫療院所',reason2:'事由',location2:'地點'};
   const reportColumns = Object.fromEntries(Object.entries({
     execution:['executionNo','slotNo','dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','route','destinationChangeReason','coPassenger1','coPassenger2','drivers','plates','mileage','fee','fuel','paperOvertime'],
@@ -1795,7 +1819,7 @@ function App() {
   const reportSections = [
     { key: 'execution', title: '派車單執行總表', rows: reportRowsFor('execution'), columns: reportColumns.execution, summaryKeys: ['executionNo', 'slotNo', 'unitNames', 'date', 'names', 'drivers', 'plates', 'mileage'], description: '查看已完成派車的執行資料。' },
     { key: 'traffic', title: '交通費清冊', rows: reportRowsFor('traffic').filter((row) => row.hasTrafficFee || row.fee > 0), columns: reportColumns.traffic, summaryKeys: ['executionNo', 'slotNo', 'unitNames', 'date', 'names'], description: '查看派車交通費資料。' },
-    { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['unitNames', 'date', 'names', 'drivers'], description: '僅列入已核准的加班資料。' },
+    { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['dispatchNos', 'unitNames', 'date', 'names', 'drivers'], description: '僅列入已核准的加班資料。' },
     { key: 'driver', title: '駕駛執行清冊', rows: driverReportRowsFor(), columns: reportColumns.driver, summaryKeys: ['executionNo', 'drivers', 'date', 'dispatchNo1', 'dispatchNo2', 'mileage'], description: '查看駕駛執行派車的清冊。' },
   ];
   const currentDate = formatRocDate(getTaipeiDocumentDateTime(new Date()).date);
@@ -2307,10 +2331,15 @@ function App() {
             <section className="content-panel booking-panel">
               <div className="panel-heading"><div><p className="panel-kicker">DRIVER OVERTIME</p><h2>駕駛加班</h2><p>核准加班時數加入當年度可補休餘額；未補休時數可供系統外折現。</p></div></div>
               <form className="booking-form" onSubmit={submitDriverOvertime}><div className="form-grid">
-                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverOvertimeForm.driverPersonId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
+                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverOvertimeForm.driverPersonId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, driverPersonId: event.target.value, executionId: '', dispatchId: '' }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
                 <label className="form-field"><span className="field-label">加班類別 <b>*</b></span><select className="form-select" value={driverOvertimeForm.overtimeType} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, overtimeType: event.target.value }))} required><option value="平日加班">平日加班</option><option value="假日加班">假日加班</option></select></label>
-                <label className="form-field"><span className="field-label">加班日期 <b>*</b></span><RocDatePicker value={driverOvertimeForm.workDate} ariaLabel="加班日期" onChange={(workDate) => setDriverOvertimeForm((current) => ({ ...current, workDate }))} required /></label>
-                <label className="form-field"><span className="field-label">關聯執行單 <b>*</b></span><select className="form-select" value={driverOvertimeForm.executionId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, executionId: event.target.value }))} required><option value="">請選擇當日已完成執行單</option>{completedTrips.filter((execution) => (execution.legs || []).some((leg) => String(leg.scheduledStartTime || '').slice(0,10) === driverOvertimeForm.workDate && (!driverOvertimeForm.driverPersonId || Number(leg.driverPersonId) === Number(driverOvertimeForm.driverPersonId)))).map((execution) => <option key={execution.id} value={execution.id}>{execution.executionNo} · {(execution.legs || []).map((leg) => leg.driverName).filter(Boolean).join('、')}</option>)}</select></label>
+                <label className="form-field"><span className="field-label">加班日期 <b>*</b></span><RocDatePicker value={driverOvertimeForm.workDate} ariaLabel="加班日期" onChange={(workDate) => setDriverOvertimeForm((current) => ({ ...current, workDate, executionId: '', dispatchId: '' }))} required /></label>
+                <label className="form-field"><span className="field-label">關聯執行單 <b>*</b></span><select className="form-select" value={driverOvertimeForm.executionId} onChange={(event) => {
+                  const execution = overtimeEligibleExecutions.find((item) => String(item.id) === event.target.value);
+                  const dispatchChoices = getExecutionDispatchChoices(execution, overtimeFormDriverPersonId, driverOvertimeForm.workDate);
+                  setDriverOvertimeForm((current) => ({ ...current, executionId: event.target.value, dispatchId: dispatchChoices.length === 1 ? String(dispatchChoices[0].id || dispatchChoices[0].dispatchId) : '' }));
+                }} required><option value="">請選擇當日已完成執行單</option>{overtimeEligibleExecutions.map((execution) => <option key={execution.id} value={execution.id}>{execution.executionNo} · {(execution.legs || []).map((leg) => leg.driverName).filter(Boolean).join('、')}</option>)}</select></label>
+                <label className="form-field"><span className="field-label">關聯派車單 <b>*</b></span><select className="form-select" value={driverOvertimeForm.dispatchId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, dispatchId: event.target.value }))} required disabled={!driverOvertimeForm.executionId}><option value="">請選擇加班所屬派車單</option>{selectedOvertimeDispatchChoices.map((dispatch) => <option key={dispatch.id || dispatch.dispatchId} value={dispatch.id || dispatch.dispatchId}>{getOvertimeDispatchLabel(dispatch)}</option>)}</select></label>
                 <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><TimeSelect mode="minute" value={driverOvertimeForm.startTime} onChange={(startTime) => setDriverOvertimeForm((current) => ({ ...current, startTime }))} /></label>
                 <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeSelect mode="minute" value={driverOvertimeForm.endTime} onChange={(endTime) => setDriverOvertimeForm((current) => ({ ...current, endTime }))} /></label>
                 <label className="form-field"><span className="field-label">加班時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverOvertimeForm.hours} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, hours: event.target.value }))} required /></label>
@@ -2364,7 +2393,24 @@ function App() {
                   <section className="edit-dialog report-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="report-detail-title">
                     <div className="panel-heading"><div><p className="panel-kicker">{section.title}</p><h2 id="report-detail-title">完整資料</h2></div><button className="icon-button" type="button" aria-label="關閉完整資料" title="關閉" onClick={() => setSelectedReportEntry(null)}><X size={18} /></button></div>
                     <dl className="report-detail-fields">{section.columns.map((column) => <div className="report-detail-field" key={column.key}><dt>{column.header}</dt><dd>{column.key === 'fee' ? `NT$ ${Number(row[column.key] || 0).toLocaleString('zh-TW')}` : column.key === 'date' ? formatRocDate(String(row[column.key] || '').slice(0,10)) : row[column.key] ?? (column.key === 'mileage' && row.mileageDeduplicated ? '' : '—')}</dd></div>)}</dl>
-                    {section.key === 'overtime' && canManageDriverRecords && <div className="report-detail-link"><strong>關聯執行單</strong>{row.execution_id ? <span>{row.executionNo || '—'}</span> : <div className="attendance-allowance-editor"><select className="form-select" value={overtimeLinkSelections[row.id] || ''} onChange={(event) => setOvertimeLinkSelections((current) => ({ ...current, [row.id]: event.target.value }))}><option value="">選擇執行單</option>{completedTrips.filter((execution) => (execution.legs || []).some((leg) => String(leg.scheduledStartTime || '').slice(0, 10) === row.date && Number(leg.driverPersonId) === Number(row.driver_person_id))).map((execution) => <option key={execution.id} value={execution.id}>{execution.executionNo}</option>)}</select><button className="trip-action-button" type="button" onClick={() => linkDriverOvertime(row.id)} disabled={!overtimeLinkSelections[row.id]}>關聯</button></div>}</div>}
+                    {section.key === 'overtime' && canManageDriverRecords && (() => {
+                      const selection = overtimeLinkSelections[row.id] || {};
+                      const executionId = selection.executionId ?? String(row.execution_id || '');
+                      const execution = completedTrips.find((item) => String(item.id) === executionId);
+                      const dispatchChoices = getExecutionDispatchChoices(execution, row.driver_person_id, row.date);
+                      const dispatchId = selection.dispatchId ?? (row.dispatch_id ? String(row.dispatch_id) : dispatchChoices.length === 1 ? String(dispatchChoices[0].id || dispatchChoices[0].dispatchId) : '');
+                      const linked = Boolean(row.execution_id && row.dispatch_id);
+                      const eligibleExecutions = completedTrips.filter((item) => (item.legs || []).some((leg) => String(leg.scheduledStartTime || '').slice(0, 10) === row.date && Number(leg.driverPersonId) === Number(row.driver_person_id)));
+                      return <div className="report-detail-link"><strong>關聯執行單／派車單</strong>{linked ? <span>{row.executionNo || '—'} · {row.dispatchNos || '—'}</span> : <div className="attendance-allowance-editor">
+                        <select className="form-select" value={executionId} onChange={(event) => {
+                          const nextExecution = eligibleExecutions.find((item) => String(item.id) === event.target.value);
+                          const nextDispatches = getExecutionDispatchChoices(nextExecution, row.driver_person_id, row.date);
+                          setOvertimeLinkSelections((current) => ({ ...current, [row.id]: { executionId: event.target.value, dispatchId: nextDispatches.length === 1 ? String(nextDispatches[0].id || nextDispatches[0].dispatchId) : '' } }));
+                        }}><option value="">選擇執行單</option>{eligibleExecutions.map((item) => <option key={item.id} value={item.id}>{item.executionNo}</option>)}</select>
+                        <select className="form-select" value={dispatchId} disabled={!executionId} onChange={(event) => setOvertimeLinkSelections((current) => ({ ...current, [row.id]: { ...current[row.id], executionId, dispatchId: event.target.value } }))}><option value="">選擇派車單</option>{dispatchChoices.map((dispatch) => <option key={dispatch.id || dispatch.dispatchId} value={dispatch.id || dispatch.dispatchId}>{getOvertimeDispatchLabel(dispatch)}</option>)}</select>
+                        <button className="trip-action-button" type="button" onClick={() => linkDriverOvertime(row.id, executionId, dispatchId)} disabled={!executionId || !dispatchId}>關聯</button>
+                      </div>}</div>;
+                    })()}
                   </section>
                 </div>;
               })()}
