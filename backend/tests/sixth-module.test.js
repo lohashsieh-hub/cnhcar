@@ -44,6 +44,9 @@ test.after(async () => {
 });
 
 test('return fleet dashboard summary with request, maintenance and incident metrics', async () => {
+  const dateResult = await query(`SELECT to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date,'YYYY-MM-DD') AS today,
+    to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date + 1,'YYYY-MM-DD') AS tomorrow`);
+  const { today, tomorrow } = dateResult.rows[0];
   const unitRes = await request(app).post('/api/units').send({
     code: 'G-001',
     name: '總務統計室',
@@ -87,6 +90,14 @@ test('return fleet dashboard summary with request, maintenance and incident metr
     ownerUnitId: unitRes.body.id,
     status: 'available',
   });
+  const vehicleDRes = await request(app).post('/api/vehicles').send({
+    plateNo: 'RPT-1004',
+    vehicleNo: 'V-9004',
+    vehicleType: '電動車',
+    seats: 5,
+    ownerUnitId: unitRes.body.id,
+    status: 'available',
+  });
   assert.equal((await request(app).patch(`/api/vehicles/${vehicleBRes.body.id}`).send({ status: 'maintenance' })).status, 200);
   assert.equal((await request(app).patch(`/api/vehicles/${vehicleCRes.body.id}`).send({ status: 'disabled' })).status, 200);
 
@@ -97,8 +108,8 @@ test('return fleet dashboard summary with request, maintenance and incident metr
     bookingType: 'dispatch',
     requestCategory: 'official_business',
     purpose: '報表測試',
-    startTime: '2026-12-10T08:00:00',
-    endTime: '2026-12-10T12:00:00',
+    startTime: `${today}T08:00:00`,
+    endTime: `${today}T12:00:00`,
     departureLocation: '總部',
     destination: '市區',
     passengerCount: 3,
@@ -108,10 +119,52 @@ test('return fleet dashboard summary with request, maintenance and incident metr
   const dispatchResult = await query(
     `UPDATE dispatches SET vehicle_id=$1,driver_person_id=$2,dispatch_status='assigned',trip_status='assigned',
        scheduled_start_time=$3,scheduled_end_time=$4 WHERE request_id=$5 RETURNING id`,
-    [vehicleARes.body.id, driverRes.body.id, '2026-12-10T08:30:00', '2026-12-10T11:30:00', requestRes.body.id],
+    [vehicleARes.body.id, driverRes.body.id, `${today}T08:30:00`, `${today}T11:30:00`, requestRes.body.id],
   );
   assert.equal(dispatchResult.rows.length, 1);
-  await query("UPDATE travel_requests SET status='approved' WHERE id=$1", [requestRes.body.id]);
+
+  const duplicateRequestRes = await request(app).post('/api/requests').send({
+    createdByPersonId: driverRes.body.id,
+    actualDriverPersonId: driverRes.body.id,
+    unitId: unitRes.body.id,
+    bookingType: 'dispatch',
+    requestCategory: 'official_business',
+    purpose: '同日第二筆派遣統計',
+    startTime: `${today}T13:00:00`,
+    endTime: `${today}T14:00:00`,
+    departureLocation: '總部',
+    destination: '市區',
+    passengerCount: 1,
+  });
+  assert.equal(duplicateRequestRes.status, 201, JSON.stringify(duplicateRequestRes.body));
+  const duplicateDispatch = await query(
+    `UPDATE dispatches SET vehicle_id=$1,driver_person_id=$2,dispatch_status='assigned',trip_status='assigned',
+       scheduled_start_time=$3,scheduled_end_time=$4 WHERE request_id=$5 RETURNING id`,
+    [vehicleARes.body.id, driverRes.body.id, `${today}T13:00:00`, `${today}T14:00:00`, duplicateRequestRes.body.id],
+  );
+  assert.equal(duplicateDispatch.rows.length, 1);
+
+  const futureRequestRes = await request(app).post('/api/requests').send({
+    createdByPersonId: driverRes.body.id,
+    actualDriverPersonId: driverRes.body.id,
+    unitId: unitRes.body.id,
+    bookingType: 'dispatch',
+    requestCategory: 'official_business',
+    purpose: '未來派遣不應列入今日點名',
+    startTime: `${tomorrow}T08:00:00`,
+    endTime: `${tomorrow}T12:00:00`,
+    departureLocation: '總部',
+    destination: '市區',
+    passengerCount: 1,
+  });
+  assert.equal(futureRequestRes.status, 201, JSON.stringify(futureRequestRes.body));
+  const futureDispatch = await query(
+    `UPDATE dispatches SET vehicle_id=$1,driver_person_id=$2,dispatch_status='assigned',trip_status='assigned',
+       scheduled_start_time=$3,scheduled_end_time=$4 WHERE request_id=$5 RETURNING id`,
+    [vehicleDRes.body.id, driverRes.body.id, `${tomorrow}T08:00:00`, `${tomorrow}T12:00:00`, futureRequestRes.body.id],
+  );
+  assert.equal(futureDispatch.rows.length, 1);
+  await query("UPDATE travel_requests SET status='approved' WHERE id=ANY($1::int[])", [[requestRes.body.id, duplicateRequestRes.body.id, futureRequestRes.body.id]]);
 
   await request(app)
     .post(`/api/vehicles/${vehicleARes.body.id}/maintenance`)
@@ -137,14 +190,14 @@ test('return fleet dashboard summary with request, maintenance and incident metr
   const res = await request(app).get('/api/reports/dashboard');
 
   assert.equal(res.status, 200);
-  assert.equal(res.body.totalVehicles, 3);
-  assert.equal(res.body.availableVehicles, 0);
+  assert.equal(res.body.totalVehicles, 4);
+  assert.equal(res.body.availableVehicles, 1);
   assert.equal(res.body.inUseVehicles, 1);
   assert.equal(res.body.maintenanceVehicles, 1);
   assert.equal(res.body.disabledVehicles, 1);
-  assert.equal(res.body.requestSummary.total, 1);
+  assert.equal(res.body.requestSummary.total, 3);
   assert.ok(res.body.requestSummary.byStatus.approved >= 1);
   assert.equal(res.body.maintenanceSummary.total, 1);
   assert.equal(res.body.incidentSummary.total, 1);
-  assert.equal(res.body.dispatchSummary.active, 1);
+  assert.equal(res.body.dispatchSummary.active, 2);
 });

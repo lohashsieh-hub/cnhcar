@@ -49,14 +49,23 @@ export const reportExportColumns = {
     { header: '執行單號', key: 'executionNo' },
     { header: '駕駛', key: 'drivers' },
     { header: '用車日期', key: 'date' },
-    { header: '起訖時間', key: 'tripTime' },
-    { header: '派車單號', key: 'dispatchNos' },
-    { header: '案號', key: 'caseNos' },
-    { header: '住民', key: 'names' },
-    { header: '醫療院所', key: 'clinic' },
-    { header: '事由', key: 'reason' },
-    { header: '地點', key: 'location' },
-    { header: '交通費', key: 'fee' },
+    { header: '起始時間', key: 'startTime' },
+    { header: '派車單1', key: 'dispatch1No' },
+    { header: '案號', key: 'dispatch1CaseNos' },
+    { header: '住民', key: 'dispatch1Names' },
+    { header: '醫療院所', key: 'dispatch1Clinic' },
+    { header: '事由', key: 'dispatch1Reason' },
+    { header: '地點', key: 'dispatch1Location' },
+    { header: '交通費', key: 'dispatch1Fee' },
+    { header: '派車單2', key: 'dispatch2No' },
+    { header: '案號', key: 'dispatch2CaseNos' },
+    { header: '住民', key: 'dispatch2Names' },
+    { header: '醫療院所', key: 'dispatch2Clinic' },
+    { header: '事由', key: 'dispatch2Reason' },
+    { header: '地點', key: 'dispatch2Location' },
+    { header: '交通費', key: 'dispatch2Fee' },
+    { header: '里程數', key: 'mileage' },
+    { header: '加班時數', key: 'paperOvertime' },
   ],
 };
 
@@ -148,10 +157,22 @@ export function buildDispatchOrderReportRows(rows) {
     const dispatchDetails = [...(row.dispatchDetails || [])]
       .sort((first, second) => String(first.dispatchNo || '').localeCompare(String(second.dispatchNo || ''), 'zh-TW'));
     if (!dispatchDetails.length) return [row];
+    const recordedMileageRepresentative = dispatchDetails.find((dispatch) => dispatch.mileage !== '' && dispatch.mileage != null);
+    const mileageRepresentative = recordedMileageRepresentative || (row.distance != null ? dispatchDetails[0] : null);
+    const mileageRepresentativeId = mileageRepresentative
+      ? String(mileageRepresentative.dispatchId ?? mileageRepresentative.id ?? mileageRepresentative.dispatchNo)
+      : null;
 
     return dispatchDetails.map((dispatch) => {
       const value = (key, fallbackKey = key) => dispatch[key] ?? (dispatchDetails.length === 1 ? row[fallbackKey] : '');
       const actualTripTime = row.actualTripTime ?? row.tripTime;
+      const dispatchId = String(dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo);
+      const dispatchMileage = value('mileage', 'distance');
+      const reportMileage = mileageRepresentativeId == null
+        ? dispatchMileage
+        : dispatchId === mileageRepresentativeId
+          ? dispatchMileage === '' || dispatchMileage == null ? row.distance ?? null : dispatchMileage
+          : 0;
       return {
         ...row,
         dispatchOrderId: dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo,
@@ -170,8 +191,8 @@ export function buildDispatchOrderReportRows(rows) {
         coPassenger2: value('coPassenger2') ?? '',
         tripTime: value('scheduledTripTime') || row.scheduledTripTime || row.tripTime,
         actualTripTime,
-        distance: value('mileage', 'distance'),
-        mileage: value('mileage', 'distance'),
+        distance: reportMileage,
+        mileage: reportMileage,
         fee: value('transportFee', 'fee'),
         fuel: value('fuelLiters', 'fuel'),
         paperOvertime: value('paperOvertime'),
@@ -264,67 +285,133 @@ export function getOvertimeDispatchDetail(overtime, dispatchDetails) {
 }
 
 export function buildDriverReportRows(rows) {
-  const expandedRows = rows.flatMap((row) => {
-    const dispatchDetails = [...(row.dispatchDetails || [])]
-      .sort((first, second) => String(first.dispatchNo || '').localeCompare(String(second.dispatchNo || ''), 'zh-TW'));
-    if (!dispatchDetails.length) return [row];
-    return dispatchDetails.map((dispatch) => ({
-      ...row,
-      dispatchOrderId: dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo,
-      dispatchNos: dispatch.dispatchNo || '',
-      dispatchDetails: [dispatch],
-      unitNames: dispatch.unitNames || '',
-      caseNos: dispatch.caseNos || '',
-      names: dispatch.resident || '',
-      clinic: dispatch.clinic || '',
-      reason: dispatch.reason || '',
-      route: dispatch.location || '',
-      location: dispatch.location || '',
-      coPassenger1: dispatch.coPassenger1 || '',
-      coPassenger2: dispatch.coPassenger2 || '',
-      mileage: dispatch.mileage ?? null,
-      fee: dispatch.transportFee ?? null,
-      tripTime: row.actualTripTime ?? row.tripTime,
-      keywordText: `${row.executionNo || ''} ${dispatch.dispatchNo || ''} ${dispatch.caseNos || ''} ${dispatch.resident || ''} ${row.drivers || ''} ${dispatch.location || ''}`.toLowerCase(),
-    }));
-  });
-  const groupedRows = new Map();
-  for (const row of expandedRows) {
+  const executionGroups = new Map();
+  for (const row of rows) {
     const executionId = row.executionId ?? row.executionNo ?? row.legId ?? row.id;
-    const dispatchId = row.dispatchOrderId ?? row.dispatchNos;
-    const key = `${executionId}:${dispatchId}`;
-    const group = groupedRows.get(key) || [];
-    group.push(row);
-    groupedRows.set(key, group);
+    const group = executionGroups.get(String(executionId)) || { rows: [], dispatches: new Map() };
+    group.rows.push(row);
+    for (const dispatch of row.dispatchDetails || []) {
+      const dispatchId = dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo;
+      const key = String(dispatchId ?? '');
+      const dispatchRows = group.dispatches.get(key) || [];
+      dispatchRows.push({ ...dispatch, legId: row.legId ?? row.id });
+      group.dispatches.set(key, dispatchRows);
+    }
+    executionGroups.set(String(executionId), group);
   }
-  const mergeText = (values) => [...new Set(values.filter(Boolean))].join('、');
+
+  const mergeText = (values) => [...new Set(values
+    .flatMap((value) => String(value || '').split('、'))
+    .map((value) => value.trim())
+    .filter(Boolean))].join('、');
   const sumValues = (values) => {
     const numbers = values.filter((value) => value !== null && value !== undefined && value !== '').map(Number);
     return numbers.length ? numbers.reduce((total, value) => total + value, 0) : null;
   };
-  return [...groupedRows.values()].map((group) => {
-    const first = group[0];
-    const merged = { ...first };
-    for (const field of ['drivers', 'unitNames', 'caseNos', 'names', 'clinic', 'reason', 'route', 'location', 'coPassenger1', 'coPassenger2', 'tripTime', 'actualTripTime']) {
-      merged[field] = mergeText(group.map((row) => row[field]));
+  const startClock = (value) => String(value || '').match(/\b\d{1,2}:\d{2}\b/)?.[0] || '';
+  const result = [];
+  for (const [executionId, group] of executionGroups) {
+    const sourceRows = group.rows;
+    const first = sourceRows[0];
+    const dispatchDetails = [...group.dispatches.values()].map((dispatchRows) => {
+      const dispatch = dispatchRows[0];
+      const uniqueLegRows = [...new Map(dispatchRows.map((row) => [String(row.legId), row])).values()];
+      return {
+        ...dispatch,
+        dispatchNo: dispatch.dispatchNo || '',
+        caseNos: mergeText(dispatchRows.map((row) => row.caseNos)),
+        resident: mergeText(dispatchRows.map((row) => row.resident)),
+        clinic: mergeText(dispatchRows.map((row) => row.clinic)),
+        reason: mergeText(dispatchRows.map((row) => row.reason)),
+        location: mergeText(dispatchRows.map((row) => row.location)),
+        transportFee: sumValues(uniqueLegRows.map((row) => row.transportFee)),
+      };
+    }).sort((firstDispatch, secondDispatch) => String(firstDispatch.dispatchNo || '')
+      .localeCompare(String(secondDispatch.dispatchNo || ''), 'zh-TW'));
+
+    const uniqueLegRows = [...new Map(sourceRows.map((row) => [String(row.legId ?? row.id), row])).values()];
+    const mileage = sumValues(uniqueLegRows.map((row) => {
+      if (row.distance !== null && row.distance !== undefined && row.distance !== '') return row.distance;
+      const linkedMileages = (row.dispatchDetails || []).map((dispatch) => dispatch.mileage)
+        .filter((value) => value !== null && value !== undefined && value !== '');
+      return linkedMileages.length ? linkedMileages[0] : null;
+    }));
+    const overtimeHours = sumValues(uniqueLegRows.map((row) => row.paperOvertime ?? row.overtimeHours));
+    const sharedMileageGroup = sourceRows.find((row) => row.sharedMileageGroup != null)?.sharedMileageGroup ?? null;
+    const keywordText = mergeText([
+      ...sourceRows.map((row) => row.keywordText),
+      ...dispatchDetails.flatMap((dispatch) => [dispatch.dispatchNo, dispatch.caseNos, dispatch.resident, dispatch.location]),
+    ]).toLowerCase();
+    const chunks = [];
+    for (let index = 0; index < dispatchDetails.length; index += 2) {
+      chunks.push(dispatchDetails.slice(index, index + 2));
     }
-    merged.fee = sumValues(group.map((row) => row.fee));
-    merged.mileage = sumValues(group.map((row) => row.mileage));
-    merged.dispatchDetails = [{
-      ...first.dispatchDetails?.[0],
-      coPassenger1: merged.coPassenger1,
-      coPassenger2: merged.coPassenger2,
-      transportFee: merged.fee,
-      mileage: merged.mileage,
-    }];
-    merged.legs = [...new Map(group.flatMap((row) => row.legs || []).map((leg) => [String(leg.id), leg])).values()];
-    merged.keywordText = mergeText(group.map((row) => row.keywordText)).toLowerCase();
-    return merged;
-  });
+    if (!chunks.length) chunks.push([]);
+
+    chunks.forEach((dispatchChunk, chunkIndex) => {
+      const prefix = chunkIndex === 0;
+      const row = {
+        ...first,
+        id: `${executionId}-${chunkIndex}`,
+        executionId,
+        executionNo: prefix ? first.executionNo || '' : '',
+        drivers: prefix ? mergeText(sourceRows.map((item) => item.drivers)) : '',
+        date: prefix ? first.date || '' : '',
+        filterDate: first.date || '',
+        startTime: prefix ? startClock(first.actualTripTime ?? first.tripTime) : '',
+        tripTime: prefix ? first.actualTripTime ?? first.tripTime : '',
+        mileage: prefix ? mileage : null,
+        paperOvertime: prefix ? overtimeHours : null,
+        overtimeHours: prefix ? overtimeHours : null,
+        sharedMileageGroup,
+        dispatchDetails: dispatchChunk,
+        dispatchNos: dispatchChunk.map((dispatch) => dispatch.dispatchNo).filter(Boolean).join('、'),
+        caseNos: dispatchChunk.map((dispatch) => dispatch.caseNos).filter(Boolean).join('、'),
+        names: dispatchChunk.map((dispatch) => dispatch.resident).filter(Boolean).join('、'),
+        clinic: dispatchChunk.map((dispatch) => dispatch.clinic).filter(Boolean).join('、'),
+        reason: dispatchChunk.map((dispatch) => dispatch.reason).filter(Boolean).join('、'),
+        location: dispatchChunk.map((dispatch) => dispatch.location).filter(Boolean).join('、'),
+        fee: sumValues(dispatchChunk.map((dispatch) => dispatch.transportFee)),
+        keywordText,
+        legs: uniqueLegRows.flatMap((item) => item.legs || []),
+      };
+      dispatchChunk.forEach((dispatch, index) => {
+        const number = index + 1;
+        row[`dispatch${number}No`] = dispatch.dispatchNo;
+        row[`dispatch${number}CaseNos`] = dispatch.caseNos;
+        row[`dispatch${number}Names`] = dispatch.resident;
+        row[`dispatch${number}Clinic`] = dispatch.clinic;
+        row[`dispatch${number}Reason`] = dispatch.reason;
+        row[`dispatch${number}Location`] = dispatch.location;
+        row[`dispatch${number}Fee`] = dispatch.transportFee;
+      });
+      for (let index = dispatchChunk.length + 1; index <= 2; index += 1) {
+        for (const field of ['No', 'CaseNos', 'Names', 'Clinic', 'Reason', 'Location', 'Fee']) {
+          row[`dispatch${index}${field}`] = '';
+        }
+      }
+      result.push(row);
+    });
+  }
+  return result;
 }
 
-export function applyDriverReportMileage(allRows, visibleRows) {
-  return visibleRows.map((row) => ({ ...row, mileage: row.mileage ?? null }));
+export function applyDriverReportMileage(_allRows, visibleRows) {
+  const representativeByGroup = new Map();
+  for (const row of visibleRows) {
+    if (row.sharedMileageGroup == null || row.mileage == null) continue;
+    if (!representativeByGroup.has(row.sharedMileageGroup)) {
+      representativeByGroup.set(row.sharedMileageGroup, row.executionId);
+    }
+  }
+  return visibleRows.map((row) => {
+    const representative = row.sharedMileageGroup == null || representativeByGroup.get(row.sharedMileageGroup) === row.executionId;
+    return {
+      ...row,
+      mileage: representative ? row.mileage ?? null : null,
+      mileageDeduplicated: !representative && row.sharedMileageGroup != null,
+    };
+  });
 }
 
 export function getReportExportColumns(columns) {

@@ -8,6 +8,9 @@ test.before(async () => {
   process.env.NODE_ENV = 'test';
   await initDb();
   await query('DELETE FROM notifications');
+  await query("DELETE FROM daily_document_counters WHERE document_type IN ('G','F')");
+  await query('DELETE FROM daily_itineraries');
+  await query('DELETE FROM official_workday_calendar');
   await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM executions');
   await query('DELETE FROM dispatches');
@@ -24,6 +27,8 @@ test.before(async () => {
 test.after(async () => {
   await logoutTestAdminSession(app);
   await query('DELETE FROM notifications');
+  await query('DELETE FROM daily_itineraries');
+  await query('DELETE FROM official_workday_calendar');
   await query('DELETE FROM driver_overtime_records');
   await query('DELETE FROM executions');
   await query('DELETE FROM dispatches');
@@ -79,6 +84,7 @@ test('update trip status and create notification when trip starts and ends', asy
     passengerCount: 2,
     notes: '巡檢任務',
   });
+  assert.match(requestRes.body.requestNo, /^A\d{3}-0001$/);
 
   const dispatchRes = await query(
     `UPDATE dispatches SET vehicle_id=$1,driver_person_id=$2,dispatch_status='assigned',trip_status='assigned',
@@ -165,6 +171,148 @@ test('reject obsolete grouped-leg execution creation payloads', async () => {
   assert.equal(response.body.message, '僅支援新版單趟執行單格式。');
 });
 
+test('validates and saves all four daily daycare itinerary templates', async () => {
+  const unit = await request(app).post('/api/units').send({
+    code: 'SW-01',
+    name: '社工科',
+    unitType: 'department',
+    status: 'active',
+  });
+  assert.equal(unit.status, 201, JSON.stringify(unit.body));
+
+  const driver = await request(app).post('/api/persons').send({
+    name: '日照固定駕駛',
+    unitId: unit.body.id,
+    phone: '0911222333',
+    email: 'daily-driver@example.com',
+    isDriver: true,
+    selfDrivingEligible: false,
+    status: 'active',
+  });
+  assert.equal(driver.status, 201, JSON.stringify(driver.body));
+  await grantTestDriverRole(driver.body.id);
+
+  const vehicle = await request(app).post('/api/vehicles').send({
+    plateNo: 'DAY-0001',
+    vehicleNo: 'DAY-01',
+    vehicleType: '1+12人座中巴',
+    seats: 13,
+    ownerUnitId: unit.body.id,
+    status: 'available',
+  });
+  assert.equal(vehicle.status, 201, JSON.stringify(vehicle.body));
+  const secondVehicle = await request(app).post('/api/vehicles').send({
+    plateNo: 'DAY-0002',
+    vehicleNo: 'DAY-02',
+    vehicleType: '2+8人座中巴',
+    seats: 10,
+    ownerUnitId: unit.body.id,
+    status: 'available',
+  });
+  assert.equal(secondVehicle.status, 201, JSON.stringify(secondVehicle.body));
+
+  const invalid = await request(app).put('/api/daily-itinerary-templates/pickup/1').send({
+    scheduledStartTime: '09:00',
+    scheduledEndTime: '08:00',
+    vehicleId: vehicle.body.id,
+    driverPersonId: driver.body.id,
+  });
+  assert.equal(invalid.status, 400);
+
+  const firstPickup = await request(app).put('/api/daily-itinerary-templates/pickup/1').send({
+    scheduledStartTime: '15:00',
+    scheduledEndTime: '16:00',
+    vehicleId: vehicle.body.id,
+    driverPersonId: driver.body.id,
+  });
+  assert.equal(firstPickup.status, 200, JSON.stringify(firstPickup.body));
+  assert.deepEqual(
+    [firstPickup.body.tripType, Number(firstPickup.body.slotNo), firstPickup.body.scheduledStartTime, firstPickup.body.scheduledEndTime, Number(firstPickup.body.vehicleId), Number(firstPickup.body.driverPersonId)],
+    ['pickup', 1, '15:00', '16:00', vehicle.body.id, driver.body.id],
+  );
+  const duplicatePickupVehicle = await request(app).put('/api/daily-itinerary-templates/pickup/2').send({
+    scheduledStartTime: '08:20',
+    scheduledEndTime: '09:30',
+    vehicleId: vehicle.body.id,
+    driverPersonId: driver.body.id,
+  });
+  assert.equal(duplicatePickupVehicle.status, 400);
+
+  const secondPickup = await request(app).put('/api/daily-itinerary-templates/pickup/2').send({
+    scheduledStartTime: '15:30',
+    scheduledEndTime: '16:30',
+    vehicleId: secondVehicle.body.id,
+    driverPersonId: driver.body.id,
+  });
+  assert.equal(secondPickup.status, 200, JSON.stringify(secondPickup.body));
+  const firstDropoff = await request(app).put('/api/daily-itinerary-templates/dropoff/1').send({
+    scheduledStartTime: '08:00',
+    scheduledEndTime: '09:00',
+    vehicleId: vehicle.body.id,
+    driverPersonId: driver.body.id,
+  });
+  assert.equal(firstDropoff.status, 200, JSON.stringify(firstDropoff.body));
+  const secondDropoff = await request(app).put('/api/daily-itinerary-templates/dropoff/2').send({
+    scheduledStartTime: '08:10',
+    scheduledEndTime: '09:10',
+    vehicleId: secondVehicle.body.id,
+    driverPersonId: driver.body.id,
+  });
+  assert.equal(secondDropoff.status, 200, JSON.stringify(secondDropoff.body));
+
+  const listed = await request(app).get('/api/daily-itinerary-templates');
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.body.length, 4);
+  assert.deepEqual(
+    listed.body.map((template) => [template.tripType, Number(template.slotNo)]),
+    [['dropoff', 1], ['dropoff', 2], ['pickup', 1], ['pickup', 2]],
+  );
+  assert.deepEqual(
+    [secondPickup.body.tripType, Number(secondPickup.body.slotNo), Number(secondPickup.body.vehicleId)],
+    ['pickup', 2, secondVehicle.body.id],
+  );
+
+  const today = (await query("SELECT to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date,'YYYY-MM-DD') AS date")).rows[0].date;
+  await query(
+    `INSERT INTO official_workday_calendar
+       (work_date,is_workday,official_is_workday,official_note)
+     VALUES ($1::date,TRUE,TRUE,'測試上班日')`,
+    [today],
+  );
+  const generated = await request(app).patch(`/api/daily-itinerary-calendar/${today}`).send({
+    isWorkday: true,
+    note: '',
+  });
+  assert.equal(generated.status, 200, JSON.stringify(generated.body));
+
+  const generatedRequests = await query(
+    `SELECT request_no,daily_itinerary_type,daily_itinerary_no,
+       to_char(start_time,'HH24:MI') AS start_time
+     FROM travel_requests
+     WHERE daily_itinerary_type IS NOT NULL
+     ORDER BY start_time,daily_itinerary_no`,
+  );
+  assert.deepEqual(
+    generatedRequests.rows.map((row) => [row.daily_itinerary_type, Number(row.daily_itinerary_no), row.start_time]),
+    [['dropoff', 1, '08:00'], ['dropoff', 2, '08:10'], ['pickup', 1, '15:00'], ['pickup', 2, '15:30']],
+  );
+  const sequenceNumbers = generatedRequests.rows.map((row) => Number(row.request_no.split('-')[1]));
+  assert.deepEqual(sequenceNumbers, [5000, 5001, 5002, 5003]);
+  assert.ok(generatedRequests.rows.every((row) => /^A\d{3}-\d{4}$/.test(row.request_no)));
+
+  const generalRequest = await request(app).post('/api/requests').send({
+    unitId: unit.body.id,
+    bookingType: 'dispatch',
+    purpose: '一般號段續編測試',
+    startTime: `${today}T06:00:00`,
+    endTime: `${today}T07:00:00`,
+    departureLocation: '中心',
+    destination: '測試目的地',
+  });
+  assert.equal(generalRequest.status, 201, JSON.stringify(generalRequest.body));
+  assert.match(generalRequest.body.requestNo, /^A\d{3}-0002$/);
+});
+
 test('create separate execution records for each trip and calculate editable per-dispatch fees', async () => {
   const unitRes = await request(app).post('/api/units').send({
     code: 'E-003',
@@ -229,14 +377,37 @@ test('create separate execution records for each trip and calculate editable per
   const vehicleId = Number(vehicleRes.body.id);
   const driverId = Number(driverRes.body.id);
 
-  const firstTrip = await request(app).post('/api/executions').send({
-    tripDispatchIds: [firstDispatchId, secondDispatchId],
+  const outOfOrderTrip = await request(app).post('/api/executions').send({
+    tripDispatchIds: [firstDispatchId],
+    primaryDispatchId: firstDispatchId,
+    executionSlotNo: 2,
+    vehicleId,
+    driverPersonId: driverId,
+  });
+  assert.equal(outOfOrderTrip.status, 400);
+  assert.equal(outOfOrderTrip.body.message, '請先建立執行單號 1。');
+
+  let firstTrip = await request(app).post('/api/executions').send({
+    tripDispatchIds: [firstDispatchId],
+    primaryDispatchId: firstDispatchId,
+    executionSlotNo: 1,
     vehicleId,
     driverPersonId: driverId,
   });
   assert.equal(firstTrip.status, 201, JSON.stringify(firstTrip.body));
   assert.equal(firstTrip.body.legs.length, 1);
+  assert.equal(firstTrip.body.legs[0].dispatches.length, 1);
+  const firstTripCarpool = await request(app).post(`/api/executions/${firstTrip.body.id}/dispatches`).send({
+    dispatchId: secondDispatchId,
+  });
+  assert.equal(firstTripCarpool.status, 201, JSON.stringify(firstTripCarpool.body));
+  firstTrip = { body: firstTripCarpool.body };
   assert.deepEqual(firstTrip.body.legs[0].dispatches.map((item) => item.executionSlotNo), [1, 1]);
+  const duplicateCarpool = await request(app).post(`/api/executions/${firstTrip.body.id}/dispatches`).send({
+    dispatchId: secondDispatchId,
+  });
+  assert.equal(duplicateCarpool.status, 409);
+  assert.equal(duplicateCarpool.body.message, '此派車單已加入本趟執行單。');
   const incompletePaperRecord = await request(app)
     .put(`/api/executions/${firstTrip.body.id}/paper-record`)
     .send({
@@ -279,8 +450,20 @@ test('create separate execution records for each trip and calculate editable per
   ], 70000, 70007, '08:00-09:00');
   assert.equal(firstCompleted.status, 200, JSON.stringify(firstCompleted.body));
 
+  const duplicateSlot = await request(app).post('/api/executions').send({
+    tripDispatchIds: [firstDispatchId],
+    primaryDispatchId: firstDispatchId,
+    executionSlotNo: 1,
+    vehicleId,
+    driverPersonId: driverId,
+  });
+  assert.equal(duplicateSlot.status, 400);
+  assert.match(duplicateSlot.body.message, /執行單號 1 已建立/);
+
   const secondTrip = await request(app).post('/api/executions').send({
     tripDispatchIds: [firstDispatchId],
+    primaryDispatchId: firstDispatchId,
+    executionSlotNo: 2,
     vehicleId,
     driverPersonId: driverId,
   });
@@ -344,4 +527,135 @@ test('create separate execution records for each trip and calculate editable per
   assert.equal(Number(overriddenFirstTrip.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId).transportFee), 80);
   assert.equal(Number(overriddenSecondTrip.legs[0].dispatches[0].transportFee), 80);
   assert.equal(Number(overriddenSecondTrip.legs[0].dispatches[0].transportFeeOverride), 160);
+
+  const paperDispatchIds = [
+    await createDispatch('紙本共乘甲', '2026-12-24T08:00:00'),
+    await createDispatch('紙本共乘乙', '2026-12-24T08:15:00'),
+  ];
+  await query('UPDATE dispatches SET transport_fee_base=200 WHERE id=ANY($1::int[])', [paperDispatchIds]);
+  const paperTripPrimary = await request(app).post('/api/executions').send({
+    tripDispatchIds: [paperDispatchIds[0]],
+    vehicleId,
+    driverPersonId: driverId,
+  });
+  assert.equal(paperTripPrimary.status, 201, JSON.stringify(paperTripPrimary.body));
+  const paperTripCarpool = await request(app).post(`/api/executions/${paperTripPrimary.body.id}/dispatches`).send({
+    dispatchId: paperDispatchIds[1],
+  });
+  assert.equal(paperTripCarpool.status, 201, JSON.stringify(paperTripCarpool.body));
+  const paperTrip = { body: paperTripCarpool.body };
+  const createdPaperTrip = await request(app).get('/api/executions');
+  const createdPaperLeg = createdPaperTrip.body.find((item) => Number(item.id) === Number(paperTrip.body.id)).legs[0];
+  assert.ok(createdPaperLeg.dispatches.every((item) => item.transportFeeManual === false));
+
+  const paperRecords = paperDispatchIds.map((dispatchId) => ({
+    dispatchId,
+    transportFee: '100',
+    fuelLiters: '',
+  }));
+  const savedPaperDraft = await request(app).put(`/api/executions/${paperTrip.body.id}/paper-record`).send({
+    action: 'draft',
+    legs: [{
+      id: paperTrip.body.legs[0].id,
+      vehicleId,
+      driverPersonId: driverId,
+      dispatchRecords: paperRecords,
+    }],
+  });
+  assert.equal(savedPaperDraft.status, 200, JSON.stringify(savedPaperDraft.body));
+  assert.deepEqual(savedPaperDraft.body.legs[0].dispatches.map((item) => [
+    Number(item.transportFee),
+    item.transportFeeManual,
+    item.mileage,
+  ]), [[100, true, null], [100, true, null]]);
+
+  const completedPaperTrip = await completeTrip(paperTrip, paperRecords, 70200, 70210, '08:00-09:00');
+  assert.equal(completedPaperTrip.status, 200, JSON.stringify(completedPaperTrip.body));
+  assert.deepEqual(completedPaperTrip.body.legs[0].dispatches.map((item) => [
+    Number(item.transportFee),
+    item.transportFeeManual,
+    item.mileage,
+  ]), [[100, true, 10], [100, true, null]]);
+
+  const laterPaperTrip = await request(app).post('/api/executions').send({
+    tripDispatchIds: [paperDispatchIds[0]],
+    vehicleId,
+    driverPersonId: driverId,
+  });
+  assert.equal(laterPaperTrip.status, 201, JSON.stringify(laterPaperTrip.body));
+  const reloadedPaperTrips = await request(app).get('/api/executions');
+  const preservedPaperTrip = reloadedPaperTrips.body.find((item) => Number(item.id) === Number(paperTrip.body.id));
+  const laterPaperRecord = reloadedPaperTrips.body.find((item) => Number(item.id) === Number(laterPaperTrip.body.id));
+  const preservedManualFee = preservedPaperTrip.legs[0].dispatches.find((item) => Number(item.id) === paperDispatchIds[0]);
+  const laterEstimatedFee = laterPaperRecord.legs[0].dispatches[0];
+  assert.equal(Number(preservedManualFee.transportFee), 100);
+  assert.equal(preservedManualFee.transportFeeManual, true);
+  assert.equal(laterEstimatedFee.transportFeeManual, false);
+});
+
+test('creates and updates daily itineraries from the official workday calendar', async () => {
+  const originalFetch = globalThis.fetch;
+  const year = 2026;
+  const csvRows = ['西元日期,星期,是否放假,備註'];
+  for (let day = 1; day <= 365; day += 1) {
+    const date = new Date(Date.UTC(year, 0, day)).toISOString().slice(0, 10).replace(/-/g, '');
+    const isWorkday = date === '20261224';
+    csvRows.push(`${date},一,${isWorkday ? '0' : '2'},`);
+  }
+  const csv = csvRows.join('\r\n');
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('data.gov.tw')) {
+      return {
+        ok: true,
+        json: async () => ({
+          result: {
+            distribution: [{
+              resourceDescription: '115年政府行政機關辦公日曆表',
+              resourceFormat: 'CSV',
+              resourceDownloadUrl: 'https://www.dgpa.gov.tw/115.csv',
+            }],
+          },
+        }),
+      };
+    }
+    return { ok: true, text: async () => csv };
+  };
+
+  try {
+    const month = await request(app).get('/api/daily-itineraries?year=2026&month=12');
+    assert.equal(month.status, 200, JSON.stringify(month.body));
+    assert.equal(month.body.calendar.length, 31);
+    assert.equal(month.body.itineraries.length, 2);
+    assert.ok(month.body.itineraries.every((item) => item.date === '2026-12-24'));
+
+    const pickup = month.body.itineraries.find((item) => item.tripType === 'pickup');
+    const saved = await request(app).put(`/api/daily-itineraries/${pickup.id}`).send({
+      actualStartTime: '08:05',
+      actualEndTime: '08:55',
+      startMileage: 100,
+      endMileage: 112,
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.distance, 12);
+
+    const openedHoliday = await request(app).patch('/api/daily-itinerary-calendar/2026-12-25').send({
+      isWorkday: true,
+      note: '補班',
+    });
+    assert.equal(openedHoliday.status, 200, JSON.stringify(openedHoliday.body));
+    const updatedMonth = await request(app).get('/api/daily-itineraries?year=2026&month=12');
+    assert.equal(updatedMonth.body.itineraries.length, 4);
+    assert.equal(updatedMonth.body.itineraries.filter((item) => item.date === '2026-12-25').length, 2);
+
+    const closedWorkday = await request(app).patch('/api/daily-itinerary-calendar/2026-12-24').send({
+      isWorkday: false,
+      note: '停班',
+    });
+    assert.equal(closedWorkday.status, 200, JSON.stringify(closedWorkday.body));
+    const finalMonth = await request(app).get('/api/daily-itineraries?year=2026&month=12');
+    assert.equal(finalMonth.body.itineraries.length, 2);
+    assert.ok(finalMonth.body.itineraries.every((item) => item.date === '2026-12-25'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

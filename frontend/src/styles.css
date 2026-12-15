@@ -143,6 +143,16 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .success-bar { margin-bottom: 14px; border-color: #d4e8d8; background: #f1f8f1; color: #39744f; }
 .request-list-panel { margin-top: 16px; }
 .master-data-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 15px; }
+.master-data-2-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.master-data-2-card { min-width: 0; min-height: 132px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 20px; border: 1px solid #dde6de; border-radius: 10px; background: #fff; color: var(--ink); text-align: left; box-shadow: 0 3px 12px rgba(35,55,43,.04); transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
+.master-data-2-card:hover { border-color: #9abda4; box-shadow: 0 8px 22px rgba(35,55,43,.08); transform: translateY(-1px); }
+.master-data-2-icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; background: #e7f1e8; color: #3f7957; }
+.master-data-2-copy { display: grid; gap: 6px; }
+.master-data-2-copy strong { font-size: var(--type-card-title); }
+.master-data-2-copy span { color: #718078; font-size: var(--type-caption); line-height: 1.55; }
+.master-data-2-meta { grid-column: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #3f7957; font-size: var(--type-caption); font-weight: 700; }
+.master-data-2-back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 14px; padding: 0 10px; border: 1px solid #dce6dd; border-radius: 7px; background: #fff; color: #4f6658; font-size: var(--type-caption); font-weight: 700; }
+.master-data-2-back:hover { border-color: #aecab6; color: #34735a; }
 .master-panel { min-width: 0; }
 .account-panel { grid-column: 1 / -1; }
 .master-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -361,9 +371,6 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .pending-dispatch-panel .dispatch-request-route { align-items: flex-start; flex-direction: column; gap: 4px; }
 .dispatch-request-summary .primary-action { min-height: 40px; padding: 0 12px; font-size: var(--type-label); }
 
-.time-select-pair { display: grid; width: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
-.time-part-input { width: 100%; min-width: 0; padding-right: 8px; padding-left: 8px; text-align: center; }
-.time-part-unit { flex: 0 0 auto; color: #68786e; font-size: var(--type-label); }
 .date-time-select { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .date-time-field { display: grid; gap: 5px; }
 .date-format-hint { color: #76847a; font-size: var(--type-caption); font-weight: 450; }
@@ -423,6 +430,30 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .execution-detail-dispatches > strong { color: #34453d; font-size: var(--type-control); }
 .execution-notes { display: flex; gap: 9px; }
 .execution-paper-form { display: grid; gap: 14px; }
+.daily-itinerary-settings .panel-heading > div { max-width: 760px; }
+.daily-itinerary-settings .panel-heading > div > p:last-child { margin: 6px 0 0; color: #78867d; font-size: var(--type-caption); }
+.daily-itinerary-template { min-width: 0; padding: 16px; border: 1px solid #e4eae4; border-radius: 9px; background: #fbfcfb; }
+.daily-itinerary-template h3 { margin: 0 0 14px; color: #34453d; font-size: var(--type-card-title); }
+.daily-itinerary-template .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.daily-itinerary-form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.daily-itinerary-saved-settings { margin-top: 20px; padding: 16px; border: 1px solid #e4eae4; border-radius: 9px; background: #fbfcfb; }
+.daily-itinerary-saved-settings h3 { margin: 0; color: #34453d; font-size: var(--type-card-title); }
+.daily-itinerary-saved-settings > p { margin: 5px 0 12px; color: #78867d; font-size: var(--type-caption); }
+.daily-itinerary-saved-list { display: grid; gap: 6px; }
+.daily-itinerary-saved-row { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 2fr) auto; align-items: center; gap: 12px; padding: 9px 10px; border: 1px solid #e8ede8; border-radius: 7px; background: #fff; }
+.daily-itinerary-saved-row > strong { color: #34453d; }
+.daily-itinerary-saved-row > span:nth-child(2) { color: #596a60; font-size: var(--type-caption); }
+.daily-itinerary-empty-list { grid-column: 1 / -1; margin: 0; padding: 8px 0; color: #78867d; font-size: var(--type-caption); }
+.daily-itinerary-calendar-settings { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.daily-itinerary-calendar-settings summary { color: #345b49; font-weight: 700; cursor: pointer; }
+.daily-itinerary-calendar-heading { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 14px 0 8px; }
+.daily-itinerary-calendar-heading .trip-action-button { margin-left: 8px; }
+.daily-itinerary-calendar-list { display: grid; gap: 6px; max-height: 440px; overflow: auto; margin-top: 10px; }
+.daily-itinerary-calendar-day { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid #e8ede8; border-radius: 7px; }
+.daily-itinerary-calendar-day > div { display: grid; gap: 2px; }
+.daily-itinerary-calendar-day > div > span { color: #78867d; font-size: var(--type-caption); }
+.daily-itinerary-workday-state { color: #78867d; font-size: var(--type-caption); }
+.daily-itinerary-workday-state.is-workday { color: #2d7654; font-weight: 700; }
 .execution-leg-sheet { min-width: 0; overflow: hidden; border: 1px solid #e4eae4; border-radius: 8px; background: #fff; }
 .execution-dispatch-costs { margin-top: 10px; }
 .execution-dispatch-costs .data-table { min-width: 760px; }
@@ -620,6 +651,7 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .heading-actions .search-box { flex: 1; min-width: 0; }
   .overview-grid { grid-template-columns: 1fr; }
   .master-data-grid { grid-template-columns: 1fr; }
+  .master-data-2-grid { grid-template-columns: 1fr; }
   .master-panel { height: auto; display: block; overflow: visible; }
   .account-panel { grid-column: auto; }
   .master-panel > .master-table-wrap { overflow: visible; }
@@ -909,6 +941,15 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .execution-create-grid > .mileage-context { grid-column: 1 / -1; margin: 0; }
 .execution-create-date { max-width: 240px; }
 .execution-create-dispatch { min-width: 0; }
+.execution-primary-dispatch { min-width: 0; padding: 14px; border: 1px solid #e3eae3; border-radius: 8px; background: #fbfcfb; }
+.execution-primary-dispatch-heading { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid #e8ede8; color: #64736a; font-size: var(--type-caption); }
+.execution-primary-dispatch-heading > div { display: grid; gap: 4px; }
+.execution-primary-dispatch-heading strong { color: #34463b; font-size: var(--type-control); }
+.execution-slot-list { display: grid; gap: 8px; padding-top: 12px; }
+.execution-slot-row { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 9px 10px; border: 1px solid #e8ede8; border-radius: 7px; background: #fff; }
+.execution-slot-row > strong { color: #34463b; white-space: nowrap; }
+.execution-slot-row > span { flex: 1; min-width: 0; color: #64736a; font-size: var(--type-caption); overflow-wrap: anywhere; }
+.execution-inline-link { padding: 0; border: 0; background: transparent; color: #317b5a; font: inherit; text-decoration: underline; cursor: pointer; }
 .execution-dispatch-picker { min-width: 0; }
 .execution-dispatch-picker .form-select { width: 100%; min-width: 0; }
 .execution-selected-dispatches { margin-top: 0; }
@@ -930,6 +971,12 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .execution-dispatch-card-heading > div > span { color: #68776e; font-size: var(--type-secondary); overflow-wrap: anywhere; }
 .execution-dispatch-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding-top: 13px; }
 .execution-dispatch-field { min-width: 0; display: grid; align-content: start; gap: 6px; margin: 0; }
+.execution-carpool-association { display: grid; gap: 10px; margin-top: 16px; padding: 14px; border: 1px solid #e3eae3; border-radius: 8px; background: #fbfcfb; }
+.execution-carpool-association .form-field { max-width: 560px; }
+.execution-carpool-preview { display: grid; gap: 6px; padding: 11px 12px; border: 1px solid #e8ede8; border-radius: 7px; background: #fff; color: #64736a; font-size: var(--type-caption); }
+.execution-carpool-preview strong { color: #34463b; font-size: var(--type-control); }
+.execution-carpool-preview span { min-width: 0; overflow-wrap: anywhere; }
+.execution-carpool-preview .primary-action { justify-self: start; }
 .execution-mileage-choice { display: flex; align-items: center; gap: 9px; min-height: var(--control-height); color: #405449; font-size: var(--type-control); font-weight: 500; }
 .execution-mileage-choice input { width: 18px; height: 18px; flex: 0 0 auto; margin: 0; accent-color: var(--green); }
 .execution-detail-dialog { width: min(920px, 100%); }
@@ -966,6 +1013,13 @@ body .report-readable .form-control, body .report-readable .form-select { font-s
 @media (max-width: 760px) {
   :root { --type-page-title: 24px; --type-section-title: 19px; --type-card-title: 16px; }
   .execution-create-grid, .execution-info-grid { grid-template-columns: 1fr; }
+  .execution-slot-row { flex-wrap: wrap; }
+  .execution-primary-dispatch-heading { flex-direction: column; }
+  .daily-itinerary-template .form-grid { grid-template-columns: 1fr; }
+  .daily-itinerary-saved-row { grid-template-columns: 1fr auto; }
+  .daily-itinerary-saved-row > span:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .daily-itinerary-calendar-day { grid-template-columns: 1fr auto; }
+  .daily-itinerary-calendar-day .trip-action-button { grid-column: 1 / -1; }
   .execution-create-date { max-width: none; }
   .execution-dispatch-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

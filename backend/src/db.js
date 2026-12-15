@@ -180,8 +180,43 @@ export async function initDb() {
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS medical_institution_name TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS payment_type TEXT');
     await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS business_reason TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS daily_itinerary_date DATE');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS daily_itinerary_type TEXT');
+    await client.query('ALTER TABLE travel_requests ADD COLUMN IF NOT EXISTS daily_itinerary_no INTEGER NOT NULL DEFAULT 1');
     await client.query('ALTER TABLE travel_requests ALTER COLUMN departure_location DROP NOT NULL');
     await client.query('ALTER TABLE travel_requests DROP COLUMN IF EXISTS contact_phone');
+    await client.query(`DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_indexes
+          WHERE schemaname=current_schema()
+            AND indexname='travel_requests_daily_itinerary_unique_idx'
+            AND position('daily_itinerary_no' IN indexdef)=0
+        ) THEN
+          DROP INDEX travel_requests_daily_itinerary_unique_idx;
+        END IF;
+      END $$`);
+    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS travel_requests_daily_itinerary_unique_idx
+      ON travel_requests(daily_itinerary_date,daily_itinerary_type,daily_itinerary_no)
+      WHERE daily_itinerary_type IS NOT NULL`);
+    await client.query(`DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname='travel_requests_daily_itinerary_no_check'
+        ) THEN
+          ALTER TABLE travel_requests ADD CONSTRAINT travel_requests_daily_itinerary_no_check
+            CHECK (daily_itinerary_no IN (1,2));
+        END IF;
+      END $$`);
+    await client.query(`DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname='travel_requests_daily_itinerary_type_check'
+        ) THEN
+          ALTER TABLE travel_requests ADD CONSTRAINT travel_requests_daily_itinerary_type_check
+            CHECK (daily_itinerary_type IS NULL OR daily_itinerary_type IN ('pickup','dropoff'));
+        END IF;
+      END $$`);
     await client.query(`UPDATE travel_requests SET request_category = purpose WHERE request_category IS NULL`);
     await client.query(`
       UPDATE travel_requests r SET requester_name = p.name
@@ -377,12 +412,14 @@ export async function initDb() {
     await client.query(`CREATE SEQUENCE IF NOT EXISTS execution_number_seq START WITH 1`);
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS daily_document_counters (
-        document_type CHAR(1) NOT NULL CHECK (document_type IN ('A','B')),
+        document_type CHAR(1) NOT NULL CHECK (document_type IN ('A','B','G','F')),
         document_date DATE NOT NULL,
         last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 9999),
         PRIMARY KEY (document_type, document_date)
       );
     `);
+    await client.query('ALTER TABLE daily_document_counters DROP CONSTRAINT IF EXISTS daily_document_counters_document_type_check');
+    await client.query("ALTER TABLE daily_document_counters ADD CONSTRAINT daily_document_counters_document_type_check CHECK (document_type IN ('A','B','G','F'))");
     await client.query('ALTER TABLE daily_document_counters DROP CONSTRAINT IF EXISTS daily_document_counters_last_number_check');
     await client.query('ALTER TABLE daily_document_counters ADD CONSTRAINT daily_document_counters_last_number_check CHECK (last_number BETWEEN 1 AND 9999)');
     await safeCreate(`
@@ -450,6 +487,8 @@ export async function initDb() {
     await client.query('ALTER TABLE execution_leg_dispatches DROP CONSTRAINT IF EXISTS execution_leg_dispatches_dispatch_leg_id_key');
     await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE');
     await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS transport_fee NUMERIC(10,2)');
+    await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS transport_fee_manual BOOLEAN NOT NULL DEFAULT FALSE');
+    await client.query('ALTER TABLE execution_leg_dispatches ADD COLUMN IF NOT EXISTS reported_mileage INTEGER');
     await client.query("UPDATE execution_leg_dispatches eld SET slot_no=el.slot_no FROM execution_legs el WHERE el.id=eld.execution_leg_id AND eld.slot_no IS NULL");
     await client.query('ALTER TABLE execution_leg_dispatches ALTER COLUMN slot_no SET NOT NULL');
     await client.query('DROP INDEX IF EXISTS execution_leg_dispatches_active_unique_idx');
@@ -535,6 +574,82 @@ export async function initDb() {
     `);
     await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_vehicle_time_idx ON execution_legs(vehicle_id, scheduled_start_time, scheduled_end_time)`);
     await client.query(`CREATE INDEX IF NOT EXISTS execution_legs_driver_time_idx ON execution_legs(driver_person_id, scheduled_start_time, scheduled_end_time)`);
+
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS official_workday_calendar (
+        work_date DATE PRIMARY KEY,
+        is_workday BOOLEAN NOT NULL,
+        official_is_workday BOOLEAN NOT NULL,
+        official_note TEXT NOT NULL DEFAULT '',
+        manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+        override_note TEXT NOT NULL DEFAULT '',
+        official_updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `);
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS daily_itineraries (
+        id SERIAL PRIMARY KEY,
+        itinerary_date DATE NOT NULL,
+        trip_type TEXT NOT NULL CHECK (trip_type IN ('pickup', 'dropoff')),
+        location TEXT NOT NULL DEFAULT '市區',
+        scheduled_start_time TIME NOT NULL,
+        scheduled_end_time TIME NOT NULL,
+        vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+        driver_person_id INTEGER REFERENCES persons(id) ON DELETE SET NULL,
+        actual_start_time TIME,
+        actual_end_time TIME,
+        start_mileage INTEGER,
+        end_mileage INTEGER,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        UNIQUE (itinerary_date, trip_type),
+        CHECK (scheduled_end_time > scheduled_start_time),
+        CHECK (actual_end_time IS NULL OR actual_start_time IS NULL OR actual_end_time >= actual_start_time),
+        CHECK (end_mileage IS NULL OR start_mileage IS NULL OR end_mileage >= start_mileage)
+      );
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS daily_itineraries_date_idx ON daily_itineraries(itinerary_date,trip_type)');
+    await safeCreate(`
+      CREATE TABLE IF NOT EXISTS daily_itinerary_templates (
+        trip_type TEXT NOT NULL CHECK (trip_type IN ('pickup','dropoff')),
+        slot_no INTEGER NOT NULL CHECK (slot_no IN (1,2)),
+        scheduled_start_time TIME NOT NULL,
+        scheduled_end_time TIME NOT NULL,
+        vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+        driver_person_id INTEGER REFERENCES persons(id) ON DELETE SET NULL,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (trip_type,slot_no),
+        CHECK (scheduled_end_time > scheduled_start_time)
+      );
+    `);
+    await client.query('ALTER TABLE daily_itinerary_templates ADD COLUMN IF NOT EXISTS slot_no INTEGER NOT NULL DEFAULT 1');
+    await client.query(`DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid='daily_itinerary_templates'::regclass
+            AND conname='daily_itinerary_templates_slot_no_check'
+        ) THEN
+          ALTER TABLE daily_itinerary_templates ADD CONSTRAINT daily_itinerary_templates_slot_no_check
+            CHECK (slot_no IN (1,2));
+        END IF;
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid='daily_itinerary_templates'::regclass
+            AND conname='daily_itinerary_templates_pkey'
+            AND array_length(conkey,1)=2
+        ) THEN
+          ALTER TABLE daily_itinerary_templates DROP CONSTRAINT IF EXISTS daily_itinerary_templates_pkey;
+          ALTER TABLE daily_itinerary_templates ADD CONSTRAINT daily_itinerary_templates_pkey
+            PRIMARY KEY (trip_type,slot_no);
+        END IF;
+      END $$`);
+    await client.query(`
+      INSERT INTO daily_itinerary_templates (trip_type,slot_no,scheduled_start_time,scheduled_end_time)
+      VALUES ('pickup',1,'08:00','09:00'),('pickup',2,'08:00','09:00'),
+             ('dropoff',1,'15:30','17:00'),('dropoff',2,'15:30','17:00')
+      ON CONFLICT (trip_type,slot_no) DO NOTHING
+    `);
 
     // Migrate historical trip records once. Unstarted single-request dispatches remain
     // available to be grouped into a new execution from the dispatch screen.
