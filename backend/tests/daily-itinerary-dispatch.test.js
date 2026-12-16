@@ -7,20 +7,24 @@ import { app } from '../src/server.js';
 import { closePool, initDb, query } from '../src/db.js';
 
 let agent;
+let dispatcherAgent;
 const fixture = {
   vehicleIds: [],
   personIds: [],
   originalCalendarRows: [],
+  originalCurrentCalendarRows: [],
   originalTemplateRows: [],
   originalRequestIds: [],
+  originalCurrentMonthRequestIds: [],
   originalCounterRows: [],
 };
 
-function makeCalendarCsv(year) {
+function makeCalendarCsv(year, workdayDate) {
   const rows = ['西元日期,星期,是否放假,備註'];
-  for (let day = 1; day <= 365; day += 1) {
+  const daysInYear = new Date(Date.UTC(year, 1, 29)).getUTCDate() === 29 ? 366 : 365;
+  for (let day = 1; day <= daysInYear; day += 1) {
     const date = new Date(Date.UTC(year, 0, day)).toISOString().slice(0, 10).replace(/-/g, '');
-    rows.push(`${date},一,${date === `${year}1228` ? '0' : '2'},`);
+    rows.push(`${date},一,${date === workdayDate ? '0' : '2'},`);
   }
   return rows.join('\r\n');
 }
@@ -29,9 +33,16 @@ test.before(async () => {
   await initDb();
   const suffix = randomUUID();
   const currentDates = await query(
-    `SELECT to_char(date_trunc('year',NOW() AT TIME ZONE 'Asia/Taipei')::date,'YYYY-MM-DD') AS annual_date`,
+    `SELECT to_char(date_trunc('year',NOW() AT TIME ZONE 'Asia/Taipei')::date,'YYYY-MM-DD') AS annual_date,
+       EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Taipei'))::int AS current_year,
+       EXTRACT(MONTH FROM (NOW() AT TIME ZONE 'Asia/Taipei'))::int AS current_month,
+       to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date,'YYYY-MM-DD') AS today`,
   );
   fixture.counterDate = currentDates.rows[0].annual_date;
+  fixture.currentYear = Number(currentDates.rows[0].current_year);
+  fixture.currentMonth = Number(currentDates.rows[0].current_month);
+  fixture.currentMonthStart = `${fixture.currentYear}-${String(fixture.currentMonth).padStart(2, '0')}-01`;
+  fixture.currentMonthEnd = `${fixture.currentYear}-${String(fixture.currentMonth).padStart(2, '0')}-${String(new Date(fixture.currentYear, fixture.currentMonth, 0).getDate()).padStart(2, '0')}`;
   const counterRows = await query(
     `SELECT document_type,document_date,last_number
      FROM daily_document_counters WHERE document_type='F' AND document_date=$1::date`,
@@ -68,6 +79,31 @@ test.before(async () => {
      WHERE work_date >= $1::date AND work_date < $2::date`,
     [`${fixture.year}-01-01`, `${fixture.year + 1}-01-01`],
   )).rows;
+  fixture.originalCurrentCalendarRows = (await query(
+    `SELECT to_char(work_date,'YYYY-MM-DD') AS work_date,is_workday,official_is_workday,
+       official_note,manual_override,override_note,official_updated_at,updated_at
+     FROM official_workday_calendar
+     WHERE work_date >= $1::date AND work_date < $2::date`,
+    [`${fixture.currentYear}-01-01`, `${fixture.currentYear + 1}-01-01`],
+  )).rows;
+  fixture.originalCurrentMonthRequestIds = (await query(
+    `SELECT id FROM travel_requests
+     WHERE daily_itinerary_type IS NOT NULL
+       AND daily_itinerary_date >= $1::date AND daily_itinerary_date <= $2::date`,
+    [fixture.currentMonthStart, fixture.currentMonthEnd],
+  )).rows.map((row) => Number(row.id));
+  const overriddenHolidays = new Set(fixture.originalCurrentCalendarRows
+    .filter((row) => row.manual_override && !row.is_workday)
+    .map((row) => row.work_date));
+  const firstDay = Number(String(currentDates.rows[0].today).slice(8, 10));
+  const lastDay = Number(fixture.currentMonthEnd.slice(8, 10));
+  for (let day = lastDay; day >= firstDay; day -= 1) {
+    const date = `${fixture.currentYear}-${String(fixture.currentMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (date <= fixture.currentMonthEnd && !overriddenHolidays.has(date)) {
+      fixture.currentWorkdayDate = date.replace(/-/g, '');
+      break;
+    }
+  }
   fixture.originalTemplateRows = (await query(
     `SELECT trip_type,slot_no,scheduled_start_time,scheduled_end_time,vehicle_id,driver_person_id,updated_at
      FROM daily_itinerary_templates`,
@@ -89,6 +125,7 @@ test.before(async () => {
   }
 
   const role = await query("SELECT id FROM roles WHERE code='admin'");
+  const dispatcherRole = await query("SELECT id FROM roles WHERE code='dispatcher'");
   const adminPassword = 'daily-itinerary-test-password';
   const adminPerson = await query(
     `INSERT INTO persons (name,unit_id,email,status)
@@ -114,6 +151,24 @@ test.before(async () => {
     password: adminPassword,
   });
   assert.equal(login.status, 200, 'test admin should be able to log in');
+  const dispatcherAccount = await query(
+    `INSERT INTO accounts (username,email,password_hash,role_id,person_id,status)
+     VALUES ($1,$2,$3,$4,$5,'active') RETURNING id`,
+    [
+      `daily-itinerary-dispatcher-${suffix}`,
+      `daily-itinerary-dispatcher-${suffix}@example.test`,
+      await bcrypt.hash(adminPassword, 4),
+      dispatcherRole.rows[0].id,
+      fixture.adminPersonId,
+    ],
+  );
+  fixture.dispatcherAccountId = Number(dispatcherAccount.rows[0].id);
+  dispatcherAgent = request.agent(app);
+  const dispatcherLogin = await dispatcherAgent.post('/api/auth/login').send({
+    username: `daily-itinerary-dispatcher-${suffix}`,
+    password: adminPassword,
+  });
+  assert.equal(dispatcherLogin.status, 200, 'test dispatcher should be able to log in');
 
   for (let slot = 1; slot <= 4; slot += 1) {
     const person = await query(
@@ -154,29 +209,35 @@ test.before(async () => {
 
   const originalWorkdayFetch = globalThis.fetch;
   fixture.originalWorkdayFetch = originalWorkdayFetch;
-  const csv = makeCalendarCsv(fixture.year);
+  const csvByYear = new Map([
+    [fixture.year, makeCalendarCsv(fixture.year, `${fixture.year}1228`)],
+    [fixture.currentYear, makeCalendarCsv(fixture.currentYear, fixture.currentWorkdayDate || '00000000')],
+  ]);
+  const resources = [...csvByYear.keys()].map((year) => ({
+    resourceDescription: `${year - 1911}年政府行政機關辦公日曆表`,
+    resourceFormat: 'CSV',
+    resourceDownloadUrl: `https://www.dgpa.gov.tw/${year}.csv`,
+  }));
   globalThis.fetch = async (url) => {
     if (String(url).includes('data.gov.tw')) {
       return {
         ok: true,
         json: async () => ({
           result: {
-            distribution: [{
-              resourceDescription: `${fixture.year - 1911}年政府行政機關辦公日曆表`,
-              resourceFormat: 'CSV',
-              resourceDownloadUrl: `https://www.dgpa.gov.tw/${fixture.year}.csv`,
-            }],
+            distribution: resources,
           },
         }),
       };
     }
-    return { ok: true, text: async () => csv };
+    const year = Number(String(url).match(/(\d{4})\.csv$/)?.[1]);
+    return { ok: true, text: async () => csvByYear.get(year) };
   };
 });
 
 test.after(async () => {
   try {
     if (agent) await agent.post('/api/auth/logout');
+    if (dispatcherAgent) await dispatcherAgent.post('/api/auth/logout');
     globalThis.fetch = fixture.originalWorkdayFetch || globalThis.fetch;
     if (fixture.year) {
       await query(
@@ -193,6 +254,43 @@ test.after(async () => {
         [`${fixture.year}-01-01`, `${fixture.year + 1}-01-01`, fixture.originalCalendarRows.map((row) => row.work_date)],
       );
       for (const row of fixture.originalCalendarRows) {
+        await query(
+          `INSERT INTO official_workday_calendar
+             (work_date,is_workday,official_is_workday,official_note,manual_override,override_note,official_updated_at,updated_at)
+           VALUES ($1::date,$2,$3,$4,$5,$6,$7,$8)
+           ON CONFLICT (work_date) DO UPDATE SET
+             is_workday=EXCLUDED.is_workday,official_is_workday=EXCLUDED.official_is_workday,
+             official_note=EXCLUDED.official_note,manual_override=EXCLUDED.manual_override,
+             override_note=EXCLUDED.override_note,official_updated_at=EXCLUDED.official_updated_at,
+             updated_at=EXCLUDED.updated_at`,
+          [
+            row.work_date,
+            row.is_workday,
+            row.official_is_workday,
+            row.official_note,
+            row.manual_override,
+            row.override_note,
+            row.official_updated_at,
+            row.updated_at,
+          ],
+        );
+      }
+    }
+    if (fixture.currentYear) {
+      await query(
+        `DELETE FROM travel_requests
+         WHERE daily_itinerary_type IS NOT NULL
+           AND daily_itinerary_date >= $1::date AND daily_itinerary_date <= $2::date
+           AND NOT (id=ANY($3::int[]))`,
+        [fixture.currentMonthStart, fixture.currentMonthEnd, fixture.originalCurrentMonthRequestIds],
+      );
+      await query(
+        `DELETE FROM official_workday_calendar
+         WHERE work_date >= $1::date AND work_date < $2::date
+           AND NOT (work_date=ANY($3::date[]))`,
+        [`${fixture.currentYear}-01-01`, `${fixture.currentYear + 1}-01-01`, fixture.originalCurrentCalendarRows.map((row) => row.work_date)],
+      );
+      for (const row of fixture.originalCurrentCalendarRows) {
         await query(
           `INSERT INTO official_workday_calendar
              (work_date,is_workday,official_is_workday,official_note,manual_override,override_note,official_updated_at,updated_at)
@@ -250,6 +348,7 @@ test.after(async () => {
       await query('DELETE FROM vehicles WHERE id=ANY($1::int[])', [fixture.vehicleIds]);
     }
     if (fixture.accountId) await query('DELETE FROM accounts WHERE id=$1', [fixture.accountId]);
+    if (fixture.dispatcherAccountId) await query('DELETE FROM accounts WHERE id=$1', [fixture.dispatcherAccountId]);
     const personIds = [...fixture.personIds, fixture.adminPersonId].filter(Boolean);
     if (personIds.length) await query('DELETE FROM persons WHERE id=ANY($1::int[])', [personIds]);
     if (fixture.createdUnit && fixture.unitId) await query('DELETE FROM units WHERE id=$1', [fixture.unitId]);
@@ -292,6 +391,29 @@ test('calendar reads do not dispatch; the explicit monthly action dispatches onc
   assert.equal(dispatch.body.createdDispatchCount, 4);
   assert.equal(dispatch.body.removedDispatchCount, 1);
   const repeatedDispatch = await agent.post('/api/daily-itineraries/dispatch').send({ year: fixture.year, month: 12 });
+  assert.equal(repeatedDispatch.status, 200, JSON.stringify(repeatedDispatch.body));
+  assert.equal(repeatedDispatch.body.createdDispatchCount, 0);
+});
+
+test('dispatchers can dispatch the server current month without calendar-management access', async (context) => {
+  if (!fixture.currentWorkdayDate) {
+    return context.skip('no dispatchable current-month day is available');
+  }
+  if (fixture.originalCurrentMonthRequestIds.length) {
+    return context.skip('current month already contains daily itinerary requests');
+  }
+
+  const selectedMonthDispatch = await dispatcherAgent.post('/api/daily-itineraries/dispatch')
+    .send({ year: fixture.year, month: 12 });
+  assert.equal(selectedMonthDispatch.status, 403);
+
+  const dispatch = await dispatcherAgent.post('/api/daily-itineraries/dispatch-current-month');
+  assert.equal(dispatch.status, 200, JSON.stringify(dispatch.body));
+  assert.equal(dispatch.body.year, fixture.currentYear);
+  assert.equal(dispatch.body.month, fixture.currentMonth);
+  assert.ok(dispatch.body.createdDispatchCount > 0);
+
+  const repeatedDispatch = await dispatcherAgent.post('/api/daily-itineraries/dispatch-current-month');
   assert.equal(repeatedDispatch.status, 200, JSON.stringify(repeatedDispatch.body));
   assert.equal(repeatedDispatch.body.createdDispatchCount, 0);
 });

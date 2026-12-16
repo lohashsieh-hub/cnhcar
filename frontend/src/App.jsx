@@ -1078,6 +1078,8 @@ function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [dailyItineraryWarning, setDailyItineraryWarning] = useState('');
+  const [currentMonthItineraryStatus, setCurrentMonthItineraryStatus] = useState({ error: '', success: '', warning: '' });
+  const [dispatchingCurrentMonthItineraries, setDispatchingCurrentMonthItineraries] = useState(false);
   const [search, setSearch] = useState('');
   const [requestFilters, setRequestFilters] = useState({ requestNo: '', unit: '', vehicleId: '', date: '' });
   const [pendingRequestFilters, setPendingRequestFilters] = useState({ requestNo: '', unit: '', date: '' });
@@ -1317,6 +1319,7 @@ function App() {
     setRoles([]);
     setAuditLogs([]);
     setError('');
+    setCurrentMonthItineraryStatus({ error: '', success: '', warning: '' });
     setEditingRecord(null);
     setEntityForm({});
     setEntityMessage({ error: '', success: '' });
@@ -1346,6 +1349,39 @@ function App() {
       setResetMessage({ error: failure.message || '重置測試資料失敗。', success: '' });
     } finally {
       setResettingData(false);
+    }
+  }
+  async function dispatchCurrentMonthItineraries() {
+    if (dispatchingCurrentMonthItineraries) return;
+    setCurrentMonthItineraryStatus({ error: '', success: '', warning: '' });
+    setDispatchingCurrentMonthItineraries(true);
+    try {
+      const response = await fetch('/api/daily-itineraries/dispatch-current-month', { method: 'POST' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '派發本月固定行程失敗。');
+      if (!result.templatesConfigured) {
+        setCurrentMonthItineraryStatus({
+          error: '每日固定行程四組設定尚未完成，或同方向車輛重複，請先完成設定。',
+          success: '',
+          warning: result.calendarWarning || '',
+        });
+        return;
+      }
+      const createdCount = Number(result.createdDispatchCount || 0);
+      const removedCount = Number(result.removedDispatchCount || 0);
+      const monthLabel = `${Number(result.year) - 1911}年${result.month}月`;
+      setCurrentMonthItineraryStatus({
+        error: '',
+        success: createdCount || removedCount
+          ? `已派發${monthLabel}固定行程：新增 ${createdCount} 張派車單${removedCount ? `，移除放假日未執行派車 ${removedCount} 張` : ''}。`
+          : `${monthLabel}沒有新增固定行程派車單，可能已派發或本月沒有剩餘上班日。`,
+        warning: result.calendarWarning || '',
+      });
+      if (createdCount > 0 || removedCount > 0) await loadData({ quiet: true });
+    } catch (failure) {
+      setCurrentMonthItineraryStatus({ error: failure.message || '派發本月固定行程失敗。', success: '', warning: '' });
+    } finally {
+      setDispatchingCurrentMonthItineraries(false);
     }
   }
   async function submitExecution(executionSlotNo) {
@@ -1828,6 +1864,7 @@ function App() {
   const canOperateFleet = hasRole('admin', 'administrative_admin', 'dispatcher', 'driver');
   const canExecuteTrips = hasRole('admin', 'administrative_admin', 'dispatcher', 'driver');
   const canManageDriverRecords = hasRole('admin', 'administrative_admin');
+  const canDispatchCurrentMonthItineraries = hasRole('admin', 'administrative_admin', 'dispatcher');
   const canEditDestination = hasRole('admin', 'administrative_admin', 'dispatcher');
   const canViewDriverAttendance = canManageDriverRecords || hasRole('driver');
   const canViewReports = hasRole('admin', 'administrative_admin', 'dispatcher');
@@ -2836,7 +2873,15 @@ function App() {
           {activePage === 'requests' && (
             <>
               <section className="content-panel full-panel request-list-panel">
-                <div className="panel-heading"><div><p className="panel-kicker">DISPATCH ORDERS</p><h2>派車單 <span className="heading-count">{filteredRequests.length}</span></h2></div></div>
+                <div className="panel-heading">
+                  <div><p className="panel-kicker">DISPATCH ORDERS</p><h2>派車單 <span className="heading-count">{filteredRequests.length}</span></h2></div>
+                  {canDispatchCurrentMonthItineraries && <button className="primary-action" type="button" onClick={dispatchCurrentMonthItineraries} disabled={dispatchingCurrentMonthItineraries || refreshing} title="依系統目前月份派發固定行程">
+                    <CalendarDays size={15} />{dispatchingCurrentMonthItineraries ? '派車中…' : '派本月固定行程派車單'}
+                  </button>}
+                </div>
+                {currentMonthItineraryStatus.error && <div className="form-error" role="alert"><CircleAlert size={16} />{currentMonthItineraryStatus.error}</div>}
+                {currentMonthItineraryStatus.success && <div className="success-bar" role="status"><Check size={16} />{currentMonthItineraryStatus.success}</div>}
+                {currentMonthItineraryStatus.warning && <div className="form-notice" role="status">{currentMonthItineraryStatus.warning}</div>}
                 <div className="request-filter-bar" aria-label={"\u6d3e\u8eca\u55ae\u7be9\u9078\u689d\u4ef6"}>
                   <label><span>{"\u6d3e\u8eca\u55ae\u865f"}</span><input value={requestFilters.requestNo} onChange={(event) => { setListPages((current) => ({ ...current, requests: 1 })); setRequestFilters((current) => ({ ...current, requestNo: event.target.value })); }} placeholder={"\u8f38\u5165\u6d3e\u8eca\u55ae\u865f"} /></label>
                   <label><span>{"\u55ae\u4f4d"}</span><select value={requestFilters.unit} onChange={(event) => { setListPages((current) => ({ ...current, requests: 1 })); setRequestFilters((current) => ({ ...current, unit: event.target.value })); }}><option value="">{"\u5168\u90e8\u55ae\u4f4d"}</option>{[...new Set(requests.map((request) => request.unit_name || request.unitName).filter(Boolean))].sort().map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select></label>

@@ -1027,6 +1027,18 @@ async function prepareDailyItineraryMonth(year, month, refreshCalendar = false) 
   return { ...result, removedDispatchCount, calendarWarning, monthStart, monthEnd };
 }
 
+async function dispatchDailyItineraryMonth(year, month) {
+  const prepared = await prepareDailyItineraryMonth(year, month);
+  return {
+    year,
+    month,
+    calendarWarning: prepared.calendarWarning,
+    createdDispatchCount: prepared.created,
+    removedDispatchCount: prepared.removedDispatchCount,
+    templatesConfigured: prepared.configured,
+  };
+}
+
 const driverLeaveTypes = new Set(['特休', '補休', '事假', '病假', '公假', '婚假', '喪假', '其他']);
 const driverOvertimeTypes = new Set(['平日加班', '假日加班']);
 const validAttendanceYear = (value) => Number.isInteger(Number(value)) && Number(value) >= 2000 && Number(value) <= 2100;
@@ -2767,17 +2779,22 @@ app.post('/api/daily-itineraries/dispatch', requireRoles('admin', 'administrativ
     return res.status(400).json({ message: '每日行程派車年度或月份無效。' });
   }
   try {
-    const prepared = await prepareDailyItineraryMonth(year, month);
-    res.json({
-      year,
-      month,
-      calendarWarning: prepared.calendarWarning,
-      createdDispatchCount: prepared.created,
-      removedDispatchCount: prepared.removedDispatchCount,
-      templatesConfigured: prepared.configured,
-    });
+    res.json(await dispatchDailyItineraryMonth(year, month));
   } catch (error) {
     res.status(502).json({ message: error.message || '派發每日固定行程失敗。' });
+  }
+});
+
+app.post('/api/daily-itineraries/dispatch-current-month', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (_req, res) => {
+  try {
+    const currentMonth = await query(
+      `SELECT EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Taipei'))::int AS year,
+         EXTRACT(MONTH FROM (NOW() AT TIME ZONE 'Asia/Taipei'))::int AS month`,
+    );
+    const { year, month } = currentMonth.rows[0];
+    res.json(await dispatchDailyItineraryMonth(year, month));
+  } catch (error) {
+    res.status(502).json({ message: error.message || '派發本月固定行程失敗。' });
   }
 });
 
