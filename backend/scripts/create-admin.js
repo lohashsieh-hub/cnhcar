@@ -115,6 +115,7 @@ function askSecret(message) {
     const finish = () => {
       stdin.off('keypress', onKeypress);
       stdin.setRawMode(false);
+      stdin.pause();
       stdout.write('\n');
     };
     const onKeypress = (character, key = {}) => {
