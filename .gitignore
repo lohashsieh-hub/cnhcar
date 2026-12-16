@@ -24,6 +24,9 @@ pnpm-debug.log*
 **/pgdata/
 **/postgres-data/
 
+# Generated offline release packages
+deploy/offline/artifacts/
+
 # Operating system files
 .DS_Store
 Thumbs.db

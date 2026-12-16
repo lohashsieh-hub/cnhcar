@@ -1,0 +1,89 @@
+services:
+  db:
+    image: cnhcar-offline-postgres:${OFFLINE_VERSION:?Missing OFFLINE_VERSION}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cnhcar
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Missing DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cnhcar"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    image: cnhcar-offline-api:${OFFLINE_VERSION:?Missing OFFLINE_VERSION}
+    restart: "no"
+    command: ["npm", "run", "db:init"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://postgres:${DB_PASSWORD}@db:5432/cnhcar
+    depends_on:
+      db:
+        condition: service_healthy
+
+  initial-data:
+    image: cnhcar-offline-postgres:${OFFLINE_VERSION:?Missing OFFLINE_VERSION}
+    restart: "no"
+    entrypoint: ["psql"]
+    command:
+      - "-h"
+      - "db"
+      - "-U"
+      - "postgres"
+      - "-d"
+      - "cnhcar"
+      - "-v"
+      - "ON_ERROR_STOP=1"
+      - "-f"
+      - "/seed/master-data.sql"
+    environment:
+      PGPASSWORD: ${DB_PASSWORD:?Missing DB_PASSWORD}
+    volumes:
+      - ./master-data.sql:/seed/master-data.sql:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  api:
+    image: cnhcar-offline-api:${OFFLINE_VERSION:?Missing OFFLINE_VERSION}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      AUTO_START: "true"
+      DB_INIT_ON_START: "false"
+      PORT: 4000
+      DATABASE_URL: postgresql://postgres:${DB_PASSWORD}@db:5432/cnhcar
+      SESSION_SECRET: ${SESSION_SECRET:?Missing SESSION_SECRET}
+      APP_ORIGINS: ${APP_ORIGINS:?Missing APP_ORIGINS}
+      COOKIE_SECURE: "false"
+    depends_on:
+      initial-data:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  web:
+    image: cnhcar-offline-web:${OFFLINE_VERSION:?Missing OFFLINE_VERSION}
+    restart: unless-stopped
+    ports:
+      - "${APP_BIND_ADDRESS:?Missing APP_BIND_ADDRESS}:${APP_PORT:?Missing APP_PORT}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  pgdata:
+    name: cnhcar_offline_pgdata
