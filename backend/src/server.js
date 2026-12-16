@@ -682,7 +682,7 @@ app.get('/api/public/requests/lookup', publicRequestLookupLimiter, async (req, r
          OR ($1::text='' AND ($2::text='' OR r.created_at::date=NULLIF($2,'')::date)
             AND ($3::int IS NULL OR r.unit_id=$3)
             AND ($4::text='' OR LOWER(BTRIM(r.requester_name))=LOWER(BTRIM($4)))
-            AND ($5::text='' OR r.start_time::date=NULLIF($5,'')::date))
+            AND ($5::text='' OR r.start_time::date=NULLIF($5,'')::date)))
       ORDER BY r.created_at DESC,r.id DESC LIMIT 20`, [requestNo,searchDate,searchUnitId,searchRequesterName,searchUseDate]);
     res.json(result.rows.map((row) => ({
       requestNo:row.request_no,requesterName:row.requester_name,unitName:row.unit_name,
@@ -690,7 +690,10 @@ app.get('/api/public/requests/lookup', publicRequestLookupLimiter, async (req, r
       requestCategory:row.request_category,purpose:row.purpose,destination:row.destination,
       residentName:row.resident_name,businessReason:row.business_reason,paymentType:row.payment_type,
     })));
-  } catch (error) { res.status(500).json({ message:error.message }); }
+  } catch (error) {
+    console.error('[public request lookup] 查詢失敗', error);
+    res.status(500).json({ message: '查詢派車單時發生錯誤，請稍後再試；如持續發生，請聯絡系統管理員。' });
+  }
 });
 
 app.get('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter, async (req,res) => {
@@ -707,7 +710,10 @@ app.get('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
       WHERE r.request_no=$1 AND r.status='pending_correction' AND r.daily_itinerary_type IS NULL`,[req.params.requestNo]);
     if (!result.rows[0]) return res.status(404).json({message:'找不到待補正的派車單，請確認單號及案件狀態。'});
     res.json(normalizeRequest(result.rows[0]));
-  } catch(error) { res.status(500).json({message:error.message}); }
+  } catch(error) {
+    console.error('[public request correction lookup] 查詢失敗', error);
+    res.status(500).json({message:'載入補正資料時發生錯誤，請稍後再試；如持續發生，請聯絡系統管理員。'});
+  }
 });
 
 app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter, async (req,res) => {
@@ -792,7 +798,9 @@ app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
   } catch(error) {
     await client.query('ROLLBACK');
     const conflict=error.message?.includes('待補正')||error.message?.includes('無法補件')||error.message?.includes('執行中的行程');
-    res.status(conflict?409:400).json({message:error.message||'補件送出失敗。'});
+    if (conflict) return res.status(409).json({message:error.message});
+    console.error('[public request correction] 補件失敗', error);
+    res.status(500).json({message:'補件送出時發生錯誤，請稍後再試；如持續發生，請聯絡系統管理員。'});
   } finally { client.release(); }
 });
 
@@ -1722,14 +1730,14 @@ app.post('/api/requests/:id/void', requireRoles('admin','administrative_admin','
 app.patch('/api/requests/:id/status', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   const { status, correctionReason } = req.body || {};
   const reason = typeof correctionReason === 'string' ? correctionReason.trim() : '';
-  if (status !== 'pending_correction') return res.status(400).json({ message: 'only pending_correction is supported by this action' });
-  if (!reason) return res.status(400).json({ message: 'correctionReason is required' });
+  if (status !== 'pending_correction') return res.status(400).json({ message: '此操作僅支援退回補正。' });
+  if (!reason) return res.status(400).json({ message: '請填寫退回補正原因。' });
 
   try {
     const currentResult = await query('SELECT * FROM travel_requests WHERE id = $1', [req.params.id]);
     const current = currentResult.rows[0];
-    if (!current) return res.status(404).json({ message: 'request not found' });
-    if (!['submitted', 'pending'].includes(current.status)) return res.status(409).json({ message: 'request cannot be returned from its current state' });
+    if (!current) return res.status(404).json({ message: '找不到派車單。' });
+    if (!['submitted', 'pending'].includes(current.status)) return res.status(409).json({ message: '此派車單目前狀態不可退回補正。' });
     const assigned = await query("SELECT 1 FROM dispatches WHERE request_id = $1 AND dispatch_status NOT IN ('cancelled', 'rejected', 'pending_assignment') LIMIT 1", [req.params.id]);
     if (assigned.rows.length) return res.status(409).json({ message: '已安排派車的案件無法退回補正。' });
     const activeExecution = await query(`SELECT 1 FROM dispatches d JOIN dispatch_legs dl ON dl.dispatch_id=d.id
@@ -1741,7 +1749,8 @@ app.patch('/api/requests/:id/status', requireRoles('admin', 'administrative_admi
     await query(`INSERT INTO audit_logs (entity_type, entity_id, action, actor, details, notes) VALUES ('request', $1, 'return_for_correction', $2, $3, $4)`, [Number(req.params.id), req.authUser.username, JSON.stringify({ fromStatus: current.status, toStatus: 'pending_correction', reason }), reason]);
     res.json(normalizeRequest(result.rows[0]));
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('[request correction] 退回補正失敗', error);
+    res.status(500).json({ message: '退回補正時發生錯誤，請稍後再試；如持續發生，請聯絡系統管理員。' });
   }
 });
 
