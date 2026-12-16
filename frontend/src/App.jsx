@@ -304,7 +304,7 @@ function PublicBookingForm() {
   const [values, setValues] = useState(emptyBookingForm);
   const [pageMode, setPageMode] = useState('home');
   const [lookupMode, setLookupMode] = useState(false);
-  const [lookupForm, setLookupForm] = useState({ requestNo: '', requestDate: '', unitId: '', requesterName: '' });
+  const [lookupForm, setLookupForm] = useState({ requestNo: '', requestDate: '', useDate: '', unitId: '', requesterName: '' });
   const [lookupRequests, setLookupRequests] = useState([]);
   const [lookupError, setLookupError] = useState('');
   const [correctionRequest, setCorrectionRequest] = useState(null);
@@ -325,13 +325,15 @@ function PublicBookingForm() {
     if (requestNo) params.set('requestNo', requestNo);
     else {
       const requestDate = lookupForm.requestDate.trim();
+      const useDate = lookupForm.useDate.trim();
       const unitId = lookupForm.unitId.trim();
       const requesterName = lookupForm.requesterName.trim();
-      if (!requestDate && !unitId && !requesterName) {
-        setLookupError('請輸入派車單號，或至少填寫申請日期、單位、申請人姓名其中一項。');
+      if (!requestDate && !useDate && !unitId && !requesterName) {
+        setLookupError('請輸入派車單號，或至少填寫申請日期、用車日期、單位、申請人姓名其中一項。');
         return;
       }
       if (requestDate) params.set('requestDate', requestDate);
+      if (useDate) params.set('useDate', useDate);
       if (unitId) params.set('unitId', unitId);
       if (requesterName) params.set('requesterName', requesterName);
     }
@@ -422,11 +424,12 @@ function PublicBookingForm() {
     } finally { setSaving(false); }
   }
   return <main className="auth-shell public-booking-screen"><section className={`content-panel booking-panel ${pageMode === 'home' ? 'booking-entry-screen' : ''}`} style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><p className="panel-kicker">DISPATCH ORDER</p><h1>{pageMode === 'home' ? '\u516c\u52d9\u8eca\u9810\u7d04' : submittedRequest ? (submittedRequest.corrected ? '\u88dc\u4ef6\u5b8c\u6210' : '\u6d3e\u8eca\u55ae\u7533\u8acb\u5b8c\u6210') : correctionRequest ? '\u88dc\u4ef6\u4fee\u6539' : lookupMode ? '\u67e5\u8a62\uff0f\u88dc\u4ef6' : '\u516c\u52d9\u8eca\u9810\u7d04\u586b\u5beb'}</h1><div className="booking-entry-actions"><button className="booking-entry-card" type="button" onClick={() => { setPageMode('new'); setLookupMode(false); }}><span className="booking-entry-icon"><Plus size={21} /></span><strong>{'\u65b0\u7533\u8acb'}</strong><span>{'\u586b\u5beb\u8cc7\u6599\u4e26\u5efa\u7acb\u6d3e\u8eca\u55ae'}</span></button><button className="booking-entry-card" type="button" onClick={() => { setPageMode('lookup'); setLookupMode(true); }}><span className="booking-entry-icon"><Search size={20} /></span><strong>{'\u67e5\u8a62\uff0f\u88dc\u4ef6'}</strong><span>{'\u67e5\u8a62\u6d3e\u8eca\u55ae\u9032\u5ea6\u6216\u4fee\u6539\u9000\u56de\u6848\u4ef6'}</span></button><a className="booking-entry-card" href="/" aria-label="回後台管理系統，需登入"><span className="booking-entry-icon"><LayoutDashboard size={20} /></span><strong>回後台管理系統</strong><span>進入系統管理登入頁</span></a></div>{submittedRequest ? <div className="booking-confirmation"><p>{submittedRequest.corrected ? '補件已送出，管理人員會重新審核。' : '派車單已建立，請列印表單進行紙本簽核。'}</p><strong>{submittedRequest.request.requestNo}</strong><button className="primary-action public-print-button" type="button" onClick={() => window.print()}><Printer size={16} />列印派車單</button><button className="text-action" type="button" onClick={() => { setSubmittedRequest(null); setMessage(''); setError(''); setValues(emptyBookingForm); }}>新增另一張派車單</button></div> : lookupMode && !correctionRequest ? <div className="public-lookup-panel">
-    <p>{'\u53ef\u4ee5\u4f7f\u7528\u6d3e\u8eca\u55ae\u865f\u67e5\u8a62\uff1b\u82e5\u6c92\u6709\u55ae\u865f\uff0c\u7533\u8acb\u65e5\u671f\u3001\u55ae\u4f4d\u3001\u7533\u8acb\u4eba\u59d3\u540d\u53ef\u4efb\u586b\u4e00\u9805\uff0c\u591a\u586b\u6703\u7e2e\u5c0f\u67e5\u8a62\u7bc4\u570d\u3002'}</p>
+    <p>{'\u53ef\u4ee5\u4f7f\u7528\u6d3e\u8eca\u55ae\u865f\u67e5\u8a62\uff1b\u82e5\u6c92\u6709\u55ae\u865f\uff0c\u7533\u8acb\u65e5\u671f\u3001\u7528\u8eca\u65e5\u671f\u3001\u55ae\u4f4d\u3001\u7533\u8acb\u4eba\u59d3\u540d\u53ef\u4efb\u586b\u4e00\u9805\uff0c\u591a\u586b\u6703\u7e2e\u5c0f\u67e5\u8a62\u7bc4\u570d\u3002'}</p>
     <form className="form-grid" onSubmit={lookupRequestsByFields}>
       <label className="form-field form-field-wide"><span className="field-label">{'\u6d3e\u8eca\u55ae\u865f'}</span><input className="form-control" value={lookupForm.requestNo} onChange={(event)=>setLookupForm((current)=>({...current,requestNo:event.target.value}))} placeholder="A115-0001" /></label>
       <div className="form-field form-field-wide"><span className="field-label">{'\u6c92\u6709\u55ae\u865f\u6642\uff0c\u4f7f\u7528\u4e0b\u5217\u8cc7\u6599\u67e5\u8a62'}</span></div>
       <div className="form-field"><span className="field-label">{'\u7533\u8acb\u65e5\u671f'}</span><RocDatePicker value={lookupForm.requestDate} ariaLabel="申請日期" onChange={(requestDate)=>setLookupForm((current)=>({...current,requestDate}))} /></div>
+      <div className="form-field"><span className="field-label">{'\u7528\u8eca\u65e5\u671f'}</span><RocDatePicker value={lookupForm.useDate} ariaLabel="用車日期" onChange={(useDate)=>setLookupForm((current)=>({...current,useDate}))} /></div>
       <label className="form-field"><span className="field-label">{'\u55ae\u4f4d'}</span><select className="form-select" value={lookupForm.unitId} onChange={(event)=>setLookupForm((current)=>({...current,unitId:event.target.value}))}><option value="">{'\u9078\u64c7\u55ae\u4f4d'}</option>{options.units.map((unit)=><option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
       <label className="form-field"><span className="field-label">{'\u7533\u8acb\u4eba\u59d3\u540d'}</span><input className="form-control" value={lookupForm.requesterName} onChange={(event)=>setLookupForm((current)=>({...current,requesterName:event.target.value}))} /></label>
       <div className="form-field form-field-wide inline-form-actions"><button className="primary-action" type="submit">{'\u67e5\u8a62\u6d3e\u8eca\u55ae'}</button>{lookupError&&<span className="form-error" role="alert">{lookupError}</span>}</div>
@@ -457,7 +460,7 @@ function PublicBookingForm() {
         </dl>
         <div className={`public-lookup-correction ${needsCorrection ? 'needs-correction' : ''}`}>
           <div><span>補件狀態</span><strong>{needsCorrection ? '\u5f85\u88dc\u4ef6' : '\u76ee\u524d\u7121\u5f85\u88dc\u4ef6\u4e8b\u9805'}</strong>
-            {needsCorrection && <p><b>\u9000\u56de\u539f\u56e0\uff1a</b>{request.correctionReason || '\u672a\u63d0\u4f9b\u539f\u56e0'}</p>}
+            {needsCorrection && <p>{request.correctionReason || '\u672a\u63d0\u4f9b\u539f\u56e0'}</p>}
           </div>
           {needsCorrection && <button className="primary-action" type="button" onClick={() => openCorrectionRecord(request)}>{'\u4fee\u6539\u4e26\u91cd\u65b0\u9001\u51fa'}</button>}
         </div>

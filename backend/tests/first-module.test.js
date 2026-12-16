@@ -161,6 +161,11 @@ test('public booking stores applicant details on the request without a personnel
     'purpose', 'requestCategory', 'requestNo', 'requesterName', 'residentName',
     'startTime', 'status', 'unitName',
   ].sort());
+  const useDateLookup = await request(app).get(`/api/public/requests/lookup?useDate=2027-01-15&unitId=${unitRes.body.id}`);
+  assert.equal(useDateLookup.status, 200);
+  assert.deepEqual(useDateLookup.body.map((item) => item.requestNo), [response.body.request_no]);
+  const invalidUseDateLookup = await request(app).get('/api/public/requests/lookup?useDate=2027-02-30');
+  assert.equal(invalidUseDateLookup.status, 400);
   assert.equal(response.body.request_no.startsWith('TR-'), true);
   const orders = await request(app).get('/api/requests');
   assert.ok(orders.body.some((order) => order.requestNo === response.body.request_no), 'BOOK submission is available in the dispatch order list');

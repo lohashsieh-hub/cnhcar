@@ -651,21 +651,27 @@ const publicRequestLookupLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 
 app.get('/api/public/requests/lookup', publicRequestLookupLimiter, async (req, res) => {
   const requestNo = String(req.query.requestNo || '').trim();
   const requestDate = String(req.query.requestDate || '').trim();
+  const useDate = String(req.query.useDate || '').trim();
   const unitIdInput = String(req.query.unitId || '').trim();
   const unitId = unitIdInput ? Number(unitIdInput) : null;
   const requesterName = String(req.query.requesterName || '').trim();
-  if (!requestNo && !requestDate && !unitIdInput && !requesterName) {
-    return res.status(400).json({ message: '請輸入派車單號，或至少填寫申請日期、單位、申請人姓名其中一項。' });
+  if (!requestNo && !requestDate && !useDate && !unitIdInput && !requesterName) {
+    return res.status(400).json({ message: '請輸入派車單號，或至少填寫申請日期、用車日期、單位、申請人姓名其中一項。' });
   }
   const parsedRequestDate = /^\d{4}-\d{2}-\d{2}$/.test(requestDate) ? new Date(`${requestDate}T00:00:00Z`) : null;
   if (!requestNo && requestDate && (!parsedRequestDate || Number.isNaN(parsedRequestDate.getTime()) || parsedRequestDate.toISOString().slice(0, 10) !== requestDate)) {
     return res.status(400).json({ message: '申請日期格式不正確。' });
+  }
+  const parsedUseDate = /^\d{4}-\d{2}-\d{2}$/.test(useDate) ? new Date(`${useDate}T00:00:00Z`) : null;
+  if (!requestNo && useDate && (!parsedUseDate || Number.isNaN(parsedUseDate.getTime()) || parsedUseDate.toISOString().slice(0, 10) !== useDate)) {
+    return res.status(400).json({ message: '用車日期格式不正確。' });
   }
   if (!requestNo && unitIdInput && (!Number.isInteger(unitId) || unitId < 1)) {
     return res.status(400).json({ message: '單位資料不正確，請重新選擇。' });
   }
   try {
     const searchDate = requestNo ? '' : requestDate;
+    const searchUseDate = requestNo ? '' : useDate;
     const searchUnitId = requestNo ? null : unitId;
     const searchRequesterName = requestNo ? '' : requesterName;
     const result = await query(`SELECT r.id,r.request_no,r.requester_name,u.name AS unit_name,
@@ -675,8 +681,9 @@ app.get('/api/public/requests/lookup', publicRequestLookupLimiter, async (req, r
       WHERE r.daily_itinerary_type IS NULL AND (($1::text<>'' AND r.request_no=$1)
          OR ($1::text='' AND ($2::text='' OR r.created_at::date=NULLIF($2,'')::date)
             AND ($3::int IS NULL OR r.unit_id=$3)
-            AND ($4::text='' OR LOWER(BTRIM(r.requester_name))=LOWER(BTRIM($4)))))
-      ORDER BY r.created_at DESC,r.id DESC LIMIT 20`, [requestNo,searchDate,searchUnitId,searchRequesterName]);
+            AND ($4::text='' OR LOWER(BTRIM(r.requester_name))=LOWER(BTRIM($4)))
+            AND ($5::text='' OR r.start_time::date=NULLIF($5,'')::date))
+      ORDER BY r.created_at DESC,r.id DESC LIMIT 20`, [requestNo,searchDate,searchUnitId,searchRequesterName,searchUseDate]);
     res.json(result.rows.map((row) => ({
       requestNo:row.request_no,requesterName:row.requester_name,unitName:row.unit_name,
       startTime:row.start_time,endTime:row.end_time,status:row.status,correctionReason:row.correction_reason,
