@@ -52,8 +52,10 @@ export default function DailyItinerarySettings({ vehicles, drivers, onSaved, onB
   const [calendar, setCalendar] = useState([]);
   const [calendarSyncedAt, setCalendarSyncedAt] = useState('');
   const [calendarWarning, setCalendarWarning] = useState('');
+  const [templatesConfigured, setTemplatesConfigured] = useState(false);
   const [loadingTemplates, setLoadingTemplates] = useState(true);
   const [loadingCalendar, setLoadingCalendar] = useState(false);
+  const [dispatchingMonth, setDispatchingMonth] = useState(false);
   const [savingType, setSavingType] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -67,12 +69,43 @@ export default function DailyItinerarySettings({ vehicles, drivers, onSaved, onB
       if (!response.ok) throw new Error(result.message || '讀取辦公日曆失敗。');
       setCalendar(result.calendar || []);
       setCalendarSyncedAt(result.calendarSyncedAt || '');
+      setTemplatesConfigured(Boolean(result.templatesConfigured));
       setCalendarWarning(result.calendarWarning || (!result.templatesConfigured ? '接日照與送日照各兩筆設定尚未完成，或同類型車輛重複，因此不會產生固定派車單。' : ''));
-      if (result.createdDispatchCount > 0 || result.removedDispatchCount > 0) await onSaved?.();
     } catch (failure) {
       setCalendarWarning(failure.message || '讀取辦公日曆失敗。');
     } finally {
       setLoadingCalendar(false);
+    }
+  }
+
+  async function dispatchMonth() {
+    setError('');
+    setSuccess('');
+    setDispatchingMonth(true);
+    try {
+      const { year, month: monthNumber } = getMonthParams(month);
+      const response = await fetch('/api/daily-itineraries/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year, month: monthNumber }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '派發每日固定行程失敗。');
+      setTemplatesConfigured(Boolean(result.templatesConfigured));
+      setCalendarWarning(result.calendarWarning || (!result.templatesConfigured ? '接日照與送日照各兩筆設定尚未完成，或同類型車輛重複，因此不會產生固定派車單。' : ''));
+      if (!result.templatesConfigured) return;
+      const createdCount = Number(result.createdDispatchCount || 0);
+      const removedCount = Number(result.removedDispatchCount || 0);
+      const monthLabel = `${year - 1911}年${monthNumber}月`;
+      setSuccess(createdCount || removedCount
+        ? `已處理${monthLabel}固定行程：新增 ${createdCount} 張派車單${removedCount ? `，移除放假日未執行派車 ${removedCount} 張` : ''}。`
+        : `${monthLabel}沒有新增固定行程派車單，可能已派發或該月沒有剩餘上班日。`);
+      if (createdCount > 0 || removedCount > 0) await onSaved?.();
+      await loadCalendar();
+    } catch (failure) {
+      setError(failure.message || '派發每日固定行程失敗。');
+    } finally {
+      setDispatchingMonth(false);
     }
   }
 
@@ -193,7 +226,7 @@ export default function DailyItinerarySettings({ vehicles, drivers, onSaved, onB
   return <section className="content-panel master-panel daily-itinerary-settings">
     <button className="master-data-2-back" type="button" onClick={onBack}><ChevronLeft size={16} />返回基礎資料設定2</button>
     <div className="panel-heading">
-      <div><p className="panel-kicker">DAILY FIXED ITINERARY</p><h2>每日固定行程</h2><p>用同一個表單逐筆設定接日照或送日照。接、送各完成兩筆後，系統依人事總處上班日自動建立派車單及執行單候選。</p></div>
+      <div><p className="panel-kicker">DAILY FIXED ITINERARY</p><h2>每日固定行程</h2><p>用同一個表單逐筆設定接日照或送日照。接、送各完成兩筆後，請選擇月份並手動派發固定行程派車單。</p></div>
       <span className="panel-icon"><CalendarDays size={18} /></span>
     </div>
     {error && <div className="form-error" role="alert">{error}</div>}
@@ -249,18 +282,20 @@ export default function DailyItinerarySettings({ vehicles, drivers, onSaved, onB
     <details className="daily-itinerary-calendar-settings">
       <summary>檢視／調整行政院人事總處辦公日曆</summary>
       {calendarWarning && <p className="form-notice" role="status">{calendarWarning}</p>}
+      <p className="secondary-cell">切換月份只會檢視辦公日曆，不會自動派車。建議於月底最後一個工作日選取下個月，再按「派本月固定行程派車單」。</p>
       <div className="daily-itinerary-calendar-heading">
-        <button className="icon-button" type="button" aria-label="上個月" onClick={() => setMonth((current) => new Date(current.getFullYear(), current.getMonth() - 1, 1))}><ChevronLeft size={16} /></button>
+        <button className="icon-button" type="button" aria-label="上個月" disabled={dispatchingMonth} onClick={() => setMonth((current) => new Date(current.getFullYear(), current.getMonth() - 1, 1))}><ChevronLeft size={16} /></button>
         <strong>{month.getFullYear() - 1911}年{month.getMonth() + 1}月</strong>
-        <button className="icon-button" type="button" aria-label="下個月" onClick={() => setMonth((current) => new Date(current.getFullYear(), current.getMonth() + 1, 1))}><ChevronRight size={16} /></button>
-        <button className="trip-action-button" type="button" onClick={() => loadCalendar(true)} disabled={loadingCalendar}><RefreshCw size={14} />更新辦公日曆</button>
+        <button className="icon-button" type="button" aria-label="下個月" disabled={dispatchingMonth} onClick={() => setMonth((current) => new Date(current.getFullYear(), current.getMonth() + 1, 1))}><ChevronRight size={16} /></button>
+        <button className="primary-action" type="button" onClick={dispatchMonth} disabled={!templatesConfigured || loadingCalendar || dispatchingMonth}><CalendarDays size={14} />{dispatchingMonth ? '派車中…' : '派本月固定行程派車單'}</button>
+        <button className="trip-action-button" type="button" onClick={() => loadCalendar(true)} disabled={loadingCalendar || dispatchingMonth}><RefreshCw size={14} />更新辦公日曆</button>
       </div>
       {calendarSyncedAt && <p className="secondary-cell">日曆最近同步：{new Date(calendarSyncedAt).toLocaleString('zh-TW')}</p>}
       {loadingCalendar ? <div className="loading-lines"><span /><span /></div> : <div className="daily-itinerary-calendar-list">
         {calendar.map((day) => <div className="daily-itinerary-calendar-day" key={day.date}>
           <div><strong>{dateLabel(day.date)}</strong><span>{day.officialNote || (day.officialIsWorkday ? '人事總處公告上班日' : '人事總處公告放假日')}{day.manualOverride ? ` · 人工調整：${day.overrideNote || '未註明'}` : ''}</span></div>
           <span className={`daily-itinerary-workday-state ${day.isWorkday ? 'is-workday' : ''}`}>{day.isWorkday ? '上班日' : '放假日'}</span>
-          <button className="trip-action-button" type="button" onClick={() => toggleWorkday(day)}>{day.manualOverride ? '恢復公告' : day.isWorkday ? '改為放假' : '改為上班'}</button>
+          <button className="trip-action-button" type="button" onClick={() => toggleWorkday(day)} disabled={dispatchingMonth}>{day.manualOverride ? '恢復公告' : day.isWorkday ? '改為放假' : '改為上班'}</button>
         </div>)}
       </div>}
     </details>

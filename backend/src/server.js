@@ -887,20 +887,29 @@ async function getOfficialCalendar(year, forceRefresh = false) {
   return result;
 }
 
-async function ensureDailyItineraryDispatches(startDate, endDate) {
-  const templates = await query(
+async function getDailyItineraryTemplates() {
+  return query(
     `SELECT trip_type,slot_no,scheduled_start_time,scheduled_end_time,vehicle_id,driver_person_id
      FROM daily_itinerary_templates ORDER BY scheduled_start_time,slot_no,trip_type`,
   );
+}
+
+function areDailyItineraryTemplatesConfigured(templates) {
   const vehiclesByType = new Map();
-  for (const template of templates.rows) {
+  for (const template of templates) {
     const assigned = vehiclesByType.get(template.trip_type) || new Set();
     if (template.vehicle_id) assigned.add(Number(template.vehicle_id));
     vehiclesByType.set(template.trip_type, assigned);
   }
-  if (templates.rows.length !== 4
-    || templates.rows.some((template) => !template.vehicle_id || !template.driver_person_id)
-    || [...vehiclesByType.values()].some((assigned) => assigned.size !== 2)) {
+  return templates.length === 4
+    && templates.every((template) => template.vehicle_id && template.driver_person_id)
+    && [...vehiclesByType.values()].every((assigned) => assigned.size === 2);
+}
+
+async function ensureDailyItineraryDispatches(startDate, endDate) {
+  const templateResult = await getDailyItineraryTemplates();
+  const templates = templateResult.rows;
+  if (!areDailyItineraryTemplatesConfigured(templates)) {
     return { created: 0, configured: false };
   }
   const unitResult = await query("SELECT id FROM units WHERE name='社工科' AND status='active' ORDER BY id LIMIT 1");
@@ -917,7 +926,7 @@ async function ensureDailyItineraryDispatches(startDate, endDate) {
   try {
     await client.query('BEGIN');
     for (const { date } of workdays.rows) {
-      for (const template of templates.rows) {
+      for (const template of templates) {
         const startClock = String(template.scheduled_start_time).slice(0, 5);
         const endClock = String(template.scheduled_end_time).slice(0, 5);
         const startTime = `${date} ${startClock}:00`;
@@ -989,7 +998,7 @@ async function removeDailyItineraryDispatchesOnHolidays(startDate, endDate) {
   return result.rowCount;
 }
 
-async function prepareDailyItineraryMonth(year, month, refreshCalendar = false) {
+async function syncDailyItineraryMonthCalendar(year, month, refreshCalendar = false) {
   const monthStart = `${year}-${String(month).padStart(2, '0')}-01`;
   const monthEnd = `${year}-${String(month).padStart(2, '0')}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
   let calendarWarning = '';
@@ -1003,6 +1012,12 @@ async function prepareDailyItineraryMonth(year, month, refreshCalendar = false) 
     if (Number(existing.rows[0]?.total || 0) === 0) throw calendarError;
     calendarWarning = `目前無法更新人事總處辦公日曆，以下使用已匯入資料：${calendarError.message}`;
   }
+  return { calendarWarning, monthStart, monthEnd };
+}
+
+async function prepareDailyItineraryMonth(year, month, refreshCalendar = false) {
+  const { calendarWarning, monthStart, monthEnd } =
+    await syncDailyItineraryMonthCalendar(year, month, refreshCalendar);
   const taipeiToday = (await query("SELECT to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date,'YYYY-MM-DD') AS today")).rows[0].today;
   const startDate = String(taipeiToday) < monthStart ? monthStart : String(taipeiToday);
   const removedDispatchCount = await removeDailyItineraryDispatchesOnHolidays(startDate, monthEnd);
@@ -2714,8 +2729,8 @@ app.get('/api/daily-itineraries', requireRoles('admin', 'administrative_admin', 
   const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
   const endDate = `${year}-${String(month).padStart(2, '0')}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
   try {
-    const prepared = await prepareDailyItineraryMonth(year, month, req.query.refreshCalendar === 'true');
-    const [calendarResult, syncResult] = await Promise.all([
+    const prepared = await syncDailyItineraryMonthCalendar(year, month, req.query.refreshCalendar === 'true');
+    const [calendarResult, syncResult, templateResult] = await Promise.all([
       query(
         `SELECT to_char(work_date,'YYYY-MM-DD') AS date,is_workday AS "isWorkday",
            official_is_workday AS "officialIsWorkday",official_note AS "officialNote",
@@ -2728,6 +2743,7 @@ app.get('/api/daily-itineraries', requireRoles('admin', 'administrative_admin', 
          FROM official_workday_calendar WHERE work_date BETWEEN $1::date AND $2::date`,
         [startDate, endDate],
       ),
+      getDailyItineraryTemplates(),
     ]);
     res.json({
       year,
@@ -2735,12 +2751,33 @@ app.get('/api/daily-itineraries', requireRoles('admin', 'administrative_admin', 
       calendar: calendarResult.rows,
       calendarSyncedAt: syncResult.rows[0]?.syncedAt || null,
       calendarWarning: prepared.calendarWarning,
+      createdDispatchCount: 0,
+      removedDispatchCount: 0,
+      templatesConfigured: areDailyItineraryTemplatesConfigured(templateResult.rows),
+    });
+  } catch (error) {
+    res.status(502).json({ message: error.message || '讀取每日行程失敗。' });
+  }
+});
+
+app.post('/api/daily-itineraries/dispatch', requireRoles('admin', 'administrative_admin'), async (req, res) => {
+  const year = Number(req.body?.year);
+  const month = Number(req.body?.month);
+  if (!Number.isInteger(year) || year < 2017 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
+    return res.status(400).json({ message: '每日行程派車年度或月份無效。' });
+  }
+  try {
+    const prepared = await prepareDailyItineraryMonth(year, month);
+    res.json({
+      year,
+      month,
+      calendarWarning: prepared.calendarWarning,
       createdDispatchCount: prepared.created,
       removedDispatchCount: prepared.removedDispatchCount,
       templatesConfigured: prepared.configured,
     });
   } catch (error) {
-    res.status(502).json({ message: error.message || '讀取每日行程失敗。' });
+    res.status(502).json({ message: error.message || '派發每日固定行程失敗。' });
   }
 });
 

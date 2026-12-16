@@ -585,6 +585,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
   const [addingCarpool, setAddingCarpool] = useState(false);
   const [carpoolError, setCarpoolError] = useState('');
   const [carpoolMessage, setCarpoolMessage] = useState('');
+  const preserveDraftOnNextUpdate = useRef(false);
   const linkedDispatches = leg.dispatches || [];
   const dailyItineraryType = linkedDispatches.flatMap((dispatch) => dispatch.requests || [])
     .map((request) => request.dailyItineraryType || request.daily_itinerary_type)
@@ -602,6 +603,23 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
   const selectedCarpoolDispatch = carpoolCandidates.find((dispatch) =>
     String(dispatch.dispatchId) === selectedCarpoolDispatchId);
   useEffect(() => {
+    if (preserveDraftOnNextUpdate.current) {
+      preserveDraftOnNextUpdate.current = false;
+      setLeg((current) => ({
+        ...current,
+        dispatches: (legRecord.dispatches || []).map((dispatch) => {
+          const currentDispatch = current.dispatches.find((item) =>
+            Number(item.id || item.dispatchId) === Number(dispatch.id || dispatch.dispatchId));
+          return {
+            ...dispatch,
+            transportFee: currentDispatch?.transportFee
+              ?? (dispatch.transportFeeManual || execution.status === 'completed' ? dispatch.transportFee ?? '' : ''),
+            fuelLiters: currentDispatch?.fuelLiters ?? dispatch.fuelLiters ?? '',
+          };
+        }),
+      }));
+      return;
+    }
     setLeg({
       ...legRecord,
       dispatches: (legRecord.dispatches || []).map((dispatch) => ({
@@ -648,6 +666,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
       if (!response.ok) throw new Error(result.message || '加入共乘派車單失敗，請稍後再試。');
       setCarpoolMessage(`已加入 ${selectedCarpoolDispatch.requestNo}，共乘住民已帶入。`);
       setSelectedCarpoolDispatchId('');
+      preserveDraftOnNextUpdate.current = true;
       await onSaved(result, 'associate');
     } catch (failure) {
       setCarpoolError(failure instanceof TypeError
@@ -732,6 +751,40 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
           </div>
           {leg.startMileage != null && leg.endMileage != null && Number(leg.endMileage) < Number(leg.startMileage) && <p className="form-error" role="alert">還車里程不可小於出車里程。</p>}
         </section>
+        {canAddCarpool && !isDailyItinerary && ['assigned', 'in_progress'].includes(execution.status) && <div className="execution-carpool-association">
+          <label className="form-field">
+            <span className="field-label">新增共乘派車單</span>
+            <select className="form-select" value={selectedCarpoolDispatchId} disabled={addingCarpool || saving} onChange={(event) => {
+              setSelectedCarpoolDispatchId(event.target.value);
+              setCarpoolError('');
+              setCarpoolMessage('');
+            }}>
+              <option value="">選擇同日派車單</option>
+              {carpoolCandidates.map((candidate) => (
+                <option key={candidate.dispatchId} value={String(candidate.dispatchId)}>
+                  {getExecutionDispatchLabel(candidate)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {selectedCarpoolDispatch && <div className="execution-carpool-preview">
+            <strong>{selectedCarpoolDispatch.requestNo}</strong>
+            <span>共乘住民：{selectedCarpoolDispatch.residentNames.join('、') || '未提供'}</span>
+            <span>{[
+              selectedCarpoolDispatch.subject && selectedCarpoolDispatch.subject !== selectedCarpoolDispatch.residentNames.join('、')
+                ? selectedCarpoolDispatch.subject : '',
+              selectedCarpoolDispatch.destination || '未提供目的地',
+            ].filter(Boolean).join(' · ')}</span>
+            {(Number(selectedCarpoolDispatch.vehicleId) !== Number(leg.vehicleId)
+              || Number(selectedCarpoolDispatch.driverId) !== Number(leg.driverPersonId)) && <span>此派車單原安排的車輛或駕駛不同，請確認本趟實際資料。</span>}
+            <button className="primary-action" type="button" disabled={addingCarpool || saving} onClick={addCarpoolDispatch}>
+              {addingCarpool ? '加入中…' : '加入本趟共乘'}
+            </button>
+          </div>}
+          {carpoolCandidates.length === 0 && <p className="mileage-context">目前沒有可加入的同日派車單。</p>}
+          {carpoolError && <div className="form-error" role="alert"><CircleAlert size={16} />{carpoolError}</div>}
+          {carpoolMessage && <div className="success-bar" role="status"><Check size={16} />{carpoolMessage}</div>}
+        </div>}
         <section className="execution-leg-sheet">
           <h3>{isDailyItinerary ? '日照固定派車單' : '派車單、共乘與費用'}</h3>
           <div className="execution-dispatch-records">
@@ -754,40 +807,6 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
             })}
             {!linkedDispatches.length && <p className="mileage-context">此執行單尚未關聯派車單。</p>}
           </div>
-          {canAddCarpool && !isDailyItinerary && ['assigned', 'in_progress'].includes(execution.status) && <div className="execution-carpool-association">
-            <label className="form-field">
-              <span className="field-label">新增共乘派車單</span>
-              <select className="form-select" value={selectedCarpoolDispatchId} disabled={addingCarpool || saving} onChange={(event) => {
-                setSelectedCarpoolDispatchId(event.target.value);
-                setCarpoolError('');
-                setCarpoolMessage('');
-              }}>
-                <option value="">選擇同日派車單</option>
-                {carpoolCandidates.map((candidate) => (
-                  <option key={candidate.dispatchId} value={String(candidate.dispatchId)}>
-                    {getExecutionDispatchLabel(candidate)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {selectedCarpoolDispatch && <div className="execution-carpool-preview">
-              <strong>{selectedCarpoolDispatch.requestNo}</strong>
-              <span>共乘住民：{selectedCarpoolDispatch.residentNames.join('、') || '未提供'}</span>
-              <span>{[
-                selectedCarpoolDispatch.subject && selectedCarpoolDispatch.subject !== selectedCarpoolDispatch.residentNames.join('、')
-                  ? selectedCarpoolDispatch.subject : '',
-                selectedCarpoolDispatch.destination || '未提供目的地',
-              ].filter(Boolean).join(' · ')}</span>
-              {(Number(selectedCarpoolDispatch.vehicleId) !== Number(leg.vehicleId)
-                || Number(selectedCarpoolDispatch.driverId) !== Number(leg.driverPersonId)) && <span>此派車單原安排的車輛或駕駛不同，請確認本趟實際資料。</span>}
-              <button className="primary-action" type="button" disabled={addingCarpool || saving} onClick={addCarpoolDispatch}>
-                {addingCarpool ? '加入中…' : '加入本趟共乘'}
-              </button>
-            </div>}
-            {carpoolCandidates.length === 0 && <p className="mileage-context">目前沒有可加入的同日派車單。</p>}
-            {carpoolError && <div className="form-error" role="alert"><CircleAlert size={16} />{carpoolError}</div>}
-            {carpoolMessage && <div className="success-bar" role="status"><Check size={16} />{carpoolMessage}</div>}
-          </div>}
         </section>
         {error && <div className="form-error" role="alert"><CircleAlert size={16} />{error}</div>}
         {message && <div className="success-bar" role="status"><Check size={16} />{message}</div>}
@@ -1148,11 +1167,11 @@ function App() {
         try {
           const calendarResponse = await fetch(`/api/daily-itineraries?year=${month[0]}&month=${Number(month[1])}`);
           const calendarData = await calendarResponse.json().catch(() => ({}));
-          if (!calendarResponse.ok) throw new Error(calendarData.message || '每日固定行程產生失敗。');
+          if (!calendarResponse.ok) throw new Error(calendarData.message || '每日固定行程日曆讀取失敗。');
           itineraryWarning = calendarData.calendarWarning
-            || (!calendarData.templatesConfigured ? '每日固定行程四組設定尚未完成，或同方向車輛重複，不會自動產生派車單。' : '');
+            || (!calendarData.templatesConfigured ? '每日固定行程四組設定尚未完成，或同方向車輛重複，請先完成設定再手動派車。' : '');
         } catch (calendarError) {
-          itineraryWarning = calendarError.message || '每日固定行程產生失敗。';
+          itineraryWarning = calendarError.message || '每日固定行程日曆讀取失敗。';
         }
       }
       setDailyItineraryWarning(itineraryWarning);

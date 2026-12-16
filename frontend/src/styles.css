@@ -446,7 +446,7 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
 .daily-itinerary-empty-list { grid-column: 1 / -1; margin: 0; padding: 8px 0; color: #78867d; font-size: var(--type-caption); }
 .daily-itinerary-calendar-settings { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .daily-itinerary-calendar-settings summary { color: #345b49; font-weight: 700; cursor: pointer; }
-.daily-itinerary-calendar-heading { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 14px 0 8px; }
+.daily-itinerary-calendar-heading { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; margin: 14px 0 8px; }
 .daily-itinerary-calendar-heading .trip-action-button { margin-left: 8px; }
 .daily-itinerary-calendar-list { display: grid; gap: 6px; max-height: 440px; overflow: auto; margin-top: 10px; }
 .daily-itinerary-calendar-day { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid #e8ede8; border-radius: 7px; }
