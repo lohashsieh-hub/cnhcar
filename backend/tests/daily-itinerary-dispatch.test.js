@@ -21,10 +21,11 @@ const fixture = {
 
 function makeCalendarCsv(year, workdayDate) {
   const rows = ['西元日期,星期,是否放假,備註'];
+  const workdayDates = new Set(Array.isArray(workdayDate) ? workdayDate : [workdayDate]);
   const daysInYear = new Date(Date.UTC(year, 1, 29)).getUTCDate() === 29 ? 366 : 365;
   for (let day = 1; day <= daysInYear; day += 1) {
     const date = new Date(Date.UTC(year, 0, day)).toISOString().slice(0, 10).replace(/-/g, '');
-    rows.push(`${date},一,${date === workdayDate ? '0' : '2'},`);
+    rows.push(`${date},一,${workdayDates.has(date) ? '0' : '2'},`);
   }
   return rows.join('\r\n');
 }
@@ -97,13 +98,21 @@ test.before(async () => {
     .map((row) => row.work_date));
   const firstDay = Number(String(currentDates.rows[0].today).slice(8, 10));
   const lastDay = Number(fixture.currentMonthEnd.slice(8, 10));
-  for (let day = lastDay; day >= firstDay; day -= 1) {
+  for (let day = firstDay - 1; day >= 1; day -= 1) {
     const date = `${fixture.currentYear}-${String(fixture.currentMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    if (date <= fixture.currentMonthEnd && !overriddenHolidays.has(date)) {
-      fixture.currentWorkdayDate = date.replace(/-/g, '');
+    if (!overriddenHolidays.has(date)) {
+      fixture.currentPastWorkdayDate = date;
       break;
     }
   }
+  for (let day = lastDay; day >= firstDay; day -= 1) {
+    const date = `${fixture.currentYear}-${String(fixture.currentMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (date <= fixture.currentMonthEnd && !overriddenHolidays.has(date)) {
+      fixture.currentFutureWorkdayDate = date.replace(/-/g, '');
+      break;
+    }
+  }
+  fixture.currentPastWorkdayDate = fixture.currentPastWorkdayDate?.replace(/-/g, '');
   fixture.originalTemplateRows = (await query(
     `SELECT trip_type,slot_no,scheduled_start_time,scheduled_end_time,vehicle_id,driver_person_id,updated_at
      FROM daily_itinerary_templates`,
@@ -211,7 +220,10 @@ test.before(async () => {
   fixture.originalWorkdayFetch = originalWorkdayFetch;
   const csvByYear = new Map([
     [fixture.year, makeCalendarCsv(fixture.year, `${fixture.year}1228`)],
-    [fixture.currentYear, makeCalendarCsv(fixture.currentYear, fixture.currentWorkdayDate || '00000000')],
+    [fixture.currentYear, makeCalendarCsv(fixture.currentYear, [
+      fixture.currentPastWorkdayDate || '00000000',
+      fixture.currentFutureWorkdayDate || '00000000',
+    ])],
   ]);
   const resources = [...csvByYear.keys()].map((year) => ({
     resourceDescription: `${year - 1911}年政府行政機關辦公日曆表`,
@@ -396,8 +408,8 @@ test('calendar reads do not dispatch; the explicit monthly action dispatches onc
 });
 
 test('dispatchers can dispatch the server current month without calendar-management access', async (context) => {
-  if (!fixture.currentWorkdayDate) {
-    return context.skip('no dispatchable current-month day is available');
+  if (!fixture.currentPastWorkdayDate || !fixture.currentFutureWorkdayDate) {
+    return context.skip('no dispatchable days before and after today are available');
   }
   if (fixture.originalCurrentMonthRequestIds.length) {
     return context.skip('current month already contains daily itinerary requests');
@@ -411,7 +423,13 @@ test('dispatchers can dispatch the server current month without calendar-managem
   assert.equal(dispatch.status, 200, JSON.stringify(dispatch.body));
   assert.equal(dispatch.body.year, fixture.currentYear);
   assert.equal(dispatch.body.month, fixture.currentMonth);
-  assert.ok(dispatch.body.createdDispatchCount > 0);
+  assert.ok(dispatch.body.createdDispatchCount >= 8);
+  const pastWorkdayDispatches = await query(
+    `SELECT COUNT(*)::int AS total FROM travel_requests
+     WHERE daily_itinerary_type IS NOT NULL AND daily_itinerary_date=$1::date`,
+    [`${fixture.currentPastWorkdayDate.slice(0, 4)}-${fixture.currentPastWorkdayDate.slice(4, 6)}-${fixture.currentPastWorkdayDate.slice(6, 8)}`],
+  );
+  assert.equal(pastWorkdayDispatches.rows[0].total, 4);
 
   const repeatedDispatch = await dispatcherAgent.post('/api/daily-itineraries/dispatch-current-month');
   assert.equal(repeatedDispatch.status, 200, JSON.stringify(repeatedDispatch.body));

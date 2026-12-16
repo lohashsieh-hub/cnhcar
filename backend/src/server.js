@@ -1019,11 +1019,11 @@ async function prepareDailyItineraryMonth(year, month, refreshCalendar = false) 
   const { calendarWarning, monthStart, monthEnd } =
     await syncDailyItineraryMonthCalendar(year, month, refreshCalendar);
   const taipeiToday = (await query("SELECT to_char((NOW() AT TIME ZONE 'Asia/Taipei')::date,'YYYY-MM-DD') AS today")).rows[0].today;
-  const startDate = String(taipeiToday) < monthStart ? monthStart : String(taipeiToday);
-  const removedDispatchCount = await removeDailyItineraryDispatchesOnHolidays(startDate, monthEnd);
-  const result = startDate <= monthEnd
-    ? await ensureDailyItineraryDispatches(startDate, monthEnd)
-    : { created: 0, configured: true };
+  const cleanupStartDate = String(taipeiToday) < monthStart ? monthStart : String(taipeiToday);
+  const removedDispatchCount = cleanupStartDate <= monthEnd
+    ? await removeDailyItineraryDispatchesOnHolidays(cleanupStartDate, monthEnd)
+    : 0;
+  const result = await ensureDailyItineraryDispatches(monthStart, monthEnd);
   return { ...result, removedDispatchCount, calendarWarning, monthStart, monthEnd };
 }
 
