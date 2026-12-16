@@ -1711,6 +1711,122 @@ app.patch('/api/requests/:id/status', requireRoles('admin', 'administrative_admi
   }
 });
 
+app.patch('/api/requests/:id/schedule-date', requireRoles('admin', 'administrative_admin', 'dispatcher'), async (req, res) => {
+  const body = req.body || {};
+  const date = typeof body.date === 'string' ? body.date.trim() : '';
+  const dateParts = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const parsedDate = dateParts ? new Date(`${date}T00:00:00.000Z`) : null;
+  if (Object.keys(body).some((key) => key !== 'date')
+    || !dateParts
+    || Number.isNaN(parsedDate?.getTime())
+    || parsedDate.toISOString().slice(0, 10) !== date) {
+    return res.status(400).json({ message: '請提供有效的新用車日期；此操作只能修改日期。' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const requestResult = await client.query(
+      `SELECT r.*, r.start_time::date::text AS original_date
+       FROM travel_requests r WHERE r.id=$1 FOR UPDATE`,
+      [req.params.id],
+    );
+    const current = requestResult.rows[0];
+    if (!current) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ message: '找不到派車單。' });
+    }
+    if (!['submitted', 'pending'].includes(current.status) || current.daily_itinerary_type) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ message: '只有一般待處理申請可以更改用車日期。' });
+    }
+
+    const dispatchResult = await client.query(
+      'SELECT id,dispatch_status,trip_status,vehicle_id,driver_person_id FROM dispatches WHERE request_id=$1 ORDER BY id FOR UPDATE',
+      [current.id],
+    );
+    const pendingDispatch = dispatchResult.rows[0];
+    if (dispatchResult.rows.length !== 1
+      || pendingDispatch.dispatch_status !== 'pending_assignment'
+      || pendingDispatch.trip_status !== 'pending_assignment'
+      || pendingDispatch.vehicle_id !== null
+      || pendingDispatch.driver_person_id !== null) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ message: '派車已安排或案件狀態已變更，無法直接修改日期。' });
+    }
+    const dispatchId = Number(pendingDispatch.id);
+    const executionResult = await client.query(
+      `SELECT 1 FROM dispatch_legs dl
+       JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
+       WHERE dl.dispatch_id=$1 LIMIT 1`,
+      [dispatchId],
+    );
+    if (executionResult.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ message: '已有執行單的派車案件無法直接修改日期。' });
+    }
+
+    const dayShiftResult = await client.query(
+      'SELECT ($1::date - $2::date)::int AS day_shift',
+      [date, current.original_date],
+    );
+    const dayShift = Number(dayShiftResult.rows[0].day_shift);
+    if (dayShift !== 0) {
+      await client.query(
+        `UPDATE travel_requests
+         SET start_time=start_time + ($1 * INTERVAL '1 day'),
+             end_time=end_time + ($1 * INTERVAL '1 day'),
+             updated_at=NOW()
+         WHERE id=$2`,
+        [dayShift, current.id],
+      );
+      await client.query(
+        `UPDATE travel_request_legs
+         SET start_time=start_time + ($1 * INTERVAL '1 day'),
+             end_time=end_time + ($1 * INTERVAL '1 day'),
+             updated_at=NOW()
+         WHERE request_id=$2`,
+        [dayShift, current.id],
+      );
+      await client.query(
+        `UPDATE dispatches
+         SET scheduled_start_time=scheduled_start_time + ($1 * INTERVAL '1 day'),
+             scheduled_end_time=scheduled_end_time + ($1 * INTERVAL '1 day'),
+             updated_at=NOW()
+         WHERE id=$2`,
+        [dayShift, dispatchId],
+      );
+      await client.query(
+        `UPDATE dispatch_legs
+         SET scheduled_start_time=scheduled_start_time + ($1 * INTERVAL '1 day'),
+             scheduled_end_time=scheduled_end_time + ($1 * INTERVAL '1 day'),
+             updated_at=NOW()
+         WHERE dispatch_id=$2`,
+        [dayShift, dispatchId],
+      );
+      await client.query(
+        `INSERT INTO audit_logs (entity_type,entity_id,action,actor,details,notes)
+         VALUES ('dispatch',$1,'date_change',$2,$3,$4)`,
+        [
+          dispatchId,
+          req.authUser.username,
+          JSON.stringify({ requestId: Number(current.id), fromDate: current.original_date, toDate: date, dayShift }),
+          `用車日期由 ${current.original_date} 調整為 ${date}；申請內容不變。`,
+        ],
+      );
+    }
+
+    const updated = await client.query('SELECT * FROM travel_requests WHERE id=$1', [current.id]);
+    await client.query('COMMIT');
+    res.json(normalizeRequest(updated.rows[0]));
+  } catch (error) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ message: error.message });
+  } finally {
+    client.release();
+  }
+});
+
 app.put('/api/requests/:id', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   const fields = ['purpose', 'startTime', 'endTime', 'departureLocation', 'destination', 'notes'];
   const values = fields.map((key) => req.body?.[key]);

@@ -942,6 +942,7 @@ function formatAuditDetails(audit, vehicles = [], persons = []) {
       const to = details.to || {};
       return `車輛 ${from.vehicle || '—'} → ${to.vehicle || '—'}；駕駛 ${from.driver || '—'} → ${to.driver || '—'}`;
     }
+    if (audit.action === 'date_change') return `用車日期 ${details.fromDate || '—'} → ${details.toDate || '—'}`;
     if (audit.action === 'destination_change') return `目的地 ${details.from || '—'} → ${details.to || '—'}${details.plannedDestination ? `；原預定地點：${details.plannedDestination}` : ''}`;
     return typeof details === 'string' ? details : Object.entries(details).map(([key, value]) => `${key}：${value}`).join('；');
   } catch {
@@ -1083,6 +1084,10 @@ function App() {
   const [dispatchError, setDispatchError] = useState('');
   const [dispatchSuccess, setDispatchSuccess] = useState('');
   const [savingDispatch, setSavingDispatch] = useState(false);
+  const [dateChangeRequest, setDateChangeRequest] = useState(null);
+  const [dateChangeValue, setDateChangeValue] = useState('');
+  const [dateChangeError, setDateChangeError] = useState('');
+  const [savingDateChange, setSavingDateChange] = useState(false);
   const [tripUpdatingId, setTripUpdatingId] = useState(null);
   const [tripMessage, setTripMessage] = useState({ error: '', success: '' });
   const [reassigningDispatchId, setReassigningDispatchId] = useState(null);
@@ -1576,6 +1581,32 @@ function App() {
     });
     setDispatchError('');
     setDispatchSuccess('');
+  }
+  function openRequestDateChange(request) {
+    setDateChangeRequest(request);
+    setDateChangeValue(getTaipeiDocumentDateTime(request.startTime || request.start_time).date);
+    setDateChangeError('');
+  }
+  async function submitRequestDateChange(event) {
+    event.preventDefault();
+    setDateChangeError('');
+    setSavingDateChange(true);
+    try {
+      const response = await fetch(`/api/requests/${dateChangeRequest.id}/schedule-date`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: dateChangeValue }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || '修改用車日期失敗');
+      setDispatchSuccess(`派車單 ${dateChangeRequest.requestNo} 已調整用車日期；原紙本申請內容不變。`);
+      setDateChangeRequest(null);
+      await loadData({ quiet: true });
+    } catch (failure) {
+      setDateChangeError(failure.message || '修改用車日期失敗，請稍後再試。');
+    } finally {
+      setSavingDateChange(false);
+    }
   }
   async function saveDispatchAssignment(dispatchId, payload) {
     const response = await fetch(`/api/dispatches/${dispatchId}/reassign`, {
@@ -2183,6 +2214,7 @@ function App() {
             <td><div className="dispatch-inline-actions pending-dispatch-actions">
               <button className="trip-action-button" type="button" onClick={() => { setSelectedRequestDetail({ ...request, assignedVehicleType: getRequestAssignedVehicleType(request) }); }}><List size={14} />{'\u5b8c\u6574\u5167\u5bb9'}</button>
               <button className="trip-action-button primary-pending-action" type="button" onClick={() => { isExpanded ? setAssigningRequestId(null) : openDispatchForm(request); }}><Truck size={14} />{isExpanded ? '\u53d6\u6d88' : '\u5b89\u6392\u6d3e\u8eca'}</button>
+              {canEditDestination && <button className="trip-action-button" type="button" onClick={() => openRequestDateChange(request)}><CalendarDays size={14} />更改日期</button>}
               {canOperateFleet && <button className="trip-action-button return-action" type="button" title={'\u4f5c\u5ee2\u6d3e\u8eca\u55ae'} onClick={() => { const reason = window.prompt('\u8acb\u8f38\u5165\u4f5c\u5ee2\u539f\u56e0'); if (reason?.trim()) requestAction(request, 'void', { reason }); }}><X size={14} />{'\u4f5c\u5ee2'}</button>}
             </div></td>
           </tr>;
@@ -2217,6 +2249,7 @@ function App() {
                               <button className="primary-action" type="button" onClick={() => isExpanded ? setAssigningRequestId(null) : openDispatchForm(request)}>
                                 {isExpanded ? <X size={15} /> : <Truck size={15} />}{isExpanded ? '取消' : '安排派車'}
                               </button>
+                              {canEditDestination && <button className="trip-action-button" type="button" onClick={() => openRequestDateChange(request)}><CalendarDays size={14} />更改日期</button>}
                               {canOperateFleet && <button className="trip-action-button return-action" type="button" title={'\u4f5c\u5ee2\u6d3e\u8eca\u55ae'} onClick={() => { const reason = window.prompt('\u8acb\u8f38\u5165\u4f5c\u5ee2\u539f\u56e0'); if (reason?.trim()) requestAction(request, 'void', { reason }); }}><X size={14} />{'\u4f5c\u5ee2'}</button>}
                             </div>
                           </div>
@@ -2771,7 +2804,7 @@ function App() {
                       <tr key={audit.id}>
                         <td>{formatDate(audit.createdAt, { year: 'numeric' })}</td>
                         <td><strong className="primary-cell">{dispatches.find((item) => Number(item.id) === Number(audit.entityId))?.request_no || '資料已不存在'}</strong></td>
-                        <td><span className={`audit-action-badge ${audit.action === 'cancel' ? 'is-cancel' : 'is-reassign'}`}>{({ assign: '安排派車', reassign: '調整派車', cancel: '取消派車' })[audit.action] || '其他異動'}</span></td>
+                        <td><span className={`audit-action-badge ${audit.action === 'cancel' ? 'is-cancel' : 'is-reassign'}`}>{({ assign: '安排派車', reassign: '調整派車', date_change: '調整用車日期', cancel: '取消派車' })[audit.action] || '其他異動'}</span></td>
                         <td>{audit.actor}</td>
                         <td className="audit-details-cell">{formatAuditDetails(audit, vehicles, persons)}{audit.notes && <span className="secondary-cell">備註：{audit.notes}</span>}</td>
                       </tr>
@@ -3223,6 +3256,30 @@ function App() {
           </section>
         </div>;
       })()}
+      {dateChangeRequest && (
+        <div className="edit-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingDateChange) setDateChangeRequest(null); }}>
+          <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="request-date-change-title">
+            <div className="panel-heading">
+              <div><p className="panel-kicker">PENDING DISPATCH ORDER</p><h2 id="request-date-change-title">更改用車日期 <span className="heading-count">{dateChangeRequest.requestNo}</span></h2></div>
+              <button className="icon-button" type="button" aria-label="關閉更改用車日期" onClick={() => setDateChangeRequest(null)} disabled={savingDateChange}><X size={16} /></button>
+            </div>
+            {dateChangeError && <div className="form-error" role="alert"><CircleAlert size={16} />{dateChangeError}</div>}
+            <form className="edit-form" onSubmit={submitRequestDateChange}>
+              <div className="edit-form-grid">
+                <div className="form-field"><span className="field-label">原申請對象</span><div className="assignment-driver-note">{dateChangeRequest.residentName || dateChangeRequest.resident_name || dateChangeRequest.requester_name || dateChangeRequest.requesterName || '依原申請內容'}</div></div>
+                <label className="form-field"><span className="field-label">調整後用車日期 <b>*</b></span><RocDatePicker value={dateChangeValue} ariaLabel="調整後用車日期" onChange={setDateChangeValue} required /></label>
+              </div>
+              <div className="edit-dialog-footer">
+                <span>只調整日期並保留各趟時間；申請對象及其他內容不變，原紙本不必重印。</span>
+                <div className="inline-form-actions">
+                  <button className="trip-action-button return-action" type="button" onClick={() => setDateChangeRequest(null)} disabled={savingDateChange}>取消</button>
+                  <button className="primary-action" type="submit" disabled={savingDateChange || !dateChangeValue}><CalendarDays size={15} />{savingDateChange ? '儲存中…' : '儲存日期'}</button>
+                </div>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
       {masterListDetail && <MasterListDialog title={masterListTitles[masterListDetail]} search={search} onSearch={(event) => setSearch(event.target.value)} onClose={() => setMasterListDetail('')}>
         {!masterListCounts[masterListDetail] ? <EmptyState title="沒有符合的資料" message="請調整搜尋文字或返回基礎資料。" /> : <>
           {masterListDetail === 'units' && filteredUnits.map((unit) => <article className="master-detail-item" key={unit.id}><div><strong>{unit.name}</strong><span>{unit.status === 'active' ? '啟用' : '停用'}</span></div><div className="master-actions"><button className="master-action-button" type="button" onClick={() => openEntityEditor('unit', unit)}><Pencil size={14} /><span>編輯</span></button><button className="master-action-button" type="button" onClick={() => toggleEntityStatus('unit', unit)}><Power size={14} /><span>{unit.status === 'disabled' ? '啟用' : '停用'}</span></button></div></article>)}
