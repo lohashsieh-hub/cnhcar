@@ -86,7 +86,12 @@ EOF
   systemctl daemon-reload
   systemctl enable cnhcar-host-ops.service
   systemctl restart cnhcar-host-ops.service
-  [[ -S /run/cnhcar-ops/ops.sock ]] || fail "受限系統操作服務未能啟動。"
+  local attempt
+  for ((attempt = 0; attempt < 50; attempt++)); do
+    [[ -S /run/cnhcar-ops/ops.sock ]] && return 0
+    sleep 0.1
+  done
+  fail "受限系統操作服務未能啟動。"
 }
 restore_file() {
   local filename="$1" backup="$BACKUP_DIR/$1"
