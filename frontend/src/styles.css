@@ -14,15 +14,15 @@
   --green-dark: #285d4b;
   --canvas: #f4f6f2;
   --panel: #ffffff;
-  --type-page-title: 26px;
+  --type-page-title: 27px;
   --type-section-title: 21px;
   --type-card-title: 18px;
   --type-body: 16px;
-  --type-label: 15px;
-  --type-control: 16px;
+  --type-label: 14px;
+  --type-control: 15px;
   --type-secondary: 14px;
   --type-caption: 13px;
-  --control-height: 44px;
+  --control-height: 42px;
 }
 
 * { box-sizing: border-box; }
@@ -1049,7 +1049,7 @@ body :is(.form-control, .form-select, .search-box input, .request-filter-bar inp
 body .report-readable .form-control, body .report-readable .form-select { font-size: var(--type-control); }
 
 @media (max-width: 760px) {
-  :root { --type-page-title: 24px; --type-section-title: 20px; --type-card-title: 17px; }
+  :root { --type-page-title: 25px; --type-section-title: 20px; --type-card-title: 17px; }
   .execution-create-grid, .execution-info-grid { grid-template-columns: 1fr; }
   .execution-slot-row { flex-wrap: wrap; }
   .execution-primary-dispatch-heading { flex-direction: column; }

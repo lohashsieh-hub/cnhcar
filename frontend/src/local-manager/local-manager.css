@@ -3,15 +3,15 @@
   color: #20342d;
   background: #f1f5f2;
   font-synthesis: none;
-  --type-page-title: 26px;
+  --type-page-title: 27px;
   --type-section-title: 21px;
   --type-card-title: 18px;
   --type-body: 16px;
-  --type-label: 15px;
-  --type-control: 16px;
+  --type-label: 14px;
+  --type-control: 15px;
   --type-secondary: 14px;
   --type-caption: 13px;
-  --control-height: 44px;
+  --control-height: 42px;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; font-size: var(--type-body); line-height: 1.5; }
@@ -164,5 +164,5 @@ body input, body select, body textarea { min-height: var(--control-height); font
 body .field-label { font-size: var(--type-label); }
 body .button-link { min-height: var(--control-height); display: inline-flex; align-items: center; }
 @media (max-width: 700px) {
-  :root { --type-page-title: 24px; --type-section-title: 20px; --type-card-title: 17px; }
+  :root { --type-page-title: 25px; --type-section-title: 20px; --type-card-title: 17px; }
 }
