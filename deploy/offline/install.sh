@@ -14,11 +14,13 @@ fail() {
 
 PACKAGE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR=/opt/cnhcar-offline
+STATE_DIR=/var/lib/cnhcar-offline
+BACKUP_DIR=/var/backups/cnhcar-offline
 COMPOSE_FILE="$PACKAGE_DIR/compose.yml"
 METADATA_FILE="$PACKAGE_DIR/METADATA"
 DEB_DIR="$PACKAGE_DIR/docker-debs"
 
-[[ -f "$COMPOSE_FILE" && -f "$METADATA_FILE" && -f "$PACKAGE_DIR/images.tar" && -f "$PACKAGE_DIR/master-data.sql" ]] || fail 'Package files are incomplete.'
+[[ -f "$COMPOSE_FILE" && -f "$METADATA_FILE" && -f "$PACKAGE_DIR/images.tar" && -f "$PACKAGE_DIR/master-data.sql" && -f "$PACKAGE_DIR/host-ops.py" && -f "$PACKAGE_DIR/host-ops.service" ]] || fail 'Package files are incomplete.'
 [[ ! -e "$INSTALL_DIR" ]] || fail "$INSTALL_DIR already exists; refusing to overwrite an installation."
 command -v sha256sum >/dev/null 2>&1 || fail 'sha256sum is required.'
 (cd "$PACKAGE_DIR" && sha256sum --check SHA256SUMS) || fail 'Package checksum verification failed.'
@@ -111,6 +113,8 @@ else
 fi
 APP_URL="$APP_ORIGINS"
 install -d -m 0750 "$INSTALL_DIR"
+install -d -m 0750 /etc/cnhcar /usr/local/lib/cnhcar "$STATE_DIR"
+install -d -m 0770 -o root -g 2000 "$BACKUP_DIR"
 cp -a "$PACKAGE_DIR"/. "$INSTALL_DIR"/
 chmod 0600 "$INSTALL_DIR/METADATA" "$INSTALL_DIR/SHA256SUMS" "$INSTALL_DIR/master-data.sql"
 umask 077
@@ -120,10 +124,27 @@ MASTER_DATA_ID=$MASTER_DATA_ID
 APP_BIND_ADDRESS=$APP_BIND_ADDRESS
 APP_PORT=$APP_PORT
 APP_ORIGINS=$APP_ORIGINS
+BACKUP_DIR=$BACKUP_DIR
 DB_PASSWORD=$DB_PASSWORD
 SESSION_SECRET=$SESSION_SECRET
 EOF
 chmod 0600 "$INSTALL_DIR/.env"
+printf '%s\n' "$(cat /proc/sys/kernel/random/uuid)" > "$STATE_DIR/installation-id"
+chmod 0600 "$STATE_DIR/installation-id"
+install -m 0755 "$INSTALL_DIR/host-ops.py" /usr/local/lib/cnhcar/host-ops.py
+install -m 0644 "$INSTALL_DIR/host-ops.service" /etc/systemd/system/cnhcar-host-ops.service
+cat > /etc/cnhcar/host-ops.env <<EOF
+CNHCAR_HOST_MODE=offline
+APP_REPO_DIR=$INSTALL_DIR
+APP_ENV_FILE=$INSTALL_DIR/.env
+STATE_DIR=$STATE_DIR
+BACKUP_DIR=$BACKUP_DIR
+CNHCAR_HOST_OPS_SOCKET=/run/cnhcar-ops/ops.sock
+CNHCAR_BACKUP_GROUP_ID=2000
+EOF
+chmod 0640 /etc/cnhcar/host-ops.env
+systemctl daemon-reload
+systemctl enable --now cnhcar-host-ops.service || fail 'Could not start the restricted host operations service.'
 
 docker load --input "$INSTALL_DIR/images.tar" || fail 'Could not load the bundled Docker images.'
 for image in \

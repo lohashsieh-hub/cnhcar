@@ -45,6 +45,10 @@ ssh -i "$env:USERPROFILE\.ssh\cnhcar_deploy" cnhcar-deploy@UBUNTU_HOST cnhcar st
 
 In the local manager, enter the Ubuntu host, SSH user `cnhcar-deploy`, port `22`, and the private key path. The private key stays on Windows. GitHub authentication also stays in the local Git credential manager or SSH agent.
 
+The database backup page always shows the configured Ubuntu host. This manager operates only on that configured host; check the host before creating, restoring, downloading, or deleting a backup. Changing the host is allowed, but the new host must have its SSH key installed and its host fingerprint verified. The manager does not automatically connect to company servers installed from an offline package.
+
+Database backups are kept until an operator deletes them. Download important backups and store them on a separate device; a backup left only on the Ubuntu host can be lost with that host.
+
 For a passphrase-protected key, load it into the Windows OpenSSH agent with `ssh-add "$env:USERPROFILE\.ssh\cnhcar_deploy"`, then leave the private-key path blank in the manager.
 
 The former Ubuntu web manager on port 9090 is no longer used. After confirming the Windows local manager can connect and perform maintenance, remove the legacy manager container, image, and manager-only settings. This standalone cleanup script keeps the main application settings (`app.env`), application containers, database, releases, and backups. Copy it to Ubuntu before the control repository is updated to a version that removes the old manager files:

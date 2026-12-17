@@ -1,13 +1,35 @@
 import 'dotenv/config';
 import { randomBytes } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import express from 'express';
+import path from 'node:path';
 import cors from 'cors';
 import session from 'express-session';
 import connectPgSimple from 'connect-pg-simple';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
 import { initDb, query, closePool, pool } from './db.js';
+import {
+  getSessionCookieMaxAge,
+  getSessionDeadlines,
+  initializeSessionTiming,
+  isSessionExpired,
+  recordSessionActivity,
+  SESSION_IDLE_TIMEOUT_MS,
+  SESSION_MAX_DURATION_MS,
+  SESSION_WARNING_MS,
+} from './sessionPolicy.js';
 import { getOfficialCalendarResource, parseOfficialCalendarCsv } from './workdayCalendar.js';
+import {
+  createDatabaseBackup,
+  createSystemBackup,
+  deleteAdminBackup,
+  getAdminBackupPath,
+  listAdminBackups,
+  listAdminOperations,
+  restoreDatabaseBackup,
+  restoreSystemBackup,
+} from './systemBackups.js';
 
 export const app = express();
 
@@ -32,6 +54,7 @@ const secureCookie = process.env.COOKIE_SECURE === 'true'
   : process.env.COOKIE_SECURE === 'false'
     ? false
     : process.env.NODE_ENV === 'production';
+const sessionCookieOptions = { httpOnly: true, sameSite: 'lax', secure: secureCookie };
 
 app.use(cors({
   origin(origin, callback) {
@@ -53,10 +76,8 @@ app.use(session({
   saveUninitialized: false,
   rolling: true,
   cookie: {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookie,
-    maxAge: 8 * 60 * 60 * 1000,
+    ...sessionCookieOptions,
+    maxAge: SESSION_IDLE_TIMEOUT_MS,
   },
 }));
 
@@ -101,20 +122,49 @@ async function findSessionUser(accountId) {
 
 async function requireAuthentication(req, res, next) {
   if (!req.session?.accountId) {
+    res.clearCookie('cnhcar.sid', sessionCookieOptions);
     return res.status(401).json({ message: 'authentication required' });
   }
 
   try {
+    const now = Date.now();
+    initializeSessionTiming(req.session, now);
+    if (isSessionExpired(req.session, now)) {
+      return invalidateSession(req, res);
+    }
+
     const account = await findSessionUser(req.session.accountId);
     if (!account) {
-      req.session.destroy(() => {});
-      return res.status(401).json({ message: 'authentication required' });
+      return invalidateSession(req, res);
     }
+    recordSessionActivity(req.session, now);
+    req.session.cookie.maxAge = getSessionCookieMaxAge(req.session, now);
     req.authUser = safeUser(account);
     next();
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
+}
+
+function invalidateSession(req, res) {
+  req.session.destroy((error) => {
+    if (error) {
+      console.error('[auth] failed to destroy expired session:', error);
+      return res.status(500).json({ message: '無法安全結束登入狀態，請稍後重試。' });
+    }
+    res.clearCookie('cnhcar.sid', sessionCookieOptions);
+    return res.status(401).json({ message: 'authentication required' });
+  });
+}
+
+function sessionTimingPayload(session) {
+  return {
+    ...getSessionDeadlines(session),
+    idleTimeoutMs: SESSION_IDLE_TIMEOUT_MS,
+    maxDurationMs: SESSION_MAX_DURATION_MS,
+    warningMs: SESSION_WARNING_MS,
+    serverNow: Date.now(),
+  };
 }
 
 function requireRoles(...roleCodes) {
@@ -487,11 +537,15 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       req.session.regenerate((error) => error ? reject(error) : resolve());
     });
     req.session.accountId = account.id;
+    const now = Date.now();
+    req.session.loginAt = now;
+    req.session.lastActivityAt = now;
+    req.session.cookie.maxAge = SESSION_IDLE_TIMEOUT_MS;
     await new Promise((resolve, reject) => {
       req.session.save((error) => error ? reject(error) : resolve());
     });
 
-    res.json({ user: safeUser(account) });
+    res.json({ user: safeUser(account), session: sessionTimingPayload(req.session) });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -541,20 +595,24 @@ app.post('/api/auth/change-password', requireAuthentication, passwordChangeLimit
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  if (!req.session) {
-    res.clearCookie('cnhcar.sid');
+  if (!req.session?.accountId) {
+    res.clearCookie('cnhcar.sid', sessionCookieOptions);
     return res.status(204).end();
   }
 
   req.session.destroy((error) => {
     if (error) return res.status(500).json({ message: '登出失敗，請稍後再試。' });
-    res.clearCookie('cnhcar.sid', { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
+    res.clearCookie('cnhcar.sid', sessionCookieOptions);
     res.status(204).end();
   });
 });
 
 app.get('/api/auth/me', requireAuthentication, (req, res) => {
-  res.json({ user: req.authUser });
+  res.json({ user: req.authUser, session: sessionTimingPayload(req.session) });
+});
+
+app.post('/api/auth/session/heartbeat', requireAuthentication, (req, res) => {
+  res.json(sessionTimingPayload(req.session));
 });
 
 // Anonymous, shareable booking form used by departments without system accounts.
@@ -805,6 +863,95 @@ app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
 });
 
 app.use('/api', requireAuthentication);
+
+app.get('/api/admin/backups', requireRoles('admin'), async (_req, res) => {
+  try {
+    res.json(await listAdminBackups());
+  } catch (error) {
+    console.error('[admin backups] failed to list backups:', error);
+    res.status(error.statusCode || 503).json({ message: error.message || '無法讀取備份清單。' });
+  }
+});
+
+app.get('/api/admin/backups/:filename/download', requireRoles('admin'), async (req, res) => {
+  try {
+    const file = await getAdminBackupPath(req.params.filename);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file)}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const stream = createReadStream(file);
+    stream.on('error', (error) => {
+      console.error('[admin backup download] failed:', error);
+      if (!res.headersSent) res.status(500).json({ message: '下載備份失敗。' });
+      else res.destroy(error);
+    });
+    stream.pipe(res);
+  } catch (error) {
+    res.status(error.statusCode || (error.code === 'ENOENT' ? 404 : 400))
+      .json({ message: error.message || '找不到備份檔。' });
+  }
+});
+
+app.post('/api/admin/backups/database', requireRoles('admin'), async (req, res) => {
+  try {
+    res.status(201).json(await createDatabaseBackup(req.authUser.username));
+  } catch (error) {
+    console.error('[admin database backup] failed:', error);
+    res.status(error.statusCode || 500).json({ message: error.message || '資料庫備份失敗。' });
+  }
+});
+
+app.post('/api/admin/backups/database/restore', requireRoles('admin'), async (req, res) => {
+  try {
+    const result = await restoreDatabaseBackup(
+      req.body?.filename, req.body?.confirmation, req.authUser.username,
+    );
+    res.status(202).json(result);
+  } catch (error) {
+    console.error('[admin database restore] failed:', error);
+    res.status(error.statusCode || 400).json({ message: error.message || '資料庫還原失敗。' });
+  }
+});
+
+app.post('/api/admin/backups/system', requireRoles('admin'), async (req, res) => {
+  try {
+    res.status(201).json(await createSystemBackup(req.body?.passphrase, req.authUser.username));
+  } catch (error) {
+    console.error('[admin system backup] failed:', error);
+    res.status(error.statusCode || 400).json({ message: error.message || '系統備份失敗。' });
+  }
+});
+
+app.post('/api/admin/backups/system/restore', requireRoles('admin'), async (req, res) => {
+  try {
+    const result = await restoreSystemBackup(
+      req.body?.filename, req.body?.passphrase, req.body?.confirmation, req.authUser.username,
+    );
+    res.status(202).json(result);
+  } catch (error) {
+    console.error('[admin system restore] failed:', error);
+    res.status(error.statusCode || 400).json({ message: error.message || '系統還原失敗。' });
+  }
+});
+
+app.delete('/api/admin/backups/:filename', requireRoles('admin'), async (req, res) => {
+  try {
+    res.json(await deleteAdminBackup(req.params.filename, req.authUser.username));
+  } catch (error) {
+    console.error('[admin backup delete] failed:', error);
+    res.status(error.statusCode || 400).json({ message: error.message || '刪除備份失敗。' });
+  }
+});
+
+app.get('/api/admin/operations', requireRoles('admin'), async (_req, res) => {
+  try {
+    res.json(await listAdminOperations());
+  } catch (error) {
+    console.error('[admin operations] failed to read operation history:', error);
+    res.status(error.statusCode || 503).json({ message: error.message || '無法讀取操作紀錄。' });
+  }
+});
 
 app.post('/api/admin/reset-test-data', requireRoles('admin'), async (req, res) => {
   if (req.body?.confirmation !== '重置測試資料') {

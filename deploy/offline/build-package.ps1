@@ -234,6 +234,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'compose.yml') -Destination (Join-Path $bundleDirectory 'compose.yml')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.sh') -Destination (Join-Path $bundleDirectory 'install.sh')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $bundleDirectory 'README.md')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\host-ops.py') -Destination (Join-Path $bundleDirectory 'host-ops.py')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\host-ops.service') -Destination (Join-Path $bundleDirectory 'host-ops.service')
 
     $apiImageId = (& docker image inspect --format '{{.Id}}' $apiImage).Trim()
     if ($LASTEXITCODE -ne 0) { throw "Could not inspect image $apiImage." }

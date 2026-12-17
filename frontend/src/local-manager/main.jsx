@@ -252,7 +252,7 @@ function LocalManager() {
     });
   }
   async function remoteAction(action, extra = {}, target = 'services') {
-    return act(target, action === 'status' ? '讀取服務狀態' : action === 'logs' ? '讀取日誌' : ({ backup: '建立資料庫備份', backups: '讀取備份清單', restore: '還原資料庫', start: '啟動服務', restart: '重新啟動服務', stop: '停止服務' }[action] || action), async () => {
+    return act(target, action === 'status' ? '讀取服務狀態' : action === 'logs' ? '讀取日誌' : ({ backup: '建立資料庫備份', backups: '讀取備份清單', restore: '還原資料庫', 'backup-delete': '刪除資料庫備份', start: '啟動服務', restart: '重新啟動服務', stop: '停止服務' }[action] || action), async () => {
       const result = await api('/api/ubuntu/action', { method: 'POST', body: JSON.stringify({ action, ...extra }) });
       if (action === 'backups') {
         const items = result.output.split(/\r?\n/).filter(Boolean).map((line) => {
@@ -263,7 +263,7 @@ function LocalManager() {
         setBackupsLoaded(true);
         return { action, message: items.length ? `找到 ${items.length} 份資料庫備份。` : '目前沒有資料庫備份。', raw: result.output };
       }
-      if (action === 'backup' || action === 'restore') {
+      if (action === 'backup' || action === 'restore' || action === 'backup-delete') {
         const list = await api('/api/ubuntu/action', { method: 'POST', body: JSON.stringify({ action: 'backups' }) });
         setBackups(list.output.split(/\r?\n/).filter(Boolean).map((line) => {
           const [filename, size, createdAt] = line.split('\t');
@@ -274,6 +274,7 @@ function LocalManager() {
       const message = action === 'status' ? '已讀取各服務目前狀態。'
         : action === 'backup' ? '資料庫備份已建立，備份清單已更新。'
           : action === 'restore' ? '資料庫已還原，備份清單已更新。'
+            : action === 'backup-delete' ? '資料庫備份已刪除，備份清單已更新。'
             : undefined;
       return { action, message, output: result.output };
     }, action);
@@ -405,9 +406,9 @@ function LocalManager() {
     </section>}
 
     {page === 'backups' && <section className="local-panel">
-      <div className="section-title"><div><h2>資料庫備份</h2><p className="help">備份內容只有資料庫資料，不包含 Ubuntu 主機、程式碼或系統設定。備份先存放在 Ubuntu；若要防範主機或硬碟故障，請下載並另存到其他位置。</p></div><button disabled={busy} onClick={() => remoteAction('backups', {}, 'backups')}>重新整理清單</button></div>
+      <div className="section-title"><div><h2>資料庫備份</h2><p className="help">目前管理目標：{config.ubuntuHost || '尚未設定'}。此頁只操作這台 Ubuntu 上的測試資料庫，不會連接離線安裝包的公司伺服器。備份不會自動刪除；若要防範主機或硬碟故障，請下載並另存到其他位置。</p></div><button disabled={busy} onClick={() => remoteAction('backups', {}, 'backups')}>重新整理清單</button></div>
       <button className="primary" disabled={busy} onClick={() => remoteAction('backup', {}, 'backups')}>建立資料庫備份</button>
-      <div className="backup-list">{backups.length ? backups.map((backup) => <div className="backup-item" key={backup.filename}><div><strong>{backup.createdAt || backup.filename}</strong><span>{backup.filename} · {backup.size ? `${(backup.size / 1024 / 1024).toFixed(2)} MB` : '大小未知'}</span></div><div className="backup-actions"><a className="button-link" href={`/api/ubuntu/backups/${encodeURIComponent(backup.filename)}/download`} download>下載到其他位置</a><button disabled={busy} onClick={() => window.confirm(`還原 ${backup.filename} 會覆蓋目前資料庫內容。若要繼續，請在下一步輸入 RESTORE。`) && window.prompt('請輸入 RESTORE 確認還原') === 'RESTORE' && remoteAction('restore', { filename: backup.filename, confirmation: 'RESTORE' }, 'backups')}>還原</button></div></div>) : <p className="empty">目前沒有備份。建立備份後，這裡會出現下載與還原選項。</p>}</div>
+      <div className="backup-list">{backups.length ? backups.map((backup) => <div className="backup-item" key={backup.filename}><div><strong>{backup.createdAt || backup.filename}</strong><span>{backup.filename} · {backup.size ? `${(backup.size / 1024 / 1024).toFixed(2)} MB` : '大小未知'}</span></div><div className="backup-actions"><a className="button-link" href={`/api/ubuntu/backups/${encodeURIComponent(backup.filename)}/download`} download>下載到其他位置</a><button disabled={busy} onClick={() => window.confirm(`目標主機：${config.ubuntuHost}\n\n還原 ${backup.filename} 會覆蓋這台主機的資料庫。作業前會自動備份目前資料。`) && window.prompt('請輸入 RESTORE 確認還原') === 'RESTORE' && remoteAction('restore', { filename: backup.filename, confirmation: 'RESTORE' }, 'backups')}>還原</button><button disabled={busy} onClick={() => window.confirm(`目標主機：${config.ubuntuHost}\n\n確定刪除資料庫備份 ${backup.filename}？刪除後無法復原。`) && remoteAction('backup-delete', { filename: backup.filename }, 'backups')}>刪除</button></div></div>) : <p className="empty">目前沒有備份。建立備份後，這裡會出現下載與還原選項。</p>}</div>
       <p className="recovery-note"><strong>主機故障時：</strong>同一台 Ubuntu 上的備份可能一起遺失。請下載備份另存；重建系統時也需要重新部署程式與設定。</p>
       {renderResult('backups')}
     </section>}

@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import DailyItinerarySettings from './DailyItinerarySettings.jsx';
+import SystemAdminBackups from './SystemAdminBackups.jsx';
 import {
   addCalendarDays,
   calendarDateLabel,
@@ -46,6 +47,7 @@ import {
 import { shouldShowExecutionCreateCandidate } from './executionCandidates.js';
 import { applyDriverReportMileage, buildDispatchOrderReportRows, buildDriverReportRows, deduplicateSharedLegMileages, getDispatchLocationDetails, getOvertimeDispatchDetail, getReportExportColumns, getReportExportRows, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, mergeDispatchOrderReportRows, reportExportColumns } from './executionReport.js';
 import { sortMedicalInstitutions } from './medicalInstitutionSort.js';
+import SessionTimeout from './SessionTimeout.jsx';
 import { TimeInput, TimeRangeInput } from './TimeInput.jsx';
 import { normalizeClockRangeInput } from './timeInput.js';
 import dispatchPrintLayout from './dispatch-template-layout.json';
@@ -1043,6 +1045,7 @@ function App() {
   const [selectedReportEntry, setSelectedReportEntry] = useState(null);
   const [masterListDetail, setMasterListDetail] = useState('');
   const [authUser, setAuthUser] = useState(null);
+  const [sessionInfo, setSessionInfo] = useState(null);
   const [loginForm, setLoginForm] = useState({ username: '', password: '' });
   const [loginMessage, setLoginMessage] = useState('');
   const [loginPending, setLoginPending] = useState(false);
@@ -1155,11 +1158,13 @@ function App() {
       const sessionResponse = await fetch('/api/auth/me');
       if (sessionResponse.status === 401) {
         setAuthUser(null);
+        setSessionInfo(null);
         setApiOnline(true);
         return;
       }
       if (!sessionResponse.ok) throw new Error(`登入狀態確認失敗（${sessionResponse.status}）`);
       const sessionData = await sessionResponse.json();
+      setSessionInfo(sessionData.session);
       const currentUser = sessionData.user;
       const currentRoleCodes = currentUser.roleCodes || (currentUser.roleCode ? [currentUser.roleCode] : []);
       const isAdmin = currentRoleCodes.includes('admin');
@@ -1206,6 +1211,7 @@ function App() {
         const body = await failedResponse.json().catch(() => ({}));
         if (failedResponse.status === 401) {
           setAuthUser(null);
+          setSessionInfo(null);
           return;
         }
         throw new Error(body.message || `API 回應錯誤（${failedResponse.status}）`);
@@ -1268,6 +1274,7 @@ function App() {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.message || '登入失敗，請檢查帳號與密碼。');
+      setSessionInfo(result.session);
       setActivePage('overview');
       setLoginForm({ username: '', password: '' });
       await loadData();
@@ -1310,6 +1317,7 @@ function App() {
   async function logout() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setAuthUser(null);
+    setSessionInfo(null);
     setDashboard(null);
     setRequests([]);
     setDispatches([]);
@@ -2368,6 +2376,7 @@ function App() {
 
   return (
     <div className="app-shell">
+      <SessionTimeout session={sessionInfo} onSessionChange={setSessionInfo} onExpired={logout} />
       <aside className="sidebar">
         <a className="brand" href="#overview" onClick={() => setActivePage('overview')}>
           <span className="brand-mark"><CarFront size={22} strokeWidth={2.2} /></span>
@@ -2707,6 +2716,8 @@ function App() {
             </>
           )}
           {activePage === 'system-admin' && isAdmin && (
+            <>
+            <SystemAdminBackups />
             <section className="content-panel booking-panel reset-data-panel">
               <div className="panel-heading">
                 <div>
@@ -2735,6 +2746,7 @@ function App() {
                 </button>
               </form>
             </section>
+            </>
           )}
           {activePage === 'driver-leave' && (
             <section className="content-panel booking-panel">

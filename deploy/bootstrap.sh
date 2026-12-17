@@ -34,7 +34,7 @@ normalize_origin() {
 [[ ! -e /opt/cnhcar ]] || fail '/opt/cnhcar already exists; refusing to overwrite an installation.'
 
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git openssh-client openssh-server openssl
+DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git openssh-client openssh-server openssl python3
 systemctl enable --now ssh
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc

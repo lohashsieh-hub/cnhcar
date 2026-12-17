@@ -1,0 +1,23 @@
+[Unit]
+Description=CNHCAR restricted host operations
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/cnhcar/host-ops.env
+RuntimeDirectory=cnhcar-ops
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0007
+ExecStartPre=/usr/bin/rm -f /run/cnhcar-ops/ops.sock
+ExecStart=/usr/bin/python3 /usr/local/lib/cnhcar/host-ops.py
+Restart=on-failure
+RestartSec=2
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

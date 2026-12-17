@@ -243,14 +243,20 @@ app.get('/api/releases', async (_req, res) => {
 });
 app.post('/api/ubuntu/action', async (req, res) => {
   const { action } = req.body || {};
-  const allowed = ['status', 'start', 'stop', 'restart', 'backup', 'backups', 'logs', 'restore'];
+  const allowed = ['status', 'start', 'stop', 'restart', 'backup', 'backups', 'backup-delete', 'logs', 'restore'];
   if (!allowed.includes(action)) return res.status(400).json({ error: '不支援的維護操作。' });
   try {
     let args = [];
+    const operator = Buffer.from(process.env.USERNAME || process.env.USER || 'Windows user', 'utf8').toString('base64');
+    if (action === 'backup') args = [operator];
     if (action === 'logs') args = [/^(db|migrate|api|web)$/.test(req.body.service || '') ? req.body.service : 'api'];
     if (action === 'restore') {
       if (req.body.confirmation !== 'RESTORE' || !/^cnhcar-[0-9TZ]+\.dump$/.test(req.body.filename || '')) throw new Error('還原前請輸入 RESTORE 並選擇有效備份。');
-      args = [req.body.filename, 'RESTORE'];
+      args = [req.body.filename, 'RESTORE', operator];
+    }
+    if (action === 'backup-delete') {
+      if (!/^cnhcar-[0-9TZ]+\.dump$/.test(req.body.filename || '')) throw new Error('刪除前請選擇有效備份。');
+      args = [req.body.filename, operator];
     }
     const { stdout, stderr } = await withBusy(() => runRemote(action, args));
     res.json({ output: `${stdout}${stderr}` });

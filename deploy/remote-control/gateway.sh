@@ -13,9 +13,15 @@ read -r root_command action arg1 arg2 arg3 extra <<< "$line"
 [[ "$root_command" == cnhcar && -z "${extra:-}" ]] || fail '命令格式錯誤或參數過多'
 
 case "$action" in
-  status|start|stop|restart|backup)
+  status|start|stop|restart)
     [[ -z "$arg1" && -z "$arg2" ]] || fail '此操作不接受參數'
     exec bash "$MANAGE" "$action"
+    ;;
+  backup)
+    [[ "$arg1" =~ ^[A-Za-z0-9+/=]{4,512}$ && -z "$arg2" && -z "$arg3" ]] || fail '備份操作參數錯誤'
+    export CNHCAR_ACTOR
+    CNHCAR_ACTOR="$(printf '%s' "$arg1" | base64 -d)"
+    exec bash "$MANAGE" backup
     ;;
   deploy)
     [[ "$arg1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && -z "$arg2" ]] || fail '版本格式錯誤'
@@ -35,8 +41,16 @@ case "$action" in
     exec cat -- "$BACKUP_DIR/$arg1"
     ;;
   restore)
-    [[ "$arg1" =~ ^cnhcar-[0-9TZ]+\.dump$ && "$arg2" == RESTORE ]] || fail '還原確認或備份檔名錯誤'
+    [[ "$arg1" =~ ^cnhcar-[0-9TZ]+\.dump$ && "$arg2" == RESTORE && "$arg3" =~ ^[A-Za-z0-9+/=]{4,512}$ ]] || fail '還原確認或備份檔名錯誤'
+    export CNHCAR_ACTOR
+    CNHCAR_ACTOR="$(printf '%s' "$arg3" | base64 -d)"
     exec bash "$MANAGE" restore "$arg1"
+    ;;
+  backup-delete)
+    [[ "$arg1" =~ ^cnhcar-[0-9TZ]+\.dump$ && "$arg2" =~ ^[A-Za-z0-9+/=]{4,512}$ && -z "$arg3" ]] || fail '刪除備份參數錯誤'
+    export CNHCAR_ACTOR
+    CNHCAR_ACTOR="$(printf '%s' "$arg2" | base64 -d)"
+    exec bash "$MANAGE" backup-delete "$arg1"
     ;;
   configure-network)
     [[ "$arg1" =~ ^[0-9]{2,5}$ && ( "$arg1" == 80 || "$arg1" -ge 1024 ) && "$arg1" -le 65535 ]] || fail '連接埠錯誤'

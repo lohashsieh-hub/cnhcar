@@ -60,6 +60,13 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?Missing SESSION_SECRET}
       APP_ORIGINS: ${APP_ORIGINS:?Missing APP_ORIGINS}
       COOKIE_SECURE: "false"
+      CNHCAR_BACKUP_DIR: /var/backups/cnhcar
+      CNHCAR_HOST_OPS_SOCKET: /run/cnhcar-ops/ops.sock
+    group_add:
+      - "2000"
+    volumes:
+      - ${BACKUP_DIR:?Missing BACKUP_DIR}:/var/backups/cnhcar
+      - /run/cnhcar-ops:/run/cnhcar-ops:ro
     depends_on:
       initial-data:
         condition: service_completed_successfully

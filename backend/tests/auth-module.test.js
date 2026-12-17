@@ -4,6 +4,11 @@ import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { app } from '../src/server.js';
 import { initDb, closePool, query } from '../src/db.js';
+import {
+  SESSION_IDLE_TIMEOUT_MS,
+  SESSION_MAX_DURATION_MS,
+  SESSION_WARNING_MS,
+} from '../src/sessionPolicy.js';
 
 const testUnitCode = 'AUTHZ-TEST';
 const otherUnitCode = 'AUTHZ-OTHER';
@@ -112,7 +117,28 @@ test('reject unauthenticated access to protected API routes', async () => {
 
   assert.equal(response.status, 401);
   assert.equal(response.body.message, 'authentication required');
+  assert.equal((await request(app).post('/api/auth/session/heartbeat')).status, 401);
   assert.equal((await request(app).get('/api/requests').set('Origin', 'https://untrusted.example')).status, 403);
+});
+
+test('login sessions report timeout rules and heartbeats keep the absolute deadline', async () => {
+  const admin = request.agent(app);
+  const login = await admin.post('/api/auth/login').send({ username: adminUsername, password: testPassword });
+
+  assert.equal(login.status, 200);
+  assert.ok(Number.isFinite(login.body.session.idleExpiresAt));
+  assert.ok(Number.isFinite(login.body.session.absoluteExpiresAt));
+  assert.equal(login.body.session.idleTimeoutMs, SESSION_IDLE_TIMEOUT_MS);
+  assert.equal(login.body.session.maxDurationMs, SESSION_MAX_DURATION_MS);
+  assert.equal(login.body.session.warningMs, SESSION_WARNING_MS);
+  assert.ok(Number.isFinite(login.body.session.serverNow));
+
+  const heartbeat = await admin.post('/api/auth/session/heartbeat');
+  assert.equal(heartbeat.status, 200);
+  assert.equal(heartbeat.body.absoluteExpiresAt, login.body.session.absoluteExpiresAt);
+  assert.ok(heartbeat.body.idleExpiresAt >= login.body.session.idleExpiresAt);
+  assert.equal(heartbeat.body.idleTimeoutMs, SESSION_IDLE_TIMEOUT_MS);
+  await admin.post('/api/auth/logout');
 });
 
 test('accounts combine roles and deprecated login roles have no permissions', async () => {
