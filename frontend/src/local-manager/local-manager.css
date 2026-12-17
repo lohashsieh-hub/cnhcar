@@ -3,15 +3,15 @@
   color: #20342d;
   background: #f1f5f2;
   font-synthesis: none;
-  --type-page-title: 28px;
-  --type-section-title: 20px;
-  --type-card-title: 17px;
-  --type-body: 15px;
-  --type-label: 13px;
-  --type-control: 14px;
-  --type-secondary: 13px;
-  --type-caption: 12px;
-  --control-height: 40px;
+  --type-page-title: 26px;
+  --type-section-title: 21px;
+  --type-card-title: 18px;
+  --type-body: 16px;
+  --type-label: 15px;
+  --type-control: 16px;
+  --type-secondary: 14px;
+  --type-caption: 13px;
+  --control-height: 44px;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; font-size: var(--type-body); line-height: 1.5; }
@@ -30,7 +30,7 @@ input, select { width: 100%; padding: 10px 11px; border: 1px solid #d7e2da; bord
 .feature-card:hover { transform: translateY(-2px); border-color: #9bbdac; box-shadow: 0 10px 24px #153c2f12; }
 .feature-number { color: #91a99b; font-size: var(--type-caption); font-weight: 700; letter-spacing: .1em; }
 .feature-card-title { font-size: var(--type-card-title); font-weight: 750; }
-.feature-card-description { color: #708278; font-size: var(--type-caption); font-weight: 400; line-height: 1.45; }
+.feature-card-description { color: #708278; font-size: var(--type-secondary); font-weight: 400; line-height: 1.45; }
 .feature-card-meta { margin-top: auto; max-width: calc(100% - 18px); overflow: hidden; color: #49765f; font-size: var(--type-caption); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .feature-card-arrow { position: absolute; right: 15px; bottom: 13px; color: #789587; font-size: var(--type-card-title); }
 .feature-header { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 20px; padding: 4px 0 8px; }
@@ -164,5 +164,5 @@ body input, body select, body textarea { min-height: var(--control-height); font
 body .field-label { font-size: var(--type-label); }
 body .button-link { min-height: var(--control-height); display: inline-flex; align-items: center; }
 @media (max-width: 700px) {
-  :root { --type-page-title: 24px; --type-section-title: 19px; --type-card-title: 16px; }
+  :root { --type-page-title: 24px; --type-section-title: 20px; --type-card-title: 17px; }
 }
