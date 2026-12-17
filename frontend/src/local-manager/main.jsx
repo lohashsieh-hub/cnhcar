@@ -31,6 +31,25 @@ const serviceInfo = [
   { id: 'migrate', label: '資料庫遷移', Icon: RefreshCw },
 ];
 
+function formatBackupCreatedAt(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+  const date = new Date(hasTimezone ? text : `${text.replace(' ', 'T')}Z`);
+  if (Number.isNaN(date.getTime())) return text;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Taipei',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  return `${Number(part('year')) - 1911}/${part('month')}/${part('day')} ${part('hour')}:${part('minute')}`;
+}
+
 function parseComposeStatus(raw) {
   const source = String(raw || '').trim();
   if (!source) return [];
@@ -408,7 +427,7 @@ function LocalManager() {
     {page === 'backups' && <section className="local-panel">
       <div className="section-title"><div><h2>資料庫備份</h2><p className="help">目前管理目標：{config.ubuntuHost || '尚未設定'}。此頁只操作這台 Ubuntu 上的測試資料庫，不會連接離線安裝包的公司伺服器。備份不會自動刪除；若要防範主機或硬碟故障，請下載並另存到其他位置。</p></div><button disabled={busy} onClick={() => remoteAction('backups', {}, 'backups')}>重新整理清單</button></div>
       <button className="primary" disabled={busy} onClick={() => remoteAction('backup', {}, 'backups')}>建立資料庫備份</button>
-      <div className="backup-list">{backups.length ? backups.map((backup) => <div className="backup-item" key={backup.filename}><div><strong>{backup.createdAt || backup.filename}</strong><span>{backup.filename} · {backup.size ? `${(backup.size / 1024 / 1024).toFixed(2)} MB` : '大小未知'}</span></div><div className="backup-actions"><a className="button-link" href={`/api/ubuntu/backups/${encodeURIComponent(backup.filename)}/download`} download>下載到其他位置</a><button disabled={busy} onClick={() => window.confirm(`目標主機：${config.ubuntuHost}\n\n還原 ${backup.filename} 會覆蓋這台主機的資料庫。作業前會自動備份目前資料。`) && window.prompt('請輸入 RESTORE 確認還原') === 'RESTORE' && remoteAction('restore', { filename: backup.filename, confirmation: 'RESTORE' }, 'backups')}>還原</button><button disabled={busy} onClick={() => window.confirm(`目標主機：${config.ubuntuHost}\n\n確定刪除資料庫備份 ${backup.filename}？刪除後無法復原。`) && remoteAction('backup-delete', { filename: backup.filename }, 'backups')}>刪除</button></div></div>) : <p className="empty">目前沒有備份。建立備份後，這裡會出現下載與還原選項。</p>}</div>
+      <div className="backup-list">{backups.length ? backups.map((backup) => <div className="backup-item" key={backup.filename}><div><strong>{formatBackupCreatedAt(backup.createdAt) || backup.filename}</strong><span>{backup.filename} · {backup.size ? `${(backup.size / 1024 / 1024).toFixed(2)} MB` : '大小未知'}</span></div><div className="backup-actions"><a className="button-link" href={`/api/ubuntu/backups/${encodeURIComponent(backup.filename)}/download`} download>下載到其他位置</a><button disabled={busy} onClick={() => window.confirm(`目標主機：${config.ubuntuHost}\n\n還原 ${backup.filename} 會覆蓋這台主機的資料庫。作業前會自動備份目前資料。`) && window.prompt('請輸入 RESTORE 確認還原') === 'RESTORE' && remoteAction('restore', { filename: backup.filename, confirmation: 'RESTORE' }, 'backups')}>還原</button><button disabled={busy} onClick={() => window.confirm(`目標主機：${config.ubuntuHost}\n\n確定刪除資料庫備份 ${backup.filename}？刪除後無法復原。`) && remoteAction('backup-delete', { filename: backup.filename }, 'backups')}>刪除</button></div></div>) : <p className="empty">目前沒有備份。建立備份後，這裡會出現下載與還原選項。</p>}</div>
       <p className="recovery-note"><strong>主機故障時：</strong>同一台 Ubuntu 上的備份可能一起遺失。請下載備份另存；重建系統時也需要重新部署程式與設定。</p>
       {renderResult('backups')}
     </section>}

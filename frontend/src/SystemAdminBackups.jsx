@@ -21,13 +21,31 @@ function formatSize(bytes) {
     : `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
+function formatBackupTime(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Taipei',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  return `${Number(part('year')) - 1911}/${part('month')}/${part('day')} ${part('hour')}:${part('minute')}`;
+}
+
 function BackupList({ backups, kind, busy, onDelete }) {
   if (!backups.length) return <p className="backup-empty">目前沒有備份。</p>;
   return <div className="system-backup-list">
     {backups.map((backup) => (
       <div className="system-backup-item" key={backup.filename}>
         <div className="system-backup-copy">
-          <strong>{backup.createdAt || backup.filename}</strong>
+          <strong>{formatBackupTime(backup.createdAt) || backup.filename}</strong>
           <span>{backup.filename} · {formatSize(backup.size)}</span>
         </div>
         <div className="system-backup-actions">
@@ -200,7 +218,7 @@ export default function SystemAdminBackups() {
         <span className="panel-icon"><RefreshCw size={18} /></span>
       </div>
       <form className="system-backup-form" onSubmit={restoreSystem}>
-        <label className="form-field"><span className="field-label">選擇系統備份</span><select className="form-select" value={restoreSystemFile} onChange={(event) => setRestoreSystemFile(event.target.value)} required><option value="">選擇備份</option>{backups.system.map((backup) => <option key={backup.filename} value={backup.filename}>{backup.createdAt} · {backup.filename}</option>)}</select></label>
+        <label className="form-field"><span className="field-label">選擇系統備份</span><select className="form-select" value={restoreSystemFile} onChange={(event) => setRestoreSystemFile(event.target.value)} required><option value="">選擇備份</option>{backups.system.map((backup) => <option key={backup.filename} value={backup.filename}>{formatBackupTime(backup.createdAt)} · {backup.filename}</option>)}</select></label>
         <label className="form-field"><span className="field-label">備份密碼（至少 8 個字元）</span><input className="form-control" type="password" autoComplete="current-password" minLength="8" maxLength="256" value={restoreSystemPassphrase} onChange={(event) => setRestoreSystemPassphrase(event.target.value)} required /></label>
         <label className="form-field"><span className="field-label">輸入「還原系統」確認</span><input className="form-control" value={restoreSystemConfirmation} onChange={(event) => setRestoreSystemConfirmation(event.target.value)} autoComplete="off" required /></label>
         <button className="primary-action restore-action" type="submit" disabled={busy || !restoreSystemFile || restoreSystemPassphrase.length < 8 || restoreSystemConfirmation !== '還原系統'}><AlertTriangle size={15} />{busy ? '還原中…' : '還原系統'}</button>
@@ -213,7 +231,7 @@ export default function SystemAdminBackups() {
         <span className="panel-icon"><RefreshCw size={18} /></span>
       </div>
       <form className="system-backup-form" onSubmit={restoreDatabase}>
-        <label className="form-field"><span className="field-label">選擇資料庫備份</span><select className="form-select" value={restoreDatabaseFile} onChange={(event) => setRestoreDatabaseFile(event.target.value)} required><option value="">選擇備份</option>{backups.database.map((backup) => <option key={backup.filename} value={backup.filename}>{backup.createdAt} · {backup.filename}</option>)}</select></label>
+        <label className="form-field"><span className="field-label">選擇資料庫備份</span><select className="form-select" value={restoreDatabaseFile} onChange={(event) => setRestoreDatabaseFile(event.target.value)} required><option value="">選擇備份</option>{backups.database.map((backup) => <option key={backup.filename} value={backup.filename}>{formatBackupTime(backup.createdAt)} · {backup.filename}</option>)}</select></label>
         <label className="form-field"><span className="field-label">輸入「還原資料庫」確認</span><input className="form-control" value={restoreDatabaseConfirmation} onChange={(event) => setRestoreDatabaseConfirmation(event.target.value)} autoComplete="off" required /></label>
         <button className="primary-action restore-action" type="submit" disabled={busy || !restoreDatabaseFile || restoreDatabaseConfirmation !== '還原資料庫'}><AlertTriangle size={15} />{busy ? '還原中…' : '還原資料庫'}</button>
       </form>
