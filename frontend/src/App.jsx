@@ -123,6 +123,22 @@ function formatRocDate(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
   return match ? `${Number(match[1]) - 1911}/${match[2]}/${match[3]}` : value || '—';
 }
+function CurrentDateTime({ className = 'today-date' }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const date = formatRocDate(getTaipeiDocumentDateTime(now).date);
+  const time = new Intl.DateTimeFormat('zh-TW', {
+    timeZone: 'Asia/Taipei',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).format(now);
+  return <time className={className} dateTime={now.toISOString()}>{date} {time}</time>;
+}
 function formatRocDateSlash(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
   return match ? `${Number(match[1]) - 1911}/${Number(match[2])}/${Number(match[3])}` : '—';
@@ -425,7 +441,7 @@ function PublicBookingForm() {
       setError(failure instanceof TypeError ? '目前無法連線至派車系統，請確認網路後再重試。' : failure.message);
     } finally { setSaving(false); }
   }
-  return <main className="auth-shell public-booking-screen"><section className={`content-panel booking-panel ${pageMode === 'home' ? 'booking-entry-screen' : ''}`} style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><p className="panel-kicker">DISPATCH ORDER</p><h1>{pageMode === 'home' ? '\u516c\u52d9\u8eca\u9810\u7d04' : submittedRequest ? (submittedRequest.corrected ? '\u88dc\u4ef6\u5b8c\u6210' : '\u6d3e\u8eca\u55ae\u7533\u8acb\u5b8c\u6210') : correctionRequest ? '\u88dc\u4ef6\u4fee\u6539' : lookupMode ? '\u67e5\u8a62\uff0f\u88dc\u4ef6' : '\u516c\u52d9\u8eca\u9810\u7d04\u586b\u5beb'}</h1><div className="booking-entry-actions"><button className="booking-entry-card" type="button" onClick={() => { setPageMode('new'); setLookupMode(false); }}><span className="booking-entry-icon"><Plus size={21} /></span><strong>{'\u65b0\u7533\u8acb'}</strong><span>{'\u586b\u5beb\u8cc7\u6599\u4e26\u5efa\u7acb\u6d3e\u8eca\u55ae'}</span></button><button className="booking-entry-card" type="button" onClick={() => { setPageMode('lookup'); setLookupMode(true); }}><span className="booking-entry-icon"><Search size={20} /></span><strong>{'\u67e5\u8a62\uff0f\u88dc\u4ef6'}</strong><span>{'\u67e5\u8a62\u6d3e\u8eca\u55ae\u9032\u5ea6\u6216\u4fee\u6539\u9000\u56de\u6848\u4ef6'}</span></button><a className="booking-entry-card" href="/" aria-label="回後台管理系統，需登入"><span className="booking-entry-icon"><LayoutDashboard size={20} /></span><strong>回後台管理系統</strong><span>進入系統管理登入頁</span></a></div>{submittedRequest ? <div className="booking-confirmation"><p>{submittedRequest.corrected ? '補件已送出，管理人員會重新審核。' : '派車單已建立，請列印表單進行紙本簽核。'}</p><strong>{submittedRequest.request.requestNo}</strong><button className="primary-action public-print-button" type="button" onClick={() => window.print()}><Printer size={16} />列印派車單</button><button className="text-action" type="button" onClick={() => { setSubmittedRequest(null); setMessage(''); setError(''); setValues(emptyBookingForm); }}>新增另一張派車單</button></div> : lookupMode && !correctionRequest ? <div className="public-lookup-panel">
+  return <main className="auth-shell public-booking-screen"><section className={`content-panel booking-panel ${pageMode === 'home' ? 'booking-entry-screen' : ''}`} style={{ width: 'min(900px, 96vw)', margin: '32px auto', padding: 28 }}><CurrentDateTime className="public-current-date-time" /><p className="panel-kicker">DISPATCH ORDER</p><h1>{pageMode === 'home' ? '\u516c\u52d9\u8eca\u9810\u7d04' : submittedRequest ? (submittedRequest.corrected ? '\u88dc\u4ef6\u5b8c\u6210' : '\u6d3e\u8eca\u55ae\u7533\u8acb\u5b8c\u6210') : correctionRequest ? '\u88dc\u4ef6\u4fee\u6539' : lookupMode ? '\u67e5\u8a62\uff0f\u88dc\u4ef6' : '\u516c\u52d9\u8eca\u9810\u7d04\u586b\u5beb'}</h1><div className="booking-entry-actions"><button className="booking-entry-card" type="button" onClick={() => { setPageMode('new'); setLookupMode(false); }}><span className="booking-entry-icon"><Plus size={21} /></span><strong>{'\u65b0\u7533\u8acb'}</strong><span>{'\u586b\u5beb\u8cc7\u6599\u4e26\u5efa\u7acb\u6d3e\u8eca\u55ae'}</span></button><button className="booking-entry-card" type="button" onClick={() => { setPageMode('lookup'); setLookupMode(true); }}><span className="booking-entry-icon"><Search size={20} /></span><strong>{'\u67e5\u8a62\uff0f\u88dc\u4ef6'}</strong><span>{'\u67e5\u8a62\u6d3e\u8eca\u55ae\u9032\u5ea6\u6216\u4fee\u6539\u9000\u56de\u6848\u4ef6'}</span></button><a className="booking-entry-card" href="/" aria-label="回後台管理系統，需登入"><span className="booking-entry-icon"><LayoutDashboard size={20} /></span><strong>回後台管理系統</strong><span>進入系統管理登入頁</span></a></div>{submittedRequest ? <div className="booking-confirmation"><p>{submittedRequest.corrected ? '補件已送出，管理人員會重新審核。' : '派車單已建立，請列印表單進行紙本簽核。'}</p><strong>{submittedRequest.request.requestNo}</strong><button className="primary-action public-print-button" type="button" onClick={() => window.print()}><Printer size={16} />列印派車單</button><button className="text-action" type="button" onClick={() => { setSubmittedRequest(null); setMessage(''); setError(''); setValues(emptyBookingForm); }}>新增另一張派車單</button></div> : lookupMode && !correctionRequest ? <div className="public-lookup-panel">
     <p>{'\u53ef\u4ee5\u4f7f\u7528\u6d3e\u8eca\u55ae\u865f\u67e5\u8a62\uff1b\u82e5\u6c92\u6709\u55ae\u865f\uff0c\u7533\u8acb\u65e5\u671f\u3001\u7528\u8eca\u65e5\u671f\u3001\u55ae\u4f4d\u3001\u7533\u8acb\u4eba\u59d3\u540d\u53ef\u4efb\u586b\u4e00\u9805\uff0c\u591a\u586b\u6703\u7e2e\u5c0f\u67e5\u8a62\u7bc4\u570d\u3002'}</p>
     <form className="form-grid" onSubmit={lookupRequestsByFields}>
       <label className="form-field form-field-wide"><span className="field-label">{'\u6d3e\u8eca\u55ae\u865f'}</span><input className="form-control" value={lookupForm.requestNo} onChange={(event)=>setLookupForm((current)=>({...current,requestNo:event.target.value}))} placeholder="A115-0001" /></label>
@@ -2376,7 +2392,6 @@ function App() {
 
   return (
     <div className="app-shell">
-      <SessionTimeout session={sessionInfo} onSessionChange={setSessionInfo} onExpired={logout} />
       <aside className="sidebar">
         <a className="brand" href="#overview" onClick={() => setActivePage('overview')}>
           <span className="brand-mark"><CarFront size={22} strokeWidth={2.2} /></span>
@@ -2409,13 +2424,14 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb-line"><span>車隊管理</span><ChevronRight size={14} /><strong>{pageTitle}</strong></div>
           <div className="topbar-actions">
-            <span className="today-date">{currentDate}</span>
+            <CurrentDateTime />
             <button className="icon-button" type="button" title="重新整理資料" aria-label="重新整理資料" onClick={() => loadData({ quiet: true })} disabled={refreshing}>
               <RefreshCw size={17} className={refreshing ? 'is-spinning' : ''} />
             </button>
+            <SessionTimeout session={sessionInfo} onSessionChange={setSessionInfo} onExpired={logout} />
             <span className="signed-in-user">{authUser.personName || authUser.username}</span>
             <button className="master-action-button topbar-password-button" type="button" title="更改密碼" aria-label="更改密碼" onClick={() => { setPasswordChangeForm({ currentPassword: '', newPassword: '', confirmPassword: '' }); setPasswordChangeMessage({ error: '', success: '' }); setPasswordChangeOpen(true); }}><KeyRound size={14} /><span>更改密碼</span></button>
-            <button className="icon-button" type="button" title="登出" aria-label="登出" onClick={logout}><LogOut size={16} /></button>
+            <button className="topbar-logout-button" type="button" onClick={logout}><LogOut size={15} /><span>登出</span></button>
           </div>
         </header>
         <div className="page-content">

@@ -64,10 +64,15 @@ button { cursor: pointer; }
 .breadcrumb-line, .topbar-actions { display: flex; align-items: center; }
 .breadcrumb-line { gap: 8px; color: #8a948f; font-size: var(--type-caption); }
 .breadcrumb-line strong { color: #34443d; font-weight: 700; }
-.topbar-actions { gap: 17px; }
+.topbar-actions { gap: 12px; }
 .signed-in-user { max-width: 180px; overflow: hidden; color: #56655c; font-size: var(--type-caption); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-password-button { min-height: 32px; margin: 0; padding: 0 8px; font-size: var(--type-caption); }
-.today-date { color: #7d8983; font-size: var(--type-caption); }
+.today-date { color: #7d8983; font-size: var(--type-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.session-time-remaining { display: inline-flex; align-items: center; gap: 5px; color: #56655c; font-size: var(--type-caption); white-space: nowrap; }
+.session-time-remaining strong { color: #34443d; font-variant-numeric: tabular-nums; }
+.session-time-remaining.is-warning, .session-time-remaining.is-warning strong { color: #a44736; }
+.topbar-logout-button { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: white; color: #68766f; font-size: var(--type-caption); font-weight: 700; white-space: nowrap; }
+.topbar-logout-button:hover { border-color: #b7cfc0; color: var(--green); }
 .icon-button { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: white; color: #68766f; }
 .icon-button:hover { border-color: #b7cfc0; color: var(--green); }
 .icon-button:disabled { opacity: .65; }
@@ -89,6 +94,7 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .alert-bar { margin-bottom: 20px; min-height: 46px; display: flex; align-items: center; gap: 10px; padding: 9px 13px; border: 1px solid #f0d7c3; border-radius: 7px; background: #fff8f1; color: #9a5a32; font-size: var(--type-caption); }
 .alert-retry { margin-left: auto; border: 0; background: transparent; color: #8d4e2c; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .booking-panel { margin-bottom: 16px; }
+.public-current-date-time { display: block; margin: 0 0 18px; padding-bottom: 12px; border-bottom: 1px solid #e3ebe4; color: #66756c; font-size: var(--type-caption); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .booking-entry-screen > :not(.panel-kicker):not(h1):not(.booking-entry-actions) { display: none !important; }
 .booking-entry-screen .booking-entry-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 28px; }
 .booking-entry-actions { display: none; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 28px; }
@@ -648,9 +654,9 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .nav-item { width: auto; min-width: max-content; min-height: 42px; padding: 0 11px; gap: 7px; font-size: var(--type-caption); }
   .nav-item svg { width: 16px; }
   .nav-count { min-width: 18px; height: 18px; font-size: var(--type-caption); }
-  .topbar { height: 52px; padding: 0 17px; }
-  .today-date { display: none; }
-  .topbar-actions { gap: 10px; }
+  .topbar { height: auto; min-height: 52px; align-items: flex-start; flex-direction: column; gap: 8px; padding: 8px 17px; }
+  .today-date { display: inline-flex; }
+  .topbar-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
   .page-content { padding: 25px 16px 18px; }
   .page-heading { align-items: flex-start; flex-direction: column; margin-bottom: 19px; }
   .heading-actions { width: 100%; }
