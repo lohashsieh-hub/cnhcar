@@ -622,10 +622,13 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
     .map((request) => request.dailyItineraryType || request.daily_itinerary_type)
     .find(Boolean);
   const isDailyItinerary = Boolean(dailyItineraryType);
+  const isNoCarpoolCategory = linkedDispatches.some((dispatch) => (dispatch.requests || []).some((request) =>
+    ['official_business', 'daycare'].includes(request.requestCategory || request.request_category)));
+  const hideCarpoolAndFee = isDailyItinerary || isNoCarpoolCategory;
   const executionDate = getTaipeiDocumentDateTime(leg.scheduledStartTime).date;
   const linkedDispatchIds = new Set(linkedDispatches.map((dispatch) => Number(dispatch.id || dispatch.dispatchId)));
   const carpoolCandidates = (dispatchCandidates || []).filter((dispatch) => (
-    !isDailyItinerary
+    !hideCarpoolAndFee
     && !dispatch.dailyItineraryType
     && dispatch.scheduledDate === executionDate
     && dispatch.nextExecutionSlot != null
@@ -724,10 +727,10 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
         && (leg.startMileage === '' || leg.startMileage == null || leg.endMileage === '' || leg.endMileage == null)) {
         throw new Error('請填寫出車與還車里程。');
       }
-      const dispatchRecords = (leg.dispatches || []).map((dispatch) => ({
+      const dispatchRecords = (leg.dispatches || []).map((dispatch, index) => ({
         dispatchId: Number(dispatch.id || dispatch.dispatchId),
         transportFee: dispatch.transportFee ?? '',
-        fuelLiters: dispatch.fuelLiters ?? '',
+        fuelLiters: index === 0 ? (leg.fuelLiters ?? '') : '',
       }));
       const response = await fetch(`/api/executions/${execution.id}/paper-record`, {
         method: 'PUT',
@@ -772,6 +775,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
             <label className="execution-info-field"><span>實際起訖時間</span>{isEditing ? <TimeRangeInput value={leg.actualTime || ''} required={isDailyItinerary} onChange={(actualTime) => updateLeg('actualTime', actualTime)} /> : <strong>{normalizeClockRangeInput(leg.actualTime) || leg.actualTime || '—'}</strong>}</label>
             <label className="execution-info-field"><span>出車里程（公里）</span>{isEditing ? <input className="form-control" type="number" min={0} step={1} value={leg.startMileage ?? ''} onChange={(event) => updateLeg('startMileage', event.target.value)} /> : <strong>{leg.startMileage == null ? '—' : leg.startMileage}</strong>}</label>
             <label className="execution-info-field"><span>還車里程（公里）</span>{isEditing ? <input className="form-control" type="number" min={0} step={1} value={leg.endMileage ?? ''} onChange={(event) => updateLeg('endMileage', event.target.value)} /> : <strong>{leg.endMileage == null ? '—' : leg.endMileage}</strong>}</label>
+            <label className="execution-info-field"><span>加油數（公升）</span>{isEditing ? <input className="form-control" type="number" min={0} step="0.01" value={leg.fuelLiters ?? ''} onChange={(event) => updateLeg('fuelLiters', event.target.value)} /> : <strong>{leg.fuelLiters == null ? '—' : `${Number(leg.fuelLiters).toFixed(2)} 公升`}</strong>}</label>
             <div className="execution-info-field"><span>本筆執行單里程數（自動計算）</span><strong>{leg.startMileage !== '' && leg.startMileage != null && leg.endMileage !== '' && leg.endMileage != null
               ? `${Number(leg.endMileage) - Number(leg.startMileage)} 公里`
               : '填寫出車、還車里程後自動計算'}</strong></div>
@@ -782,7 +786,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
           </div>
           {leg.startMileage != null && leg.endMileage != null && Number(leg.endMileage) < Number(leg.startMileage) && <p className="form-error" role="alert">還車里程不可小於出車里程。</p>}
         </section>
-        {canAddCarpool && !isDailyItinerary && ['assigned', 'in_progress'].includes(execution.status) && <div className="execution-carpool-association">
+        {canAddCarpool && !hideCarpoolAndFee && ['assigned', 'in_progress'].includes(execution.status) && <div className="execution-carpool-association">
           <label className="form-field">
             <span className="field-label">新增共乘派車單</span>
             <select className="form-select" value={selectedCarpoolDispatchId} disabled={addingCarpool || saving} onChange={(event) => {
@@ -828,9 +832,8 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
                   <StatusBadge status={dispatch.dispatchStatus || dispatch.tripStatus} />
                 </header>
                 <div className="execution-dispatch-fields">
-                  {!isDailyItinerary && <div className="execution-dispatch-field"><span>共乘住民</span><strong>{passengers || '—'}</strong></div>}
-                  {!isDailyItinerary && <label className="execution-dispatch-field"><span>交通費（元）</span>{isEditing ? <input className="form-control" type="number" min={0} step="0.01" value={dispatch.transportFee ?? ''} aria-label={`${dispatch.requestNo || '派車單'}交通費`} onChange={(event) => updateDispatch(dispatchId, 'transportFee', event.target.value)} /> : <strong>{dispatch.transportFee == null ? '—' : Number(dispatch.transportFee).toLocaleString('zh-TW')}</strong>}</label>}
-                  <label className="execution-dispatch-field"><span>加油數（公升）</span>{isEditing ? <input className="form-control" type="number" min={0} step="0.01" value={dispatch.fuelLiters ?? ''} aria-label={`${dispatch.requestNo || '派車單'}加油數公升數`} onChange={(event) => updateFuel(dispatchId, event.target.value)} /> : <strong>{dispatch.fuelLiters == null ? '—' : Number(dispatch.fuelLiters).toFixed(2)}</strong>}</label>
+                  {!hideCarpoolAndFee && <div className="execution-dispatch-field"><span>共乘住民</span><strong>{passengers || '—'}</strong></div>}
+                  {!hideCarpoolAndFee && <label className="execution-dispatch-field"><span>交通費（元）</span>{isEditing ? <input className="form-control" type="number" min={0} step="0.01" value={dispatch.transportFee ?? ''} aria-label={`${dispatch.requestNo || '派車單'}交通費`} onChange={(event) => updateDispatch(dispatchId, 'transportFee', event.target.value)} /> : <strong>{dispatch.transportFee == null ? '—' : Number(dispatch.transportFee).toLocaleString('zh-TW')}</strong>}</label>}
                 </div>
               </article>;
             })}

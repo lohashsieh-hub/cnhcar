@@ -2101,7 +2101,7 @@ app.get('/api/dispatches', requireRoles('admin', 'administrative_admin', 'dispat
           'executionStatus',(SELECT e.status FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id AND eld.active=TRUE AND eld.slot_no=1 ORDER BY eld.created_at DESC LIMIT 1),
           'executionLinks',(SELECT COALESCE(json_agg(json_build_object('id',e.id,'executionNo',e.execution_no,'status',e.status,'slotNo',eld.slot_no,'active',eld.active) ORDER BY eld.slot_no,eld.active DESC,eld.created_at DESC),'[]'::json)
             FROM execution_leg_dispatches eld JOIN execution_legs el ON el.id=eld.execution_leg_id JOIN executions e ON e.id=el.execution_id WHERE eld.dispatch_leg_id=dl.id),
-          'requests',(SELECT json_agg(json_build_object('id',tr.id,'requestNo',tr.request_no,'createdByName',COALESCE(tr.requester_name,person.name),'dailyItineraryType',tr.daily_itinerary_type)) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id LEFT JOIN persons person ON person.id=tr.created_by_person_id WHERE x.dispatch_leg_id=dl.id)) ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM dispatch_legs dl WHERE dl.dispatch_id=d.id), '[]'::json) AS legs
+          'requests',(SELECT json_agg(json_build_object('id',tr.id,'requestNo',tr.request_no,'createdByName',COALESCE(tr.requester_name,person.name),'requestCategory',tr.request_category,'dailyItineraryType',tr.daily_itinerary_type)) FROM dispatch_leg_requests x JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id JOIN travel_requests tr ON tr.id=trl.request_id LEFT JOIN persons person ON person.id=tr.created_by_person_id WHERE x.dispatch_leg_id=dl.id)) ORDER BY CASE dl.leg_type WHEN 'outbound' THEN 1 ELSE 2 END) FROM dispatch_legs dl WHERE dl.dispatch_id=d.id), '[]'::json) AS legs
        FROM dispatches d
        LEFT JOIN travel_requests r ON r.id = d.request_id
        LEFT JOIN vehicles v ON v.id = d.vehicle_id
@@ -2276,6 +2276,7 @@ async function recalculateDispatchTransportFees(client, dispatchIds) {
 async function refreshDispatchExecutionStatus(client, dispatchId) {
   const result = await client.query(`SELECT COUNT(DISTINCT e.id)::int AS total,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed')::int AS completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=1)::int AS primary_completed,
       BOOL_OR(e.status='in_progress') AS in_progress
     FROM dispatch_legs dl
     JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
@@ -2284,7 +2285,7 @@ async function refreshDispatchExecutionStatus(client, dispatchId) {
     WHERE dl.dispatch_id=$1 AND dl.leg_type='outbound'`,
     [dispatchId]);
   const state = result.rows[0];
-  const status = state.total > 0 && state.total === state.completed ? 'completed' : state.in_progress ? 'in_progress' : 'assigned';
+  const status = state.primary_completed > 0 ? 'completed' : state.in_progress ? 'in_progress' : 'assigned';
   await client.query(`UPDATE dispatches SET dispatch_status=$1,trip_status=$1,
       started_at=CASE WHEN $1='assigned' THEN NULL WHEN $1='in_progress' THEN COALESCE(started_at,NOW()) ELSE started_at END,
       completed_at=CASE WHEN $1='completed' THEN COALESCE(completed_at,NOW()) ELSE NULL END,updated_at=NOW()
@@ -2294,6 +2295,7 @@ async function refreshDispatchExecutionStatus(client, dispatchId) {
 async function refreshRequestExecutionStatus(client, requestId) {
   const result = await client.query(`SELECT COUNT(DISTINCT e.id)::int AS total,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed')::int AS completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=1)::int AS primary_completed,
       BOOL_OR(e.status='in_progress') AS in_progress
     FROM travel_request_legs trl
     JOIN dispatch_leg_requests dlr ON dlr.travel_request_leg_id=trl.id
@@ -2303,7 +2305,7 @@ async function refreshRequestExecutionStatus(client, requestId) {
     JOIN executions e ON e.id=el.execution_id AND e.status<>'cancelled'
     WHERE trl.request_id=$1`, [requestId]);
   const state = result.rows[0];
-  const status = state.total > 0 && state.total === state.completed ? 'completed' : state.in_progress ? 'in_progress' : 'approved';
+  const status = state.primary_completed > 0 ? 'completed' : state.in_progress ? 'in_progress' : 'approved';
   await client.query(`UPDATE travel_requests SET status=$1,updated_at=NOW()
     WHERE id=$2 AND status NOT IN ('cancelled','rejected')`, [status, requestId]);
 }
@@ -2499,12 +2501,14 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
     }
     const linkedDispatchIds = [...new Set([...linksByLegId.values()].flatMap((dispatches) => [...dispatches.keys()]))];
     const dailyTypeRows = await client.query(
-      `SELECT d.id,r.daily_itinerary_type
+      `SELECT d.id,r.daily_itinerary_type,r.request_category
        FROM dispatches d JOIN travel_requests r ON r.id=d.request_id
        WHERE d.id=ANY($1::int[])`,
       [linkedDispatchIds],
     );
     const dailyTypeByDispatchId = new Map(dailyTypeRows.rows.map((row) => [Number(row.id), row.daily_itinerary_type]));
+    const noFeeCategoryByDispatchId = new Map(dailyTypeRows.rows.map((row) => [Number(row.id),
+      row.daily_itinerary_type != null || ['official_business', 'daycare'].includes(row.request_category)]));
     const dailyItineraryLeg = [...linksByLegId.values()]
       .some((dispatches) => [...dispatches.keys()].some((dispatchId) => Boolean(dailyTypeByDispatchId.get(dispatchId))));
     const valuesById=new Map(legs.map((leg)=>[Number(leg.id),leg]));
@@ -2549,7 +2553,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
             if (!Object.prototype.hasOwnProperty.call(record, 'transportFee')) {
               await client.query('ROLLBACK'); return res.status(400).json({ message: '每張派車單都必須填寫交通費欄位。' });
             }
-            directTransportFee = isDailyItinerary || record.transportFee === '' || record.transportFee == null ? null : Number(record.transportFee);
+            directTransportFee = noFeeCategoryByDispatchId.get(dispatchId) === true || record.transportFee === '' || record.transportFee == null ? null : Number(record.transportFee);
             if (directTransportFee !== null && (!Number.isFinite(directTransportFee) || directTransportFee < 0)) {
               await client.query('ROLLBACK'); return res.status(400).json({ message: '派車單交通費必須是大於或等於 0 的有效數字。' });
             }
@@ -2577,6 +2581,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
             transportFeeOverride,
             transportFee: directTransportFee,
             isDailyItinerary,
+            noFeeCategory: noFeeCategoryByDispatchId.get(dispatchId) === true,
           });
         }
         if (submittedRecords.size !== linkedDispatches.size) {
@@ -2605,7 +2610,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
           : mileageOwners.length ? mileageOwners[0].dispatchLegIds[0] : null;
         fuelDispatchLegId = fuelRecords.length ? fuelRecords[0].dispatchLegIds[0] : null;
         fuelValue = fuelRecords.length ? fuelRecords[0].fuelLiters : null;
-        if (action === 'complete' && directValueMode && records.some((record) => record.transportFee == null && !record.isDailyItinerary)) {
+        if (action === 'complete' && directValueMode && records.some((record) => record.transportFee == null && !record.noFeeCategory)) {
           await client.query('ROLLBACK'); return res.status(400).json({ message: '完成執行單前，請逐張派車單填寫交通費；無費用請填 0。' });
         }
         if (hasFeeInputs && !directValueMode) {
