@@ -1,16 +1,16 @@
 $ErrorActionPreference = 'Stop'
-$builderPath = Join-Path $PSScriptRoot 'build-package.ps1'
+$launcherPath = Join-Path $PSScriptRoot 'Run-CNHCAR-Offline.ps1'
 
 try {
-    if (-not (Test-Path -LiteralPath $builderPath -PathType Leaf)) {
-        throw "Package builder was not found: $builderPath"
+    if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
+        throw "Offline launcher was not found: $launcherPath"
     }
 
-    & $builderPath
+    & $launcherPath
 }
 catch {
     Write-Host ''
-    Write-Host "Offline package build failed: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "Offline tool failed: $($_.Exception.Message)" -ForegroundColor Red
 }
 finally {
     Write-Host ''

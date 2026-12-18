@@ -9,7 +9,7 @@ fail() {
 [[ "$EUID" -eq 0 ]] || fail 'Run with sudo: sudo bash install.sh'
 [[ -r /etc/os-release ]] || fail 'Cannot read OS release information.'
 . /etc/os-release
-[[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == 24.04 ]] || fail 'This package supports Ubuntu 24.04 only.'
+[[ "${ID:-}" == ubuntu ]] || fail 'This package supports Ubuntu only.'
 [[ "$(dpkg --print-architecture)" == amd64 ]] || fail 'This package supports amd64 only.'
 
 PACKAGE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,6 +43,13 @@ MASTER_DATA_SOURCE_SHA256="$(metadata_value MASTER_DATA_SOURCE_SHA256)" || fail 
 [[ "$(metadata_value MASTER_DATA_TABLES)" == 'units,persons,vehicles,medical_institutions,daily_itinerary_templates' ]] || fail 'Unsupported master-data table list.'
 [[ "$(metadata_value FORMAT_VERSION)" == 1 ]] || fail 'Unsupported package format version.'
 [[ "$(metadata_value TARGET_UBUNTU)" == 24.04 && "$(metadata_value TARGET_ARCH)" == amd64 ]] || fail 'Package target metadata does not match Ubuntu 24.04 amd64.'
+PACKAGE_TARGET_UBUNTU="$(metadata_value TARGET_UBUNTU)"
+if [[ "${VERSION_ID:-}" != "$PACKAGE_TARGET_UBUNTU" ]]; then
+  printf '\nWARNING: this package targets Ubuntu %s, but the host is Ubuntu %s.\n' "$PACKAGE_TARGET_UBUNTU" "${VERSION_ID:-unknown}"
+  printf 'This combination is not listed as fully verified. Continue only if Docker and the host have been checked by the system owner.\n'
+  read -r -p 'Type CONTINUE-UNTESTED to accept this risk and continue: ' UNTESTED_CONFIRM
+  [[ "$UNTESTED_CONFIRM" == CONTINUE-UNTESTED ]] || fail 'Unverified Ubuntu combination was not accepted.'
+fi
 
 docker_preinstalled=true
 if ! command -v docker >/dev/null 2>&1; then
@@ -50,6 +57,9 @@ if ! command -v docker >/dev/null 2>&1; then
   [[ ! -e /var/lib/docker && ! -e /var/lib/containerd ]] || fail 'Docker storage already exists without the Docker CLI; refusing to start a potentially existing installation.'
   [[ -d "$DEB_DIR" ]] || fail 'Docker is missing and bundled Docker packages are unavailable.'
   compgen -G "$DEB_DIR/*.deb" >/dev/null || fail 'Docker is missing and bundled Docker packages are unavailable.'
+  if [[ "${VERSION_ID:-}" != "$PACKAGE_TARGET_UBUNTU" ]]; then
+    fail "Docker is not installed and the bundled Docker packages target Ubuntu $PACKAGE_TARGET_UBUNTU; refusing to install them on Ubuntu ${VERSION_ID:-unknown}."
+  fi
   printf 'Docker is not installed; installing the bundled Ubuntu 24.04 amd64 packages.\n'
   dpkg -i "$DEB_DIR"/*.deb || fail 'Could not install the bundled Docker packages without downloads.'
 fi

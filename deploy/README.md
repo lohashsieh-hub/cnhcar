@@ -57,8 +57,9 @@ sudo cnhcar-recovery restore cnhcar-<timestamp>.dump
 
 全新 Ubuntu 24.04 amd64 主機的離線安裝包與既有家用部署流程分開。從已發布 Git 標籤打包、映像與安裝步驟請見[離線安裝包說明](offline/README.md)。
 
-### Windows 一鍵製作離線包（系統負責人）
+離線交付文件分兩個責任場域：
 
-在 Windows 專案資料夾確認已取得要打包的已測試 Git 標籤，並將核准的初始資料 dump 放在 `deploy\offline\artifacts\master-data`。在檔案總管開啟 `deploy\offline`，對 `Run-Offline-Package.ps1` 按右鍵，選擇「使用 PowerShell 執行」，再依畫面選擇 Git 標籤；若有多份資料 dump，也會顯示清單供選擇。
+- [開發／打包端操作](offline/DEVELOPER.md)：家裡／開發端選定 release、製作完整安裝包或更新包、簽核及交付 USB。
+- [資訊室操作手冊](offline/README.md)：資訊室收到 USB／檔案後，辨識用途、掛載複製、解壓、執行安裝／更新／災難重建及回報，不需要知道家裡打包細節。
 
-打包器沿用歷史對照 `v1.4.7` → `1.0.0`、`v1.4.8` → `1.0.1`，新標籤會自動分配下一個離線包版本。對照記錄保存在被 Git 忽略的 `deploy\offline\artifacts\package-version-map.json`；更換開發電腦或重新複製專案時，請保留此檔案以延續標籤對照。離線包會輸出至 `deploy\offline\artifacts\packages` 下的新資料夾，不會覆寫既有包。此流程會以所選標籤及資料 dump 製作離線包，不會修改 Git 標籤、既有 Docker Compose 或家用伺服器部署流程。
+交付物應明確標示用途、目標 Ubuntu／架構、release／離線版本、checksum及是否包含初始資料或完整資料庫 dump。完整安裝與應用程式更新是不同交付物，不要互相替代。
