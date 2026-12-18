@@ -147,10 +147,21 @@ h1 { margin: 0; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; font
 .form-error, .form-notice, .success-bar { display: flex; align-items: center; gap: 9px; margin-bottom: 15px; padding: 10px 12px; border: 1px solid #f0d7c3; border-radius: 6px; background: #fff8f1; color: #9a5a32; font-size: var(--type-caption); }
 .form-notice { border-color: #e8e4cb; background: #fcfaee; color: #837340; }
 .success-bar { margin-bottom: 14px; border-color: #d4e8d8; background: #f1f8f1; color: #39744f; }
+.page-entry-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; padding-bottom: 12px; border-bottom: 1px solid #edf0ec; }
+.page-entry-tabs button { min-height: 36px; padding: 7px 14px; border: 1px solid #dce6dd; border-radius: 7px; background: #fff; color: #4f6658; font: inherit; font-size: var(--type-control); font-weight: 700; cursor: pointer; }
+.page-entry-tabs button.is-active { border-color: #39745a; background: #39745a; color: #fff; }
 .request-list-panel { margin-top: 16px; }
 .master-data-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 15px; }
-.master-data-2-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.master-data-2-card { min-width: 0; min-height: 132px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 20px; border: 1px solid #dde6de; border-radius: 10px; background: #fff; color: var(--ink); text-align: left; box-shadow: 0 3px 12px rgba(35,55,43,.04); transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
+.master-data-2-grid { display: grid; grid-template-columns: repeat(auto-fit, 267px); gap: 16px; }
+.system-admin-entry-grid { grid-template-columns: repeat(auto-fit, 267px); }
+.master-data-entry-grid { display: grid; grid-template-columns: repeat(auto-fit, 267px); gap: 16px; }
+.master-data-entry-card { aspect-ratio: 1 / 1; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px; min-width: 0; padding: 20px; border: 1px solid #dde6de; border-radius: 10px; background: #fff; color: var(--ink); text-align: left; box-shadow: 0 3px 12px rgba(35,55,43,.04); }
+.master-data-entry-card:hover { border-color: #9abda4; box-shadow: 0 8px 22px rgba(35,55,43,.08); }
+.master-data-entry-card strong { font-size: var(--type-card-title); }
+.master-data-entry-card > span:not(.master-data-entry-icon) { color: #718078; }
+.master-data-entry-card small { display: inline-flex; align-items: center; gap: 5px; color: #3f7957; font-weight: 700; }
+.master-data-entry-icon { width: 52px; height: 52px; display: grid; place-items: center; border-radius: 12px; background: #e7f1e8; color: #3f7957; }
+.master-data-2-card { width: 267px; aspect-ratio: 1 / 1; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; gap: 12px; padding: 20px; border: 1px solid #dde6de; border-radius: 10px; background: #fff; color: var(--ink); text-align: left; box-shadow: 0 3px 12px rgba(35,55,43,.04); transition: border-color .16s ease, box-shadow .16s ease, transform .15s ease; }
 .master-data-2-card:hover { border-color: #9abda4; box-shadow: 0 8px 22px rgba(35,55,43,.08); transform: translateY(-1px); }
 .master-data-2-icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; background: #e7f1e8; color: #3f7957; }
 .master-data-2-copy { display: grid; gap: 6px; }
@@ -665,7 +676,9 @@ h2 { margin: 0; color: #293a33; font-family: 'Noto Sans TC', sans-serif; font-si
   .heading-actions .search-box { flex: 1; min-width: 0; }
   .overview-grid { grid-template-columns: 1fr; }
   .master-data-grid { grid-template-columns: 1fr; }
-  .master-data-2-grid { grid-template-columns: 1fr; }
+  .master-data-2-grid, .master-data-entry-grid { grid-template-columns: 267px; }
+  .system-admin-entry-grid { grid-template-columns: 267px; }
+  .master-data-entry-card, .master-data-2-card { width: 267px; }
   .master-panel { height: auto; display: block; overflow: visible; }
   .account-panel { grid-column: auto; }
   .master-panel > .master-table-wrap { overflow: visible; }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { AlertTriangle, Archive, Check, CircleAlert, Database, Download, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 
 async function request(url, options = {}) {
@@ -40,9 +40,17 @@ function formatBackupTime(value) {
 }
 
 function BackupList({ backups, kind, busy, onDelete }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 8;
+  const pageCount = Math.max(1, Math.ceil(backups.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const visible = backups.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const visiblePages = pageCount <= 7
+    ? Array.from({ length: pageCount }, (_, index) => index + 1)
+    : [...new Set([1, safePage - 1, safePage, safePage + 1, pageCount].filter((number) => number >= 1 && number <= pageCount))];
   if (!backups.length) return <p className="backup-empty">目前沒有備份。</p>;
   return <div className="system-backup-list">
-    {backups.map((backup) => (
+    {visible.map((backup) => (
       <div className="system-backup-item" key={backup.filename}>
         <div className="system-backup-copy">
           <strong>{formatBackupTime(backup.createdAt) || backup.filename}</strong>
@@ -58,10 +66,20 @@ function BackupList({ backups, kind, busy, onDelete }) {
         </div>
       </div>
     ))}
+    {pageCount > 1 && <nav className="pagination-bar" aria-label={`${kind === 'system' ? '系統' : '資料庫'}備份清單分頁`}>
+      <span>共 {backups.length} 筆 · 第 {safePage} / {pageCount} 頁</span>
+      <div>
+        <button type="button" className="trip-action-button" onClick={() => setPage(1)} disabled={safePage <= 1}>第一頁</button>
+        <button type="button" className="trip-action-button" onClick={() => setPage(safePage - 1)} disabled={safePage <= 1}>上一頁</button>
+        {visiblePages.map((number, index) => <Fragment key={number}>{index > 0 && number - visiblePages[index - 1] > 1 && <span aria-hidden="true">…</span>}<button type="button" className={`pagination-number ${number === safePage ? 'selected' : ''}`} onClick={() => setPage(number)}>{number}</button></Fragment>)}
+        <button type="button" className="trip-action-button" onClick={() => setPage(safePage + 1)} disabled={safePage >= pageCount}>下一頁</button>
+        <button type="button" className="trip-action-button" onClick={() => setPage(pageCount)} disabled={safePage >= pageCount}>最後頁</button>
+      </div>
+    </nav>}
   </div>;
 }
 
-export default function SystemAdminBackups() {
+export default function SystemAdminBackups({ section = 'all' }) {
   const [backups, setBackups] = useState({ database: [], system: [] });
   const [operations, setOperations] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -189,6 +207,8 @@ export default function SystemAdminBackups() {
     {message.error && <div className="form-error" role="alert"><CircleAlert size={16} />{message.error}</div>}
     {message.success && <div className="success-bar" role="status"><Check size={16} />{message.success}</div>}
 
+    {['all', 'functions', 'create', 'restore'].includes(section) && <>
+    {['all', 'functions', 'create'].includes(section) && <>
     <section className="content-panel system-admin-backup-panel">
       <div className="panel-heading">
         <div><p className="panel-kicker">SYSTEM BACKUP</p><h2>系統備份</h2><p>保存本套系統的程式版本與設定，不包含資料庫。備份檔會加密；還原時需輸入建立備份時的密碼。</p></div>
@@ -200,7 +220,7 @@ export default function SystemAdminBackups() {
         <button className="primary-action" type="submit" disabled={busy || systemPassphrase.length < 8}><Archive size={15} />{busy ? '處理中…' : '建立系統備份'}</button>
       </form>
       <p className="system-backup-note"><ShieldCheck size={15} />請把備份下載並存放在另一個安全位置。伺服器上的備份可能隨主機故障一起遺失。</p>
-      <BackupList backups={backups.system} kind="system" busy={busy} onDelete={deleteBackup} />
+      {section === 'all' && <BackupList backups={backups.system} kind="system" busy={busy} onDelete={deleteBackup} />}
     </section>
 
     <section className="content-panel system-admin-backup-panel">
@@ -209,9 +229,11 @@ export default function SystemAdminBackups() {
         <span className="panel-icon"><Database size={18} /></span>
       </div>
       <button className="primary-action" type="button" disabled={busy} onClick={createDatabaseBackup}><Database size={15} />{busy ? '處理中…' : '建立資料庫備份'}</button>
-      <BackupList backups={backups.database} kind="database" busy={busy} onDelete={deleteBackup} />
+      {section === 'all' && <BackupList backups={backups.database} kind="database" busy={busy} onDelete={deleteBackup} />}
     </section>
+    </>}
 
+    {['all', 'functions', 'restore'].includes(section) && <>
     <section className="content-panel system-admin-backup-panel">
       <div className="panel-heading">
         <div><p className="panel-kicker">SYSTEM RESTORE</p><h2>系統還原</h2><p>只還原程式與設定，不會還原資料庫。還原前會自動保存目前系統；服務可能暫停一段時間。</p></div>
@@ -236,6 +258,14 @@ export default function SystemAdminBackups() {
         <button className="primary-action restore-action" type="submit" disabled={busy || !restoreDatabaseFile || restoreDatabaseConfirmation !== '還原資料庫'}><AlertTriangle size={15} />{busy ? '還原中…' : '還原資料庫'}</button>
       </form>
     </section>
+    </>}
+    </>}
+
+    {['all', 'list'].includes(section) && <><section className="content-panel system-admin-backup-panel">
+      <div className="panel-heading"><div><p className="panel-kicker">BACKUP LISTS</p><h2>備份清單</h2><p>系統備份與資料庫備份分頁瀏覽。</p></div></div>
+      <h3>系統備份</h3><BackupList backups={backups.system} kind="system" busy={busy} onDelete={deleteBackup} />
+      <h3>資料庫備份</h3><BackupList backups={backups.database} kind="database" busy={busy} onDelete={deleteBackup} />
+    </section>
 
     <section className="content-panel system-admin-backup-panel">
       <div className="panel-heading">
@@ -248,6 +278,6 @@ export default function SystemAdminBackups() {
         const status = entry.result.startsWith('success:') ? `成功（${entry.result.slice(8)}）` : resultNames[entry.result] || entry.result;
         return <tr key={`${entry.time}-${index}`}><td>{new Date(entry.time).toLocaleString()}</td><td>{actionNames[entry.action] || entry.action}</td><td>{entry.actor}</td><td>{entry.filename || '—'}</td><td>{status}</td></tr>;
       })}</tbody></table></div> : <p className="backup-empty">尚無操作紀錄。</p>}
-    </section>
+    </section></>}
   </div>;
 }

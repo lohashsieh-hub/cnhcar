@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import ExcelJS from 'exceljs';
 import {
   Activity,
+  Archive,
   ArrowDownRight,
   ArrowUpRight,
   Building2,
@@ -956,9 +957,11 @@ function Pagination({ page, pageCount, onChange, total }) {
     : [...new Set([1, page - 1, page, page + 1, pageCount].filter((number) => number >= 1 && number <= pageCount))];
   return <nav className="pagination-bar" aria-label="清單分頁">
     <span>共 {total} 筆 · 第 {page} / {pageCount} 頁</span>
-    <div><button type="button" className="trip-action-button" onClick={() => onChange(page - 1)} disabled={page <= 1}>上一頁</button>
+    <div><button type="button" className="trip-action-button" onClick={() => onChange(1)} disabled={page <= 1}>第一頁</button>
+      <button type="button" className="trip-action-button" onClick={() => onChange(page - 1)} disabled={page <= 1}>上一頁</button>
       {visiblePages.map((number, index) => <Fragment key={number}>{index > 0 && number - visiblePages[index - 1] > 1 && <span aria-hidden="true">…</span>}<button type="button" className={`pagination-number ${number === page ? 'selected' : ''}`} aria-current={number === page ? 'page' : undefined} onClick={() => onChange(number)}>{number}</button></Fragment>)}
-      <button type="button" className="trip-action-button" onClick={() => onChange(page + 1)} disabled={page >= pageCount}>下一頁</button></div>
+      <button type="button" className="trip-action-button" onClick={() => onChange(page + 1)} disabled={page >= pageCount}>下一頁</button>
+      <button type="button" className="trip-action-button" onClick={() => onChange(pageCount)} disabled={page >= pageCount}>最後頁</button></div>
   </nav>;
 }
 function toDateTimeInput(value) {
@@ -1057,6 +1060,9 @@ function RequestDetailDialog({ request, onClose }) {
 }
 function App() {
   const [activePage, setActivePage] = useState('overview');
+  const [driverLeaveSection, setDriverLeaveSection] = useState('apply');
+  const [driverOvertimeSection, setDriverOvertimeSection] = useState('apply');
+  const [driverAttendanceSection, setDriverAttendanceSection] = useState('stats');
   const [selectedReportKey, setSelectedReportKey] = useState('');
   const [selectedReportEntry, setSelectedReportEntry] = useState(null);
   const [masterListDetail, setMasterListDetail] = useState('');
@@ -1105,8 +1111,8 @@ function App() {
   const [search, setSearch] = useState('');
   const [requestFilters, setRequestFilters] = useState({ requestNo: '', unit: '', vehicleId: '', date: '' });
   const [pendingRequestFilters, setPendingRequestFilters] = useState({ requestNo: '', unit: '', date: '' });
-  const [listPages, setListPages] = useState({ requests: 1, pending: 1, dispatches: 1, audit: 1 });
-  useEffect(() => setListPages({ requests: 1, pending: 1, dispatches: 1, audit: 1 }), [search]);
+  const [listPages, setListPages] = useState({ requests: 1, pending: 1, dispatches: 1, audit: 1, driverLeaves: 1, driverOvertime: 1 });
+  useEffect(() => setListPages({ requests: 1, pending: 1, dispatches: 1, audit: 1, driverLeaves: 1, driverOvertime: 1 }), [search]);
   const [unitForm, setUnitForm] = useState(emptyUnitForm);
   const [personForm, setPersonForm] = useState(emptyPersonForm);
   const [unitMessage, setUnitMessage] = useState({ error: '', success: '' });
@@ -1114,6 +1120,7 @@ function App() {
   const [institutionForm, setInstitutionForm] = useState({ name: '' });
   const [institutionMessage, setInstitutionMessage] = useState({ error: '', success: '' });
   const [masterData2Section, setMasterData2Section] = useState('overview');
+  const [masterDataSection, setMasterDataSection] = useState('overview');
   const [savingInstitution, setSavingInstitution] = useState(false);
   const [savingUnit, setSavingUnit] = useState(false);
   const [savingPerson, setSavingPerson] = useState(false);
@@ -1896,7 +1903,12 @@ function App() {
   const canViewDriverAttendance = canManageDriverRecords || hasRole('driver');
   const canViewReports = hasRole('admin', 'administrative_admin', 'dispatcher');
   const dispatchPages = ['overview','requests','dispatches','executions','dispatch-history'];
-  const rolePages = { admin: navigation.map((item) => item.id), administrative_admin: [...dispatchPages,'driver-attendance','driver-overtime','reports','master-data','master-data-2'], dispatcher: [...dispatchPages,'reports'], driver: [...dispatchPages,'driver-leave','driver-overtime','driver-attendance'] };
+  const rolePages = {
+    admin: navigation.map((item) => item.id),
+    administrative_admin: [...dispatchPages,'driver-leave','driver-overtime','driver-attendance','reports','master-data','master-accounts','master-data-2'],
+    dispatcher: [...dispatchPages,'reports'],
+    driver: [...dispatchPages,'driver-leave','driver-overtime','driver-attendance'],
+  };
   const visiblePageIds = new Set(roleCodes.flatMap((role) => rolePages[role] || []));
   const visibleNavigation = navigation.filter((item) => visiblePageIds.has(item.id));
   const canManageMasterData = hasRole('admin', 'administrative_admin');
@@ -2024,6 +2036,8 @@ function App() {
   const requestPage = getPageSlice(filteredRequests, listPages.requests);
   const pendingPage = getPageSlice(filteredPendingDispatchRequests, listPages.pending);
   const dispatchPage = getPageSlice(filteredDispatches, listPages.dispatches);
+  const driverLeavePage = getPageSlice(driverLeaves, listPages.driverLeaves);
+  const driverOvertimePage = getPageSlice(driverOvertime, listPages.driverOvertime);
   const calendarDates = [calendarDate];
   const calendarRange = getCalendarRange(calendarDates);
   const calendarDispatches = selectCalendarDispatches(dispatches, requestsById, calendarRange, search)
@@ -2549,11 +2563,30 @@ function App() {
               </section>
             </>
           )}
-          {activePage === 'master-data' && canManageMasterData && (
+          {activePage === 'master-data' && canManageMasterData && masterDataSection === 'overview' && (
+            <div className="master-data-entry-grid">
+              <button className="master-data-entry-card" type="button" onClick={() => setMasterDataSection('organization')}>
+                <span className="master-data-entry-icon"><Building2 size={28} /></span>
+                <strong>組織與車輛資料</strong>
+                <span>管理單位、人員與車輛資料。</span>
+                <small>進入資料管理 <ChevronRight size={17} /></small>
+              </button>
+              <button className="master-data-entry-card" type="button" onClick={() => setActivePage('master-accounts')}>
+                <span className="master-data-entry-icon"><UserRound size={28} /></span>
+                <strong>帳號與角色</strong>
+                <span>管理系統帳號、角色與權限。</span>
+                <small>進入帳號管理 <ChevronRight size={17} /></small>
+              </button>
+            </div>
+          )}
+          {((activePage === 'master-data' && masterDataSection !== 'overview') || activePage === 'master-accounts') && canManageMasterData && (
             <>
+            {activePage === 'master-data' && masterDataSection !== 'overview' && <button className="master-data-2-back" type="button" onClick={() => setMasterDataSection('overview')}><ChevronLeft size={16} />返回基礎資料設定1</button>}
+            {activePage === 'master-accounts' && <button className="master-data-2-back" type="button" onClick={() => setActivePage('master-data')}><ChevronLeft size={16} />返回基礎資料設定1</button>}
             {entityMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{entityMessage.error}</div>}
             {entityMessage.success && <div className="success-bar" role="status"><Check size={16} />{entityMessage.success}</div>}
             <div className="master-data-grid">
+              {activePage === 'master-data' && masterDataSection !== 'overview' && <>
               <section className="content-panel master-panel">
                 <div className="panel-heading"><div><p className="panel-kicker">UNITS</p><h2>單位資料 <span className="heading-count">{filteredUnits.length}</span></h2></div><span className="panel-icon"><Building2 size={18} /></span></div>
                 <form className="master-form" onSubmit={submitUnit}>
@@ -2622,7 +2655,8 @@ function App() {
                   ) : <EmptyState title={search ? '找不到符合的車輛' : '尚未建立車輛'} message={search ? '請換一組搜尋文字。' : '新增車輛後即可供後續調度使用。'} />}
                 </div>
               </section>
-              {isAdmin && <section className="content-panel master-panel account-panel">
+              </>}
+              {activePage === 'master-accounts' && isAdmin && <section className="content-panel master-panel account-panel">
                 <div className="panel-heading">
                   <div><p className="panel-kicker">SYSTEM ACCOUNTS</p><h2>帳號與角色 <span className="heading-count">{filteredAccounts.length}</span></h2></div>
                   <span className="panel-icon"><UserRound size={18} /></span>
@@ -2733,8 +2767,28 @@ function App() {
           )}
           {activePage === 'system-admin' && isAdmin && (
             <>
-            <SystemAdminBackups />
+            <div className="master-data-2-grid system-admin-entry-grid">
+              <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup')}>
+                <span className="master-data-2-icon"><Archive size={22} /></span>
+                <span className="master-data-2-copy"><strong>備份功能</strong><span>建立、還原資料庫或系統備份。</span></span>
+                <span className="master-data-2-meta">進入功能 <ChevronRight size={16} /></span>
+              </button>
+              <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup-list')}>
+                <span className="master-data-2-icon"><List size={22} /></span>
+                <span className="master-data-2-copy"><strong>備份清單</strong><span>下載、刪除並分頁瀏覽備份檔。</span></span>
+                <span className="master-data-2-meta">查看清單 <ChevronRight size={16} /></span>
+              </button>
+              <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-reset')}>
+                <span className="master-data-2-icon"><Database size={22} /></span>
+                <span className="master-data-2-copy"><strong>重置測試資料</strong><span>慎用：清除測試產生的營運與業務紀錄。</span></span>
+                <span className="master-data-2-meta">進入重置 <ChevronRight size={16} /></span>
+              </button>
+            </div>
+            </>
+          )}
+          {activePage === 'system-reset' && isAdmin && (
             <section className="content-panel booking-panel reset-data-panel">
+              <button className="master-data-2-back" type="button" onClick={() => setActivePage('system-admin')}><ChevronLeft size={16} />返回系統管理</button>
               <div className="panel-heading">
                 <div>
                   <p className="panel-kicker">SYSTEM ADMINISTRATION</p>
@@ -2744,6 +2798,8 @@ function App() {
                 <span className="panel-icon"><Database size={18} /></span>
               </div>
               <div className="form-notice" role="note">
+                <strong>⚠️ 慎用警語</strong>
+                <p>此操作會清除測試資料且無法復原；正式營運資料請勿執行。</p>
                 <strong>將會清除</strong>
                 <p>派車單、派車安排、執行單與行駛紀錄、駕駛請假及加班、通知、異動歷程、車輛維修／里程／事故紀錄，以及單號計數。</p>
                 <strong>會保留</strong>
@@ -2762,12 +2818,32 @@ function App() {
                 </button>
               </form>
             </section>
-            </>
           )}
+          {activePage === 'system-backup' && isAdmin && (
+            <div className="master-data-2-grid system-admin-entry-grid">
+              <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup-create')}>
+                <span className="master-data-2-icon"><Archive size={22} /></span>
+                <span className="master-data-2-copy"><strong>備份入口</strong><span>建立系統或資料庫備份。</span></span>
+                <span className="master-data-2-meta">進入備份 <ChevronRight size={16} /></span>
+              </button>
+              <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup-restore')}>
+                <span className="master-data-2-icon"><RefreshCw size={22} /></span>
+                <span className="master-data-2-copy"><strong>還原入口</strong><span>還原系統或資料庫備份。</span></span>
+                <span className="master-data-2-meta">進入還原 <ChevronRight size={16} /></span>
+              </button>
+            </div>
+          )}
+          {activePage === 'system-backup-create' && isAdmin && <><button className="master-data-2-back" type="button" onClick={() => setActivePage('system-backup')}><ChevronLeft size={16} />返回備份功能</button><SystemAdminBackups section="create" /></>}
+          {activePage === 'system-backup-restore' && isAdmin && <><button className="master-data-2-back" type="button" onClick={() => setActivePage('system-backup')}><ChevronLeft size={16} />返回備份功能</button><SystemAdminBackups section="restore" /></>}
+          {activePage === 'system-backup-list' && isAdmin && <SystemAdminBackups section="list" />}
           {activePage === 'driver-leave' && (
             <section className="content-panel booking-panel">
               <div className="panel-heading"><div><p className="panel-kicker">DRIVER LEAVE</p><h2>駕駛請假</h2><p>每筆請假只登錄一天；時數於核准後扣除特休或補休餘額。</p></div></div>
-              <form className="booking-form" onSubmit={submitDriverLeave}><div className="form-grid">
+              <div className="page-entry-tabs" role="tablist" aria-label="駕駛請假功能">
+                <button type="button" className={driverLeaveSection === 'apply' ? 'is-active' : ''} aria-selected={driverLeaveSection === 'apply'} onClick={() => setDriverLeaveSection('apply')}>申請請假</button>
+                <button type="button" className={driverLeaveSection === 'list' ? 'is-active' : ''} aria-selected={driverLeaveSection === 'list'} onClick={() => setDriverLeaveSection('list')}>請假清單</button>
+              </div>
+              {driverLeaveSection === 'apply' && <form className="booking-form" onSubmit={submitDriverLeave}><div className="form-grid">
                 {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverLeaveForm.driverPersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
                 <label className="form-field"><span className="field-label">假別 <b>*</b></span><select className="form-select" value={driverLeaveForm.leaveType} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveType: event.target.value }))} required>{['特休','補休','事假','病假','公假','婚假','喪假','其他'].map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
                 <label className="form-field"><span className="field-label">請假日期 <b>*</b></span><RocDatePicker value={driverLeaveForm.leaveDate} ariaLabel="請假日期" onChange={(leaveDate) => setDriverLeaveForm((current) => ({ ...current, leaveDate }))} required /></label>
@@ -2775,14 +2851,18 @@ function App() {
                 <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeInput value={driverLeaveForm.endTime} required onChange={(endTime) => setDriverLeaveForm((current) => ({ ...current, endTime }))} /></label>
                 <label className="form-field"><span className="field-label">請假時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverLeaveForm.leaveHours} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveHours: event.target.value }))} required /></label>
                 <label className="form-field"><span className="field-label">代理人</span><select className="form-select" value={driverLeaveForm.substitutePersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, substitutePersonId: event.target.value }))}><option value="">未指定</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>
-              </div><button className="primary-action" type="submit">送出請假申請</button></form>
-              <h3>請假紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>假別</th><th>請假時數</th><th>請假日期</th><th>開始時間</th><th>結束時間</th><th>代理人</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverLeaves.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.leave_type || '—'}</td><td>{row.leave_hours == null ? '—' : `${Number(row.leave_hours)} 小時`}</td><td>{formatRocDate(String(row.start_date || '').slice(0,10))}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{row.substitute_name || '—'}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div>
+              </div><button className="primary-action" type="submit">送出請假申請</button></form>}
+              {driverLeaveSection === 'list' && <><h3>請假紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>假別</th><th>請假時數</th><th>請假日期</th><th>開始時間</th><th>結束時間</th><th>代理人</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverLeavePage.items.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.leave_type || '—'}</td><td>{row.leave_hours == null ? '—' : `${Number(row.leave_hours)} 小時`}</td><td>{formatRocDate(String(row.start_date || '').slice(0,10))}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{row.substitute_name || '—'}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div><Pagination page={driverLeavePage.page} pageCount={driverLeavePage.pageCount} total={driverLeaves.length} onChange={(page) => setListPages((current) => ({ ...current, driverLeaves: page }))} /></>}
             </section>
           )}
           {activePage === 'driver-overtime' && (
             <section className="content-panel booking-panel">
               <div className="panel-heading"><div><p className="panel-kicker">DRIVER OVERTIME</p><h2>駕駛加班</h2><p>核准加班時數加入當年度可補休餘額；未補休時數可供系統外折現。</p></div></div>
-              <form className="booking-form" onSubmit={submitDriverOvertime}><div className="form-grid">
+              <div className="page-entry-tabs" role="tablist" aria-label="駕駛加班功能">
+                <button type="button" className={driverOvertimeSection === 'apply' ? 'is-active' : ''} aria-selected={driverOvertimeSection === 'apply'} onClick={() => setDriverOvertimeSection('apply')}>申請加班</button>
+                <button type="button" className={driverOvertimeSection === 'list' ? 'is-active' : ''} aria-selected={driverOvertimeSection === 'list'} onClick={() => setDriverOvertimeSection('list')}>加班清單</button>
+              </div>
+              {driverOvertimeSection === 'apply' && <form className="booking-form" onSubmit={submitDriverOvertime}><div className="form-grid">
                 {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverOvertimeForm.driverPersonId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, driverPersonId: event.target.value, executionId: '', dispatchId: '' }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
                 <label className="form-field"><span className="field-label">加班類別 <b>*</b></span><select className="form-select" value={driverOvertimeForm.overtimeType} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, overtimeType: event.target.value }))} required><option value="平日加班">平日加班</option><option value="假日加班">假日加班</option></select></label>
                 <label className="form-field"><span className="field-label">加班日期 <b>*</b></span><RocDatePicker value={driverOvertimeForm.workDate} ariaLabel="加班日期" onChange={(workDate) => setDriverOvertimeForm((current) => ({ ...current, workDate, executionId: '', dispatchId: '' }))} required /></label>
@@ -2796,18 +2876,25 @@ function App() {
                 <label className="form-field"><span className="field-label">結束時間 <b>*</b></span><TimeInput value={driverOvertimeForm.endTime} required onChange={(endTime) => setDriverOvertimeForm((current) => ({ ...current, endTime }))} /></label>
                 <label className="form-field"><span className="field-label">加班時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverOvertimeForm.hours} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, hours: event.target.value }))} required /></label>
                 <label className="form-field form-field-wide"><span className="field-label">加班事由 <b>*</b></span><input className="form-control" value={driverOvertimeForm.reason} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, reason: event.target.value }))} maxLength="500" required /></label>
-              </div><button className="primary-action" type="submit">送出加班紀錄</button></form>
-              <h3>加班紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>加班類別</th><th>加班事由</th><th>加班時數</th><th>加班日期</th><th>開始時間</th><th>結束時間</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverOvertime.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{row.reason}</td><td>{Number(row.hours)} 小時</td><td>{formatRocDate(String(row.work_date || '').slice(0,10))}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div>
+              </div><button className="primary-action" type="submit">送出加班紀錄</button></form>}
+              {driverOvertimeSection === 'list' && <><h3>加班紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>加班類別</th><th>加班事由</th><th>加班時數</th><th>加班日期</th><th>開始時間</th><th>結束時間</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverOvertimePage.items.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{row.reason}</td><td>{Number(row.hours)} 小時</td><td>{formatRocDate(String(row.work_date || '').slice(0,10))}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div><Pagination page={driverOvertimePage.page} pageCount={driverOvertimePage.pageCount} total={driverOvertime.length} onChange={(page) => setListPages((current) => ({ ...current, driverOvertime: page }))} /></>}
             </section>
           )}
           {activePage === 'driver-attendance' && canViewDriverAttendance && (
             <section className="content-panel booking-panel driver-attendance-panel">
               <div className="panel-heading"><div><p className="panel-kicker">DRIVER ATTENDANCE</p><h2>駕駛差勤</h2><p>特休、請假、加班與補休時數統計；加班時數依年度計算，未補休部分為可折現餘額。</p></div></div>
+              <div className="page-entry-tabs" role="tablist" aria-label="駕駛差勤功能">
+                {canManageMasterData && <button type="button" className={driverAttendanceSection === 'settings' ? 'is-active' : ''} aria-selected={driverAttendanceSection === 'settings'} onClick={() => setDriverAttendanceSection('settings')}>差勤設定</button>}
+                {canManageDriverRecords && <button type="button" className={driverAttendanceSection === 'review' ? 'is-active' : ''} aria-selected={driverAttendanceSection === 'review'} onClick={() => setDriverAttendanceSection('review')}>差勤審核</button>}
+                <button type="button" className={driverAttendanceSection === 'stats' ? 'is-active' : ''} aria-selected={driverAttendanceSection === 'stats'} onClick={() => setDriverAttendanceSection('stats')}>差勤統計</button>
+              </div>
+              {driverAttendanceSection !== 'review' && <>
               <div className="attendance-toolbar"><label className="form-field"><span className="field-label">年度</span><input className="form-control" type="number" min="2000" max="2100" value={attendanceYear} onChange={(event) => setAttendanceYear(event.target.value)} /></label><button className="primary-action" type="button" onClick={() => loadDriverAttendance(attendanceYear)}>查詢</button></div>
               {attendanceMessage.error && <div className="form-error" role="alert"><CircleAlert size={16} />{attendanceMessage.error}</div>}
               {attendanceMessage.success && <div className="success-bar" role="status"><Check size={16} />{attendanceMessage.success}</div>}
-              {driverAttendance.length ? <div className="table-responsive"><table className="data-table full-table attendance-table"><thead><tr><th>姓名</th><th>特休額度</th><th>特休已用</th><th>特休剩餘</th><th>總請假時數</th><th>加班時數</th><th>補休已用</th><th>可補休／折現餘額</th>{canManageMasterData && <th>設定額度</th>}</tr></thead><tbody>{driverAttendance.map((row) => <tr key={row.driver_person_id}><td>{row.driver_name}</td><td>{Number(row.special_leave_allotted)} 小時</td><td>{Number(row.special_leave_used)} 小時</td><td><strong>{Number(row.special_leave_remaining)} 小時</strong></td><td>{Number(row.total_leave_hours)} 小時</td><td>{Number(row.overtime_hours)} 小時</td><td>{Number(row.comp_leave_used)} 小時</td><td><strong>{Number(row.overtime_remaining)} 小時</strong></td>{canManageMasterData && <td><div className="attendance-allowance-editor"><input className="form-control" type="number" min={row.special_leave_used} max="9999" step="0.1" aria-label={`${row.driver_name} ${attendanceYear} 年特休額度`} value={attendanceAllowances[row.driver_person_id] ?? row.special_leave_allotted} onChange={(event) => setAttendanceAllowances((current) => ({ ...current, [row.driver_person_id]: event.target.value }))} /><button className="trip-action-button" type="button" onClick={() => saveDriverAllowance(row.driver_person_id)} disabled={savingAllowanceId === row.driver_person_id}>{savingAllowanceId === row.driver_person_id ? '儲存中' : '儲存'}</button></div></td>}</tr>)}</tbody></table></div> : <EmptyState title="目前沒有在職駕駛" message="建立在職駕駛人員後，差勤時數會列在這裡。" />}
-              {canManageDriverRecords && <div className="attendance-approval-queues"><section><h3>請假審核</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>假別</th><th>日期</th><th>時數</th><th>代理人</th><th>狀態</th><th>處理</th></tr></thead><tbody>{driverLeaves.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.leave_type || '—'}</td><td>{formatRocDate(String(row.start_date || '').slice(0,10))}</td><td>{row.leave_hours == null ? '—' : `${Number(row.leave_hours)} 小時`}</td><td>{row.substitute_name || '未指定'}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td><td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'rejected')}>退回</button></>}</td></tr>)}</tbody></table></div></section><section><h3>加班審核</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>類別</th><th>日期</th><th>時數</th><th>事由</th><th>狀態</th><th>處理</th></tr></thead><tbody>{driverOvertime.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{formatRocDate(String(row.work_date || '').slice(0,10))}</td><td>{Number(row.hours)} 小時</td><td>{row.reason}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td><td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td></tr>)}</tbody></table></div></section></div>}
+              {driverAttendance.length ? <div className="table-responsive"><table className="data-table full-table attendance-table"><thead><tr><th>姓名</th><th>特休額度</th><th>特休已用</th><th>特休剩餘</th><th>總請假時數</th><th>加班時數</th><th>補休已用</th><th>可補休／折現餘額</th>{driverAttendanceSection === 'settings' && canManageMasterData && <th>設定額度</th>}</tr></thead><tbody>{driverAttendance.map((row) => <tr key={row.driver_person_id}><td>{row.driver_name}</td><td>{Number(row.special_leave_allotted)} 小時</td><td>{Number(row.special_leave_used)} 小時</td><td><strong>{Number(row.special_leave_remaining)} 小時</strong></td><td>{Number(row.total_leave_hours)} 小時</td><td>{Number(row.overtime_hours)} 小時</td><td>{Number(row.comp_leave_used)} 小時</td><td><strong>{Number(row.overtime_remaining)} 小時</strong></td>{driverAttendanceSection === 'settings' && canManageMasterData && <td><div className="attendance-allowance-editor"><input className="form-control" type="number" min={row.special_leave_used} max="9999" step="0.1" aria-label={`${row.driver_name} ${attendanceYear} 年特休額度`} value={attendanceAllowances[row.driver_person_id] ?? row.special_leave_allotted} onChange={(event) => setAttendanceAllowances((current) => ({ ...current, [row.driver_person_id]: event.target.value }))} /><button className="trip-action-button" type="button" onClick={() => saveDriverAllowance(row.driver_person_id)} disabled={savingAllowanceId === row.driver_person_id}>{savingAllowanceId === row.driver_person_id ? '儲存中' : '儲存'}</button></div></td>}</tr>)}</tbody></table></div> : <EmptyState title="目前沒有在職駕駛" message="建立在職駕駛人員後，差勤時數會列在這裡。" />}
+              </>}
+              {driverAttendanceSection === 'review' && canManageDriverRecords && <div className="attendance-approval-queues"><section><h3>請假審核</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>假別</th><th>日期</th><th>時數</th><th>代理人</th><th>狀態</th><th>處理</th></tr></thead><tbody>{driverLeaves.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.leave_type || '—'}</td><td>{formatRocDate(String(row.start_date || '').slice(0,10))}</td><td>{row.leave_hours == null ? '—' : `${Number(row.leave_hours)} 小時`}</td><td>{row.substitute_name || '未指定'}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td><td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('leaves',row.id,'rejected')}>退回</button></>}</td></tr>)}</tbody></table></div></section><section><h3>加班審核</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>駕駛</th><th>類別</th><th>日期</th><th>時數</th><th>事由</th><th>狀態</th><th>處理</th></tr></thead><tbody>{driverOvertime.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{formatRocDate(String(row.work_date || '').slice(0,10))}</td><td>{Number(row.hours)} 小時</td><td>{row.reason}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td><td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td></tr>)}</tbody></table></div></section></div>}
             </section>
           )}
           {activePage === 'reports' && canViewReports && (
