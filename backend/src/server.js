@@ -641,6 +641,7 @@ app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
     if (!bookingCategoryLabels.has(requestCategory)) return res.status(400).json({ message: 'request category is invalid' });
     if (!['official_business', 'daycare'].includes(requestCategory) && !String(caseNo || '').trim()) return res.status(400).json({ message: '除公差外，住民案號為必填欄位' });
     if (requestCategory === 'official_business' && !String(businessReason || '').trim()) return res.status(400).json({ message: '公差案件請填寫事由' });
+    if (requestCategory === 'daycare' && !['接日照', '送日照'].includes(String(businessReason || '').trim())) return res.status(400).json({ message: '日照案件請選擇接日照或送日照' });
     const normalizedStart = String(startTime).replace('T', ' ');
     const normalizedEnd = String(endTime).replace('T', ' ');
     if (normalizedStart.slice(0, 10) !== String(useDate) || normalizedEnd.slice(0, 10) !== String(useDate)) return res.status(400).json({ message: 'start and end must use the selected date' });
@@ -685,7 +686,7 @@ app.post('/api/public/requests', publicRequestLimiter, async (req, res) => {
       selfDriveDriverName: bookingType === 'self_drive' ? String(selfDriveDriverName).trim() : null,
       requestedVehicleType, residentName: normalizedResidentName, medicalInstitutionId: institutionId,
       medicalInstitutionName: institutionName, paymentType: normalizedPaymentType, notes, caseNo: String(caseNo || '').trim().slice(0, 80) || null,
-      businessReason: requestCategory === 'official_business' ? String(businessReason).trim().slice(0, 240) : null,
+      businessReason: ['official_business', 'daycare'].includes(requestCategory) ? String(businessReason).trim().slice(0, 240) : null,
     }, legs);
     res.status(201).json(normalizeRequest(created));
   } catch (error) {
@@ -810,6 +811,7 @@ app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
   const caseNo=['official_business','daycare'].includes(requestCategory)?'':String(body.caseNo||'').trim().slice(0,80);
   if (!['official_business','daycare'].includes(requestCategory)&&!caseNo) return res.status(400).json({message:'請填寫住民案號。'});
   if (requestCategory==='official_business'&&!businessReason) return res.status(400).json({message:'公差案件請填寫事由。'});
+  if (requestCategory==='daycare'&&!['接日照','送日照'].includes(businessReason)) return res.status(400).json({message:'日照案件請選擇接日照或送日照。'});
   const legs=validateRequestLegs([{legType:'outbound',startTime,endTime,departureLocation:'',destination}],null);
   const client=await pool.connect();
   try {
@@ -833,7 +835,7 @@ app.put('/api/public/requests/:requestNo/correction', publicRequestLookupLimiter
       WHERE id=$19 RETURNING *`,[requesterName,unitId,bookingType,bookingCategoryLabels.get(requestCategory),startTime,endTime,destination,
       requestCategory,['official_business','daycare'].includes(requestCategory)?false:Boolean(body.hasInfectiousDisease),
       bookingType==='self_drive'?String(body.selfDriveDriverName||'').trim():null,requestedVehicleType,residentName,medicalInstitutionId,
-      medicalInstitutionName,paymentType,caseNo,String(body.notes||'').trim().slice(0,500),requestCategory==='official_business'?businessReason:null,current.id]);
+      medicalInstitutionName,paymentType,caseNo,String(body.notes||'').trim().slice(0,500),['official_business','daycare'].includes(requestCategory)?businessReason:null,current.id]);
     const requestLeg=await client.query(`INSERT INTO travel_request_legs (request_id,leg_type,start_time,end_time,departure_location,destination)
       VALUES ($1,'outbound',$2,$3,'',$4) ON CONFLICT (request_id,leg_type) DO UPDATE SET start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,
       departure_location=EXCLUDED.departure_location,destination=EXCLUDED.destination RETURNING id`,
