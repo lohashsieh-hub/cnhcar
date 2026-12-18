@@ -2408,8 +2408,8 @@ function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#overview" onClick={() => setActivePage('overview')}>
-          <span className="brand-mark"><CarFront size={22} strokeWidth={2.2} /></span>
-          <span className="brand-copy"><strong>彰化老人養護中心</strong><small>cnhcar system</small></span>
+          <img className="brand-logo" src="/logo.png" alt="彰化老人養護中心" />
+          <span className="brand-system-name">CNHCAR SYSTEM</span>
         </a>
         <div className="sidebar-label">工作區</div>
         <nav className="main-nav" aria-label="主要導覽">
