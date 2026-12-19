@@ -219,7 +219,7 @@ function getRequestCategoryLabel(request) {
 function getRequestBusinessReason(request) {
   const dailyItineraryType = request?.dailyItineraryType || request?.daily_itinerary_type;
   if (dailyItineraryType) return dailyItineraryLabels[dailyItineraryType] || '';
-  if (getRequestCategoryCode(request) !== 'official_business') return '';
+  if (!['official_business', 'daycare'].includes(getRequestCategoryCode(request))) return '';
   return request?.businessReason || request?.business_reason || '';
 }
 function getDispatchSubject(requests) {
