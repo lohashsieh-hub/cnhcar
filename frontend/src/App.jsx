@@ -2154,7 +2154,13 @@ function App() {
         reason: isDailyItinerary
           ? dailyItineraryLabels[dailyItineraryType]
           : uniqueJoined(dispatchRequests.map(getRequestBusinessReason)),
-        location: isDailyItinerary ? '市區' : isOfficialBusiness ? uniqueJoined(dispatchLocations.map((location) => location.destination)) : '',
+        location: isDailyItinerary
+          ? '市區'
+          : dispatchRequests.some((request) => getRequestCategoryCode(request) === 'daycare')
+            ? '市區'
+            : isOfficialBusiness
+              ? uniqueJoined(dispatchLocations.map((location) => location.destination))
+              : '',
         category,
         destinationChangeReason: uniqueJoined(dispatchLocations.map((location) => location.destinationChangeReason)),
         scheduledTripTime: scheduledTimeRange(dispatch.scheduledStartTime, dispatch.scheduledEndTime),
@@ -2183,7 +2189,11 @@ function App() {
     const officialBusiness = reqs.some((request) => getRequestCategoryCode(request) === 'official_business');
     const clinic = officialBusiness || isDailyItinerary ? '' : uniqueJoined(reqs.map((request) => request.medicalInstitutionName || request.medical_institution_name));
     const reason = isDailyItinerary ? dailyItineraryLabels[dailyItineraryType] : uniqueJoined(reqs.map(getRequestBusinessReason));
-    const location = isDailyItinerary ? '市區' : officialBusiness ? route : '';
+    const location = isDailyItinerary
+      ? '市區'
+      : reqs.some((request) => getRequestCategoryCode(request) === 'daycare')
+        ? '市區'
+        : officialBusiness ? route : '';
     return {
       id: `${execution.id}-${leg.id}`,
       executionId: execution.id,
