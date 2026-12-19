@@ -196,6 +196,7 @@ export function buildDispatchOrderReportRows(rows) {
         fee: value('transportFee', 'fee'),
         fuel: value('fuelLiters', 'fuel'),
         paperOvertime: value('paperOvertime'),
+        trafficEligible: dispatch.trafficEligible !== false,
         hasTrafficFee: value('transportFee') !== '' && value('transportFee') != null,
         keywordText: `${row.executionNo || ''} ${dispatch.dispatchNo || ''} ${value('caseNos')} ${value('resident')} ${row.drivers || ''} ${value('location')}`.toLowerCase(),
       };
@@ -232,6 +233,7 @@ export function mergeDispatchOrderReportRows(rows) {
     for (const field of ['mileage', 'fee', 'fuel', 'paperOvertime']) row[field] = sum(group, field);
     row.distance = row.mileage;
     row.hasTrafficFee = group.some((item) => item.hasTrafficFee) || Number(row.fee) > 0;
+    row.trafficEligible = group.some((item) => item.trafficEligible !== false);
     row.mileageDeduplicated = false;
     row.dispatchDetails = [...new Map(group.flatMap((item) => item.dispatchDetails || [])
       .map((dispatch) => [String(dispatch.dispatchId ?? dispatch.id ?? dispatch.dispatchNo), dispatch])).values()];

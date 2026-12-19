@@ -307,7 +307,14 @@ async function downloadReportWorkbook(fileName, sheets) {
       cell.border = { bottom: { style: 'thin', color: { argb: 'FF8CA7B5' } } };
       cell.alignment = { vertical: 'middle', wrapText: true };
     });
-    rows.forEach((row) => sheet.addRow(columns.map((column) => column.key === 'date' && row[column.key] ? formatRocDate(String(row[column.key]).slice(0, 10)) : row[column.key] ?? '')));
+    const sortedRows = [...rows].sort((first, second) => {
+      const dateCompare = String(first.date || '').localeCompare(String(second.date || ''), 'en');
+      if (dateCompare) return dateCompare;
+      const firstNo = first.dispatchNos || first.executionNo || '';
+      const secondNo = second.dispatchNos || second.executionNo || '';
+      return String(firstNo).localeCompare(String(secondNo), 'en', { numeric: true });
+    });
+    sortedRows.forEach((row) => sheet.addRow(columns.map((column) => column.key === 'date' && row[column.key] ? formatRocDate(String(row[column.key]).slice(0, 10)) : row[column.key] ?? '')));
     sheet.autoFilter = { from: { row: 2, column: 1 }, to: { row: 2, column: columns.length } };
   });
   const bytes = await workbook.xlsx.writeBuffer();
@@ -2125,6 +2132,11 @@ function App() {
       const resident = uniqueJoined(dispatchRequests.map((request) =>
         request.residentName || request.resident_name || request.passengerName || request.passenger_name));
       const category = [...new Set(dispatchRequests.map(getRequestCategoryLabel).filter(Boolean))].join('、');
+      const daycareGeneralReason = uniqueJoined(dispatchRequests
+        .filter((request) => getRequestCategoryCode(request) === 'daycare')
+        .map((request) => request.businessReason || request.business_reason));
+      const trafficEligible = !isOfficialBusiness && !isDailyItinerary
+        && !daycareGeneralReason.split('、').some((reason) => ['接日照', '送日照'].includes(reason));
       const dispatchExecutionSlot = Number(dispatch.executionSlotNo || leg.slotNo || (leg.legType === 'return' ? 2 : 1));
       return {
         dispatchId: Number(dispatch.id),
@@ -2146,6 +2158,7 @@ function App() {
         transportFee: isDailyItinerary ? '' : dispatch.transportFee == null ? null : Number(dispatch.transportFee),
         fuelLiters: dispatch.fuelLiters == null ? null : Number(dispatch.fuelLiters),
         paperOvertime: approvedOvertimeHoursByExecutionDispatch.get(`${Number(execution.id)}:${Number(dispatch.id)}`) || 0,
+        trafficEligible,
       };
     });
     const drivers = leg.driverName || '';
@@ -2266,7 +2279,7 @@ function App() {
   }).map(([name,keys])=>[name,keys.map((key)=>({header:reportLabels[key],key}))]));
   const reportSections = [
     { key: 'execution', title: '派車單執行總表', rows: reportRowsFor('execution'), columns: reportColumns.execution, summaryKeys: ['executionNo', 'unitNames', 'date', 'names', 'drivers', 'plates', 'mileage'], description: '查看已完成派車的執行資料。' },
-    { key: 'traffic', title: '交通費清冊', rows: reportRowsFor('traffic').filter((row) => row.hasTrafficFee || row.fee > 0), columns: reportColumns.traffic, summaryKeys: ['executionNo', 'unitNames', 'date', 'names'], description: '查看派車交通費資料。' },
+    { key: 'traffic', title: '交通費清冊', rows: reportRowsFor('traffic').filter((row) => row.trafficEligible !== false && (row.hasTrafficFee || row.fee > 0)), columns: reportColumns.traffic, summaryKeys: ['executionNo', 'unitNames', 'date', 'names'], description: '查看派車交通費資料。' },
     { key: 'overtime', title: '加班費清單', rows: overtimeReportRows.filter((row) => { const f = reportFilters.overtime; return (!f.startDate || row.date >= f.startDate) && (!f.endDate || row.date <= f.endDate) && (f.unitId === 'all' || String(row.unitNames).includes(units.find((unit) => String(unit.id) === f.unitId)?.name || '###')) && (!f.keyword || `${row.executionNo} ${row.dispatchNos} ${row.caseNos} ${row.names} ${row.drivers}`.toLowerCase().includes(f.keyword.toLowerCase())); }), columns: reportColumns.overtime, summaryKeys: ['dispatchNos', 'unitNames', 'date', 'names', 'drivers'], description: '僅列入已核准的加班資料。' },
     { key: 'driver', title: '駕駛執行清冊', rows: driverReportRowsFor(), columns: reportColumns.driver, summaryKeys: reportColumns.driver.map((column) => column.key), description: '同一執行單合併一列，依紙本列出關聯派車單。' },
   ];
