@@ -3054,7 +3054,7 @@ function App() {
                       <td className="request-use-time"><strong>{formatRocDate(getTaipeiDocumentDateTime(request.startTime || request.start_time).date)}</strong><span>{getTaipeiDocumentDateTime(request.startTime || request.start_time).time}{"\u2013"}{getTaipeiDocumentDateTime(request.endTime || request.end_time).time}</span></td>
                       <td>{getRequestCategoryLabel(request) || '—'}</td>
                       <td>{request.destination || '—'}</td>
-                      <td className="request-resident-reason">{dailyItineraryLabels[request.dailyItineraryType || request.daily_itinerary_type] || (getRequestCategoryCode(request) === 'official_business' ? "\u8a73\u95b1\u5b8c\u6574\u5167\u5bb9" : (request.residentName || request.resident_name || "\u2014"))}</td>
+                      <td className="request-resident-reason">{dailyItineraryLabels[request.dailyItineraryType || request.daily_itinerary_type] || getRequestBusinessReason(request) || (getRequestCategoryCode(request) === 'official_business' ? "\u8a73\u95b1\u5b8c\u6574\u5167\u5bb9" : (request.residentName || request.resident_name || "\u2014"))}</td>
                       <td>{({ public: '公費', private: '自費' })[request.paymentType || request.payment_type] || '—'}</td>
                       <td><StatusBadge status={request.status} /></td>
                       <td><div className="dispatch-inline-actions">
