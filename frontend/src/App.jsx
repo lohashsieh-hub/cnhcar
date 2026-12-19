@@ -2326,6 +2326,9 @@ function App() {
           const end = getTaipeiDocumentDateTime(request.endTime || request.end_time);
           const categoryKey = request.requestCategory || request.request_category;
           const isOfficialBusiness = categoryKey === 'official_business';
+          const residentOrReason = isOfficialBusiness
+            ? '詳細完整內容'
+            : getRequestBusinessReason(request) || request.residentName || request.resident_name || '—';
           const isExpanded = assigningRequestId === request.id;
           return <tr key={request.id}>
             <td><strong className="primary-cell">{request.requestNo || '\u2014'}</strong></td>
@@ -2334,7 +2337,7 @@ function App() {
             <td className="request-use-time"><strong>{formatRocDate(start.date)}</strong><span>{start.time || '\u2014'}{end.time ? `\u2013${end.time}` : ''}</span></td>
             <td>{getRequestCategoryLabel(request) || '\u2014'}</td>
             <td>{request.destination || '\u2014'}</td>
-            <td className="request-resident-reason">{isOfficialBusiness ? '\u8a73\u95b1\u5b8c\u6574\u5167\u5bb9' : request.residentName || request.resident_name || '\u2014'}</td>
+            <td className="request-resident-reason">{residentOrReason}</td>
             <td>{({ public: '\u516c\u8cbb', private: '\u81ea\u8cbb' })[request.paymentType || request.payment_type] || '\u2014'}</td>
             <td><StatusBadge status="pending_assignment" /></td>
             <td><div className="dispatch-inline-actions pending-dispatch-actions">
