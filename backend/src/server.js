@@ -997,13 +997,14 @@ app.post('/api/admin/reset-test-data', requireRoles('admin'), async (req, res) =
 
 const canManageDriverRecords = (req) => hasRole(req.authUser, 'admin', 'administrative_admin');
 const driverRecordScope = (req) => canManageDriverRecords(req) ? { clause: '', params: [] } : { clause: 'driver_person_id = $1', params: [req.authUser.personId] };
-const driverEligibilitySql = `EXISTS (
+const internalDriverEligibilitySql = `EXISTS (
   SELECT 1 FROM accounts a WHERE a.person_id=p.id AND a.status='active' AND (
     EXISTS (SELECT 1 FROM account_roles ar JOIN roles r ON r.id=ar.role_id WHERE ar.account_id=a.id AND r.code='driver')
     OR (a.role_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_roles ar WHERE ar.account_id=a.id)
       AND EXISTS (SELECT 1 FROM roles r WHERE r.id=a.role_id AND r.code='driver'))
   )
 )`;
+const driverEligibilitySql = `(COALESCE(p.driver_source,'')='vendor' OR ${internalDriverEligibilitySql})`;
 const officialCalendarCache = new Map();
 const officialCalendarCacheTtl = 12 * 60 * 60 * 1000;
 const dailyItineraryLabels = { pickup: '接日照', dropoff: '送日照' };
@@ -1507,6 +1508,7 @@ app.patch('/api/medical-institutions/:id', requireRoles('admin', 'administrative
 app.get('/api/persons', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     const result = await query(`SELECT p.id, p.name, p.status,
+      p.driver_source,
       ${driverEligibilitySql} AS is_eligible_driver,
       p.self_driving_eligible, p.created_at, p.updated_at FROM persons p ORDER BY p.id ASC`);
     res.json(result.rows);
@@ -1515,16 +1517,17 @@ app.get('/api/persons', requireRoles('admin', 'administrative_admin', 'dispatche
 
 app.post('/api/persons', requireRoles('admin', 'administrative_admin'), async (req, res) => {
   const name = String(req.body?.name || '').trim();
+  const driverSource = req.body?.driverSource === 'vendor' ? 'vendor' : 'internal';
   if (!name) return res.status(400).json({ message: 'name is required' });
   try {
-    const result = await query(`INSERT INTO persons (name,unit_id,phone,email,self_driving_eligible,status)
-      VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [name,req.body?.unitId || null,req.body?.phone || null,req.body?.email || null,Boolean(req.body?.selfDrivingEligible),req.body?.status || 'active']);
+    const result = await query(`INSERT INTO persons (name,unit_id,phone,email,driver_source,self_driving_eligible,status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [name,req.body?.unitId || null,req.body?.phone || null,req.body?.email || null,driverSource,Boolean(req.body?.selfDrivingEligible),req.body?.status || 'active']);
     res.status(201).json(result.rows[0]);
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
 
 app.patch('/api/persons/:id', requireRoles('admin', 'administrative_admin'), async (req, res) => {
-  const updates = getProvidedFields(req.body || {}, { name: ['name', (value) => String(value).trim()], status: ['status'] });
+  const updates = getProvidedFields(req.body || {}, { name: ['name', (value) => String(value).trim()], status: ['status'], driverSource: ['driver_source', (value) => value === 'vendor' ? 'vendor' : 'internal'] });
   if (!Object.keys(updates).length) return res.status(400).json({ message: 'no person fields provided' });
   if (updates.name === '') return res.status(400).json({ message: 'name cannot be empty' });
   if (Object.hasOwn(updates, 'status') && !['active', 'disabled'].includes(updates.status)) return res.status(400).json({ message: 'status must be active or disabled' });

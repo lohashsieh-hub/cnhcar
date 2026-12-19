@@ -267,7 +267,7 @@ const emptyBookingForm = {
   notes: '',
 };
 const emptyUnitForm = { name: '' };
-const emptyPersonForm = { name: '' };
+const emptyPersonForm = { name: '', driverSource: 'internal' };
 const emptyVehicleForm = { plateNo: '', vehicleType: '', seats: '5', status: 'available' };
 const emptyDispatchForm = { vehicleId: '', driverPersonId: '', scheduledStartTime: '', scheduledEndTime: '', notes: '' };
 const emptyExecutionCreateForm = () => ({ dispatchId: '' });
@@ -1596,7 +1596,8 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: personForm.name.trim(),
+          name: (personForm.driverSource === 'vendor' ? '廠方人員' : personForm.name).trim(),
+          driverSource: personForm.driverSource,
         }),
       });
       const result = await response.json().catch(() => ({}));
@@ -2386,7 +2387,7 @@ function App() {
                                     <span className="field-label">指派駕駛 <b>*</b></span>
                                     <select className="form-select" value={dispatchForm.driverPersonId} onChange={(event) => setDispatchForm((current) => ({ ...current, driverPersonId: event.target.value }))} required disabled={!activeDrivers.length}>
                                       <option value="">請選擇駕駛</option>
-                                      {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+                                      {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.driver_source === 'vendor' || driver.driverSource === 'vendor' ? '廠方人員' : driver.name}</option>)}
                                     </select>
                                   </label>
                                 )}
@@ -2609,7 +2610,8 @@ function App() {
               <section className="content-panel master-panel">
                 <div className="panel-heading"><div><p className="panel-kicker">PEOPLE</p><h2>人員資料 <span className="heading-count">{filteredPersons.length}</span></h2></div><span className="panel-icon"><UserRound size={18} /></span></div>
                 <form className="master-form" onSubmit={submitPerson}>
-                  <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={personForm.name} onChange={(event) => { setPersonForm((current) => ({ ...current, name: event.target.value })); setPersonMessage({ error: '', success: '' }); }} maxLength="80" required /></label>
+                  <label className="form-field"><span className="field-label">姓名 <b>*</b></span><input className="form-control" value={personForm.driverSource === 'vendor' ? '廠方人員' : personForm.name} disabled={personForm.driverSource === 'vendor'} onChange={(event) => { setPersonForm((current) => ({ ...current, name: event.target.value })); setPersonMessage({ error: '', success: '' }); }} maxLength="80" required /></label>
+                  <label className="form-field"><span className="field-label">駕駛來源 <b>*</b></span><select className="form-select" value={personForm.driverSource} onChange={(event) => setPersonForm((current) => ({ ...current, driverSource: event.target.value, name: event.target.value === 'vendor' ? '廠方人員' : '' }))} required><option value="internal">內部</option><option value="vendor">廠方人員</option></select></label>
                   {personMessage.error && <div className="form-error" role="alert">{personMessage.error}</div>}{personMessage.success && <div className="success-bar" role="status">{personMessage.success}</div>}
                   <button className="primary-action" type="submit" disabled={savingPerson}><Plus size={15} />{savingPerson ? '儲存中…' : '新增人員'}</button>
                 </form>
@@ -2854,7 +2856,7 @@ function App() {
                 <button type="button" className={driverLeaveSection === 'list' ? 'is-active' : ''} aria-selected={driverLeaveSection === 'list'} onClick={() => setDriverLeaveSection('list')}>請假清單</button>
               </div>
               {driverLeaveSection === 'apply' && <form className="booking-form" onSubmit={submitDriverLeave}><div className="form-grid">
-                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverLeaveForm.driverPersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
+                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverLeaveForm.driverPersonId} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, driverPersonId: event.target.value }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.driver_source === 'vendor' || driver.driverSource === 'vendor' ? '廠方人員' : driver.name}</option>)}</select></label>}
                 <label className="form-field"><span className="field-label">假別 <b>*</b></span><select className="form-select" value={driverLeaveForm.leaveType} onChange={(event) => setDriverLeaveForm((current) => ({ ...current, leaveType: event.target.value }))} required>{['特休','補休','事假','病假','公假','婚假','喪假','其他'].map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
                 <label className="form-field"><span className="field-label">請假日期 <b>*</b></span><RocDatePicker value={driverLeaveForm.leaveDate} ariaLabel="請假日期" onChange={(leaveDate) => setDriverLeaveForm((current) => ({ ...current, leaveDate }))} required /></label>
                 <label className="form-field"><span className="field-label">開始時間 <b>*</b></span><TimeInput value={driverLeaveForm.startTime} required onChange={(startTime) => setDriverLeaveForm((current) => ({ ...current, startTime }))} /></label>
@@ -2873,7 +2875,7 @@ function App() {
                 <button type="button" className={driverOvertimeSection === 'list' ? 'is-active' : ''} aria-selected={driverOvertimeSection === 'list'} onClick={() => setDriverOvertimeSection('list')}>加班清單</button>
               </div>
               {driverOvertimeSection === 'apply' && <form className="booking-form" onSubmit={submitDriverOvertime}><div className="form-grid">
-                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverOvertimeForm.driverPersonId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, driverPersonId: event.target.value, executionId: '', dispatchId: '' }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label>}
+                {canManageDriverRecords && <label className="form-field"><span className="field-label">姓名 <b>*</b></span><select className="form-select" value={driverOvertimeForm.driverPersonId} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, driverPersonId: event.target.value, executionId: '', dispatchId: '' }))} required><option value="">選擇駕駛</option>{activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.driver_source === 'vendor' || driver.driverSource === 'vendor' ? '廠方人員' : driver.name}</option>)}</select></label>}
                 <label className="form-field"><span className="field-label">加班類別 <b>*</b></span><select className="form-select" value={driverOvertimeForm.overtimeType} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, overtimeType: event.target.value }))} required><option value="平日加班">平日加班</option><option value="假日加班">假日加班</option></select></label>
                 <label className="form-field"><span className="field-label">加班日期 <b>*</b></span><RocDatePicker value={driverOvertimeForm.workDate} ariaLabel="加班日期" onChange={(workDate) => setDriverOvertimeForm((current) => ({ ...current, workDate, executionId: '', dispatchId: '' }))} required /></label>
                 <label className="form-field"><span className="field-label">關聯執行單 <b>*</b></span><select className="form-select" value={driverOvertimeForm.executionId} onChange={(event) => {
@@ -3151,7 +3153,7 @@ function App() {
                                       <span className="field-label">重排駕駛 <b>*</b></span>
                                       <select className="form-select" value={reassignmentForm.driverPersonId} onChange={(event) => setReassignmentForm((current) => ({ ...current, driverPersonId: event.target.value }))} required>
                                         <option value="">請選擇駕駛</option>
-                                        {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+                                        {activeDrivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.driver_source === 'vendor' || driver.driverSource === 'vendor' ? '廠方人員' : driver.name}</option>)}
                                       </select>
                                     </label>
                                     <label className="form-field">

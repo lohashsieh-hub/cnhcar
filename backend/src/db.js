@@ -84,12 +84,14 @@ export async function initDb() {
         phone TEXT,
         email TEXT,
         is_driver BOOLEAN DEFAULT FALSE,
+        driver_source TEXT,
         self_driving_eligible BOOLEAN DEFAULT FALSE,
         status TEXT NOT NULL DEFAULT 'active',
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
       );
     `);
+    await client.query("ALTER TABLE persons ADD COLUMN IF NOT EXISTS driver_source TEXT");
 
     await safeCreate(`
       CREATE TABLE IF NOT EXISTS vehicles (
