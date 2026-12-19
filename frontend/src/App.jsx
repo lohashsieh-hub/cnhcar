@@ -1128,8 +1128,9 @@ function App() {
   const [search, setSearch] = useState('');
   const [requestFilters, setRequestFilters] = useState({ requestNo: '', unit: '', vehicleId: '', date: '' });
   const [pendingRequestFilters, setPendingRequestFilters] = useState({ requestNo: '', unit: '', date: '' });
-  const [listPages, setListPages] = useState({ requests: 1, pending: 1, dispatches: 1, audit: 1, driverLeaves: 1, driverOvertime: 1 });
-  useEffect(() => setListPages({ requests: 1, pending: 1, dispatches: 1, audit: 1, driverLeaves: 1, driverOvertime: 1 }), [search]);
+  const [listPages, setListPages] = useState({ requests: 1, pending: 1, dispatches: 1, audit: 1, executions: 1, driverLeaves: 1, driverOvertime: 1 });
+  useEffect(() => setListPages({ requests: 1, pending: 1, dispatches: 1, audit: 1, executions: 1, driverLeaves: 1, driverOvertime: 1 }), [search]);
+  useEffect(() => setListPages((current) => ({ ...current, executions: 1 })), [executionFilters]);
   const [unitForm, setUnitForm] = useState(emptyUnitForm);
   const [personForm, setPersonForm] = useState(emptyPersonForm);
   const [unitMessage, setUnitMessage] = useState({ error: '', success: '' });
@@ -2019,6 +2020,9 @@ function App() {
   });
 
   const selectedExecution = executions.find((execution) => Number(execution.id) === Number(executionDetailId));
+  const executionRows = filteredExecutions.flatMap((execution) =>
+    (execution.legs || []).map((leg) => ({ execution, leg })));
+  const executionPage = getPageSlice(executionRows, listPages.executions);
   const pendingDispatchRequests = dispatches.filter((dispatch) => dispatch.dispatchStatus === 'pending_assignment')
     .map((dispatch) => ({ ...(requestsById.get(Number(dispatch.requestId)) || {}), pendingDispatchId: dispatch.id }))
     .filter((request) => request.id && ['submitted', 'pending'].includes(request.status));
@@ -3296,7 +3300,7 @@ function App() {
                   </div>
                   {loading ? <div className="loading-lines"><span /><span /></div> : filteredExecutions.length ? <div className="execution-summary-list execution-list-table"><div className="table-responsive"><table className="data-table full-table">
                     <thead><tr><th>執行單</th><th>派車單</th><th>住民／事由</th><th>車號</th><th>駕駛</th><th>預計用車時間</th><th>地點</th><th>狀態</th><th>完整內容</th></tr></thead>
-                    <tbody>{filteredExecutions.flatMap((execution) => (execution.legs || []).map((leg) => {
+                    <tbody>{executionPage.items.map(({ execution, leg }) => {
                       const dispatchesForLeg = leg.dispatches || [];
                       const dispatchNumbers = [...new Set(dispatchesForLeg.flatMap((item) => [item.requestNo, ...(item.requestNumbers || [])]).filter(Boolean))];
                       const requestsForLeg = dispatchesForLeg.flatMap((item) => item.requests || []);
@@ -3314,8 +3318,8 @@ function App() {
                         <td><StatusBadge status={execution.status} /></td>
                         <td><button className="primary-action execution-detail-button" type="button" onClick={() => { setExecutionDetailId(execution.id); }}>完整內容</button></td>
                       </tr>;
-                    }))}</tbody>
-                  </table></div>{false && filteredExecutions.map((execution) => {
+                    })}</tbody>
+                  </table></div><Pagination page={executionPage.page} pageCount={executionPage.pageCount} total={executionRows.length} onChange={(page) => setListPages((current) => ({ ...current, executions: page }))} />{false && filteredExecutions.map((execution) => {
                     const legs = execution.legs || [];
                     const dispatchNumbers = [...new Set(legs.flatMap((leg) => (leg.dispatches || []).flatMap((item) => [item.requestNo, ...(item.requestNumbers || [])])).filter(Boolean))];
                     const orderedSlots = [...legs].sort((first, second) => Number(first.slotNo || (first.legType === 'return' ? 2 : 1)) - Number(second.slotNo || (second.legType === 'return' ? 2 : 1)));
