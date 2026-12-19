@@ -2280,6 +2280,8 @@ async function refreshDispatchExecutionStatus(client, dispatchId) {
   const result = await client.query(`SELECT COUNT(DISTINCT e.id)::int AS total,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed')::int AS completed,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=1)::int AS primary_completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE el.slot_no=2)::int AS secondary_total,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=2)::int AS secondary_completed,
       BOOL_OR(e.status='in_progress') AS in_progress
     FROM dispatch_legs dl
     JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
@@ -2288,7 +2290,9 @@ async function refreshDispatchExecutionStatus(client, dispatchId) {
     WHERE dl.dispatch_id=$1 AND dl.leg_type='outbound'`,
     [dispatchId]);
   const state = result.rows[0];
-  const status = state.primary_completed > 0 ? 'completed' : state.in_progress ? 'in_progress' : 'assigned';
+  const hasNoSecondary = Number(state.secondary_total) === 0;
+  const secondaryDone = Number(state.secondary_total) > 0 && Number(state.secondary_completed) === Number(state.secondary_total);
+  const status = Number(state.primary_completed) > 0 && (hasNoSecondary || secondaryDone) ? 'completed' : state.in_progress ? 'in_progress' : 'assigned';
   await client.query(`UPDATE dispatches SET dispatch_status=$1,trip_status=$1,
       started_at=CASE WHEN $1='assigned' THEN NULL WHEN $1='in_progress' THEN COALESCE(started_at,NOW()) ELSE started_at END,
       completed_at=CASE WHEN $1='completed' THEN COALESCE(completed_at,NOW()) ELSE NULL END,updated_at=NOW()
@@ -2299,6 +2303,8 @@ async function refreshRequestExecutionStatus(client, requestId) {
   const result = await client.query(`SELECT COUNT(DISTINCT e.id)::int AS total,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed')::int AS completed,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=1)::int AS primary_completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE el.slot_no=2)::int AS secondary_total,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=2)::int AS secondary_completed,
       BOOL_OR(e.status='in_progress') AS in_progress
     FROM travel_request_legs trl
     JOIN dispatch_leg_requests dlr ON dlr.travel_request_leg_id=trl.id
@@ -2308,7 +2314,9 @@ async function refreshRequestExecutionStatus(client, requestId) {
     JOIN executions e ON e.id=el.execution_id AND e.status<>'cancelled'
     WHERE trl.request_id=$1`, [requestId]);
   const state = result.rows[0];
-  const status = state.primary_completed > 0 ? 'completed' : state.in_progress ? 'in_progress' : 'approved';
+  const hasNoSecondary = Number(state.secondary_total) === 0;
+  const secondaryDone = Number(state.secondary_total) > 0 && Number(state.secondary_completed) === Number(state.secondary_total);
+  const status = Number(state.primary_completed) > 0 && (hasNoSecondary || secondaryDone) ? 'completed' : state.in_progress ? 'in_progress' : 'approved';
   await client.query(`UPDATE travel_requests SET status=$1,updated_at=NOW()
     WHERE id=$2 AND status NOT IN ('cancelled','rejected')`, [status, requestId]);
 }

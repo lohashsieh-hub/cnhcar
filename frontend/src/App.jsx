@@ -1961,10 +1961,15 @@ function App() {
         .find(Boolean);
       const maxExecutionCount = dailyItineraryType ? 1 : 2;
       const occupiedSlots = new Set(linksByExecution.map((link) => Number(link.slotNo)));
+      const slotOneCompleted = linksByExecution.some((link) => Number(link.slotNo) === 1 && link.status === 'completed');
+      const slotTwoExists = occupiedSlots.has(2);
+      const slotTwoCompleted = linksByExecution.some((link) => Number(link.slotNo) === 2 && link.status === 'completed');
+      const isClosed = slotOneCompleted && (!slotTwoExists || slotTwoCompleted);
+      if (isClosed) return [];
       const nextExecutionSlot = Array.from({ length: maxExecutionCount }, (_, index) => index + 1)
         .find((slotNo) => !occupiedSlots.has(slotNo)) || null;
       if (!outboundLeg
-        || !['assigned', 'in_progress', 'completed'].includes(dispatch.dispatchStatus || dispatch.tripStatus)) return [];
+        || !['assigned', 'in_progress'].includes(dispatch.dispatchStatus || dispatch.tripStatus)) return [];
       return [{
         id: String(dispatch.id),
         dispatchLegId: Number(outboundLeg.id),
