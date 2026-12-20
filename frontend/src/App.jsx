@@ -606,7 +606,7 @@ function parseActualTimeRange(value) {
   const normalized = normalizeClockRangeInput(value);
   return normalized ? normalized.split('–') : ['', ''];
 }
-function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dispatchCandidates, canAddCarpool, onSaved, canComplete, canVoid, onCancel, onVoid }) {
+function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dispatchCandidates, canAddCarpool, onSaved, canComplete, canVoid, onCancel, onVoid, onReopen }) {
   const [leg, setLeg] = useState(() => ({
     ...legRecord,
     dispatches: (legRecord.dispatches || []).map((dispatch) => ({
@@ -850,7 +850,15 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
         {error && <div className="form-error" role="alert"><CircleAlert size={16} />{error}</div>}
         {message && <div className="success-bar" role="status"><Check size={16} />{message}</div>}
         <div className="execution-detail-actions">
-          {execution.status === 'completed' && !isEditing && <button className="trip-action-button" type="button" onClick={() => { setMessage(''); setIsEditing(true); }}><Pencil size={15} />編輯</button>}
+          {execution.status === 'completed' && !isEditing && <button className="trip-action-button" type="button" onClick={async () => {
+            setMessage('');
+            try {
+              await onReopen();
+              setIsEditing(true);
+            } catch (failure) {
+              setMessage(failure.message || '重開執行單失敗');
+            }
+          }}><Pencil size={15} />編輯</button>}
           {isEditing && <button className="trip-action-button" type="submit" value="draft" disabled={saving || addingCarpool}><Check size={15} />{saving ? '儲存中…' : '儲存'}</button>}
           {isEditing && canComplete && <button className="primary-action complete-execution-action" type="submit" value="complete" disabled={saving || addingCarpool}>{saving ? '儲存中…' : '儲存並完成執行單'}</button>}
           <button className="trip-action-button" type="button" onClick={onCancel}>關閉</button>
@@ -1492,6 +1500,15 @@ function App() {
       await loadData({ quiet: true });
     } catch (failure) { setTripMessage({ error: failure.message || '取消執行單失敗', success: '' }); }
   }
+  async function reopenExecution(execution) {
+    const response = await fetch(`/api/executions/${execution.id}/reopen`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.message || `重開執行單失敗（${response.status}）`);
+    await loadData({ quiet: true });
+  }
   async function submitDriverLeave(event) {
     event.preventDefault(); setError('');
     const response = await fetch('/api/driver-leaves', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
@@ -1969,15 +1986,10 @@ function App() {
         .find(Boolean);
       const maxExecutionCount = dailyItineraryType ? 1 : 2;
       const occupiedSlots = new Set(linksByExecution.map((link) => Number(link.slotNo)));
-      const slotOneCompleted = linksByExecution.some((link) => Number(link.slotNo) === 1 && link.status === 'completed');
-      const slotTwoExists = occupiedSlots.has(2);
-      const slotTwoCompleted = linksByExecution.some((link) => Number(link.slotNo) === 2 && link.status === 'completed');
-      const isClosed = slotOneCompleted && (!slotTwoExists || slotTwoCompleted);
-      if (isClosed) return [];
       const nextExecutionSlot = Array.from({ length: maxExecutionCount }, (_, index) => index + 1)
         .find((slotNo) => !occupiedSlots.has(slotNo)) || null;
       if (!outboundLeg
-        || !['assigned', 'in_progress'].includes(dispatch.dispatchStatus || dispatch.tripStatus)) return [];
+        || !['assigned', 'in_progress', 'completed'].includes(dispatch.dispatchStatus || dispatch.tripStatus)) return [];
       return [{
         id: String(dispatch.id),
         dispatchLegId: Number(outboundLeg.id),
@@ -3297,7 +3309,10 @@ function App() {
               </section>}
               {selectedExecution ? (
                 <div className="execution-detail-view">
-                  <ExecutionPaperDetail execution={selectedExecution} vehicles={vehicles} persons={persons} dispatchCandidates={executionCreateCandidates} canAddCarpool={canOperateFleet} canComplete={canExecuteTrips && ['assigned', 'in_progress'].includes(selectedExecution.status)} canVoid={canOperateFleet && selectedExecution.status === 'assigned'} onCancel={() => { setExecutionDetailId(null); setDispatchError(''); setDispatchSuccess(''); }} onVoid={() => cancelExecution(selectedExecution)} onSaved={async (_record, action) => { await loadData({ quiet: true }); if (action === 'complete') setDispatchSuccess('\u57f7\u884c單已完成結案'); }} />
+                  <ExecutionPaperDetail execution={selectedExecution} vehicles={vehicles} persons={persons} dispatchCandidates={executionCreateCandidates} canAddCarpool={canOperateFleet} canComplete={canExecuteTrips && ['assigned', 'in_progress'].includes(selectedExecution.status)} canVoid={canOperateFleet && (
+                    selectedExecution.status === 'assigned'
+                    || ((selectedExecution.legs || []).some((leg) => Number(leg.slotNo) === 2) && ['in_progress', 'completed'].includes(selectedExecution.status))
+                  )} onCancel={() => { setExecutionDetailId(null); setDispatchError(''); setDispatchSuccess(''); }} onVoid={() => cancelExecution(selectedExecution)} onReopen={() => reopenExecution(selectedExecution)} onSaved={async (_record, action) => { await loadData({ quiet: true }); if (action === 'complete') setDispatchSuccess('\u57f7\u884c單已完成結案'); }} />
                 </div>
               ) : (
                 <section className="content-panel full-panel dispatch-assigned-panel execution-list-panel">

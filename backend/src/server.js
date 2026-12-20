@@ -3256,16 +3256,49 @@ app.post('/api/executions/:id/cancel', requireRoles('admin','administrative_admi
     await client.query('BEGIN');
     const found=await client.query('SELECT * FROM executions WHERE id=$1 FOR UPDATE',[req.params.id]);
     if (!found.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({message:'找不到執行單。'}); }
-    if (found.rows[0].status!=='assigned') { await client.query('ROLLBACK'); return res.status(409).json({message:'執行單已開始或完成，無法取消。'}); }
+    const slotRows=await client.query('SELECT DISTINCT slot_no FROM execution_legs WHERE execution_id=$1',[req.params.id]);
+    const slotNumbers=new Set(slotRows.rows.map((row)=>Number(row.slot_no)));
+    const isSecondary=slotNumbers.size===1 && slotNumbers.has(2);
+    const allowedStatuses=isSecondary ? ['assigned','in_progress','completed'] : ['assigned'];
+    if (!allowedStatuses.includes(found.rows[0].status)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({message:isSecondary?'執行單號 2 狀態無法取消。':'執行單已開始或完成，無法取消。'});
+    }
     const dispatches=await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[req.params.id]);
     const requests=await client.query('SELECT DISTINCT trl.request_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_leg_requests x ON x.dispatch_leg_id=eld.dispatch_leg_id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE el.execution_id=$1',[req.params.id]);
-    await client.query("UPDATE executions SET status='cancelled',updated_at=NOW() WHERE id=$1",[req.params.id]);
+    await client.query("UPDATE executions SET status='cancelled',started_at=NULL,completed_at=NULL,start_mileage=NULL,end_mileage=NULL,notes='',updated_at=NOW() WHERE id=$1",[req.params.id]);
+    await client.query(`UPDATE execution_legs SET start_mileage=NULL,end_mileage=NULL,fuel_liters=NULL,transport_fee=NULL,overtime_hours=NULL,overtime_time=NULL,
+      co_passengers=NULL,actual_time=NULL,actual_destination=NULL,destination_change_reason=NULL,mileage_dispatch_leg_id=NULL,fuel_dispatch_leg_id=NULL,updated_at=NOW()
+      WHERE execution_id=$1`,[req.params.id]);
+    await client.query(`DELETE FROM execution_leg_shares WHERE execution_leg_id IN (SELECT id FROM execution_legs WHERE execution_id=$1)
+      OR shared_execution_leg_id IN (SELECT id FROM execution_legs WHERE execution_id=$1)`,[req.params.id]);
+    await client.query('UPDATE driver_overtime_records SET execution_id=NULL,updated_at=NOW() WHERE execution_id=$1',[req.params.id]);
     await client.query('UPDATE execution_leg_dispatches SET active=FALSE WHERE execution_leg_id IN (SELECT id FROM execution_legs WHERE execution_id=$1) AND active=TRUE',[req.params.id]);
     const touchedDispatchIds=dispatches.rows.map((row)=>Number(row.dispatch_id));
     for (const dispatchId of touchedDispatchIds) await refreshDispatchExecutionStatus(client, dispatchId);
     await recalculateDispatchTransportFees(client,touchedDispatchIds);
     for (const row of requests.rows) await refreshRequestExecutionStatus(client, Number(row.request_id));
     await client.query(`INSERT INTO audit_logs (entity_type,entity_id,action,actor,details,notes) VALUES ('execution',$1,'cancel',$2,$3,$4)`,[Number(req.params.id),req.authUser.username,JSON.stringify({executionNo:found.rows[0].execution_no,reason:String(req.body?.reason||'').trim()}),String(req.body?.reason||'').trim()]);
+    await client.query('COMMIT');
+    res.json(await getExecutionRecord(req.params.id));
+  } catch(error) { await client.query('ROLLBACK'); res.status(500).json({message:error.message}); }
+  finally { client.release(); }
+});
+
+app.post('/api/executions/:id/reopen', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const found=await client.query('SELECT * FROM executions WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if (!found.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({message:'找不到執行單。'}); }
+    if (found.rows[0].status!=='completed') { await client.query('ROLLBACK'); return res.status(409).json({message:'只有已完成的執行單可以重開。'}); }
+    await client.query("UPDATE executions SET status='assigned',started_at=NULL,completed_at=NULL,updated_at=NOW() WHERE id=$1",[req.params.id]);
+    const dispatches=await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.execution_id=$1',[req.params.id]);
+    const requests=await client.query('SELECT DISTINCT trl.request_id FROM execution_legs el JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_leg_requests x ON x.dispatch_leg_id=eld.dispatch_leg_id JOIN travel_request_legs trl ON trl.id=x.travel_request_leg_id WHERE el.execution_id=$1',[req.params.id]);
+    for (const row of dispatches.rows) await refreshDispatchExecutionStatus(client, Number(row.dispatch_id));
+    for (const row of requests.rows) await refreshRequestExecutionStatus(client, Number(row.request_id));
+    await client.query(`INSERT INTO audit_logs (entity_type,entity_id,action,actor,details,notes) VALUES ('execution',$1,'reopen',$2,$3,$4)`,
+      [Number(req.params.id),req.authUser.username,JSON.stringify({executionNo:found.rows[0].execution_no}),String(req.body?.reason||'')]);
     await client.query('COMMIT');
     res.json(await getExecutionRecord(req.params.id));
   } catch(error) { await client.query('ROLLBACK'); res.status(500).json({message:error.message}); }
