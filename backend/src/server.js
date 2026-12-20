@@ -2676,6 +2676,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
         }
       }
       const assignmentConfirmed=Boolean(values.vehicleId || values.driverPersonId || leg.actual_assignment_confirmed);
+      const sharedRelationProvided=Object.hasOwn(values,'sharedLegRelation') || Object.hasOwn(values,'sharedExecutionLegIds');
       const sharedRelation=leg.sharedLegRelation && typeof leg.sharedLegRelation==='object' ? leg.sharedLegRelation : null;
       const sharedExecutionLegIds=sharedRelation
         ? (Array.isArray(sharedRelation.legIds)?sharedRelation.legIds:[])
@@ -2683,7 +2684,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       if(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
       const relationType=sharedRelation?.relationType;
       if(relationType!=null&&!['shared','pickup'].includes(relationType)){await client.query('ROLLBACK');return res.status(400).json({message:'關聯類型格式錯誤。'});}
-      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedExecutionLegIds:sharedExecutionLegIds.map(Number),sharedRelationType:relationType||'shared',sharedMileageRepresentativeLegId:sharedRelation?.mileageRepresentativeLegId?Number(sharedRelation.mileageRepresentativeLegId):null,dispatchRecords,mileageDispatchLegId,fuelDispatchLegId,hasFeeInputs,usesDirectDispatchValues});
+      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedRelationProvided,sharedExecutionLegIds:sharedExecutionLegIds.map(Number),sharedRelationType:relationType||'shared',sharedMileageRepresentativeLegId:sharedRelation?.mileageRepresentativeLegId?Number(sharedRelation.mileageRepresentativeLegId):null,dispatchRecords,mileageDispatchLegId,fuelDispatchLegId,hasFeeInputs,usesDirectDispatchValues});
     }
     if (mileageOwnerCount > 1 || fuelRecordCount > 1) {
       await client.query('ROLLBACK'); return res.status(400).json({ message: '同一張執行單的里程與加油資料各只能歸屬一張派車單。' });
@@ -2728,7 +2729,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
           );
         }
       }
-      {
+      if(value.sharedRelationProvided){
         const targets=value.sharedExecutionLegIds.filter((id)=>id!==Number(leg.id));
         await client.query('DELETE FROM execution_leg_shares WHERE execution_leg_id=$1 OR shared_execution_leg_id=$1',[leg.id]);
         for(const targetId of targets){

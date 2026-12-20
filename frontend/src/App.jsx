@@ -612,7 +612,7 @@ function parseActualTimeRange(value) {
   const normalized = normalizeClockRangeInput(value);
   return normalized ? normalized.split('–') : ['', ''];
 }
-function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dispatchCandidates, executions = [], canAddCarpool, onSaved, canComplete, canVoid, onCancel, onVoid, onReopen }) {
+function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dispatchCandidates, canAddCarpool, onSaved, canComplete, canVoid, onCancel, onVoid, onReopen }) {
   const [leg, setLeg] = useState(() => ({
     ...legRecord,
     dispatches: (legRecord.dispatches || []).map((dispatch) => ({
@@ -629,14 +629,6 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
   const [addingCarpool, setAddingCarpool] = useState(false);
   const [carpoolError, setCarpoolError] = useState('');
   const [carpoolMessage, setCarpoolMessage] = useState('');
-  const existingSharedLeg = (legRecord.sharedExecutions || [])[0];
-  const [sharedRelationType, setSharedRelationType] = useState(existingSharedLeg?.relationType || 'shared');
-  const [sharedTargetLegId, setSharedTargetLegId] = useState(existingSharedLeg?.sharedExecutionLegId ? String(existingSharedLeg.sharedExecutionLegId) : '');
-  const [mileageRepresentativeLegId, setMileageRepresentativeLegId] = useState(
-    existingSharedLeg?.mileageRepresentativeLegId != null
-      ? String(existingSharedLeg.mileageRepresentativeLegId)
-      : String(legRecord.id),
-  );
   const preserveDraftOnNextUpdate = useRef(false);
   const linkedDispatches = leg.dispatches || [];
   const dailyItineraryType = linkedDispatches.flatMap((dispatch) => dispatch.requests || [])
@@ -753,11 +745,6 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
         transportFee: dispatch.transportFee ?? '',
         fuelLiters: index === 0 ? (leg.fuelLiters ?? '') : '',
       }));
-      const sharedLegRelation = sharedTargetLegId ? {
-        legIds: [Number(sharedTargetLegId)],
-        relationType: sharedRelationType,
-        mileageRepresentativeLegId: mileageRepresentativeLegId ? Number(mileageRepresentativeLegId) : null,
-      } : null;
       const response = await fetch(`/api/executions/${execution.id}/paper-record`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -769,7 +756,6 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
             transportFee: '',
             vehicleId: Number(leg.vehicleId),
             driverPersonId: leg.driverPersonId ? Number(leg.driverPersonId) : '',
-            ...(sharedLegRelation ? { sharedLegRelation } : {}),
           }],
         }),
       });
@@ -847,36 +833,6 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
           {carpoolError && <div className="form-error" role="alert"><CircleAlert size={16} />{carpoolError}</div>}
           {carpoolMessage && <div className="success-bar" role="status"><Check size={16} />{carpoolMessage}</div>}
         </div>}
-        {isEditing && <section className="execution-leg-sheet">
-          <h3>同趟關聯與里程代表</h3>
-          <div className="execution-info-grid">
-            <label className="execution-info-field"><span>關聯類型</span>
-              <select className="form-select" value={sharedRelationType} onChange={(event) => setSharedRelationType(event.target.value)}>
-                <option value="shared">完整共乘／同一趟</option>
-                <option value="pickup">順道接送／接送關聯</option>
-              </select>
-            </label>
-            <label className="execution-info-field"><span>關聯執行單 leg</span>
-              <select className="form-select" value={sharedTargetLegId} onChange={(event) => setSharedTargetLegId(event.target.value)}>
-                <option value="">不建立關聯</option>
-                {(executions || []).flatMap((item) => (item.legs || [])
-                  .filter((targetLeg) => targetLeg.legType === 'outbound' && Number(targetLeg.id) !== Number(legRecord.id))
-                  .map((targetLeg) => (
-                    <option key={targetLeg.id} value={String(targetLeg.id)}>
-                      {item.executionNo} · 執行單號 {targetLeg.slotNo}
-                    </option>
-                  )))}
-              </select>
-            </label>
-            {sharedTargetLegId && <label className="execution-info-field"><span>里程代表</span>
-              <select className="form-select" value={mileageRepresentativeLegId} onChange={(event) => setMileageRepresentativeLegId(event.target.value)}>
-                <option value={String(legRecord.id)}>本筆執行紀錄（實際執行車）</option>
-                <option value={sharedTargetLegId}>關聯執行紀錄</option>
-              </select>
-            </label>}
-          </div>
-          <p className="mileage-context">關聯只標示同趟；各派車單仍各自回填、完成及結案。報表里程只採所選代表執行紀錄。</p>
-        </section>}
         <section className="execution-leg-sheet">
           <h3>{isDailyItinerary ? '日照固定派車單' : '派車單、共乘與費用'}</h3>
           <div className="execution-dispatch-records">
@@ -3359,7 +3315,7 @@ function App() {
               </section>}
               {selectedExecution ? (
                 <div className="execution-detail-view">
-                  <ExecutionPaperDetail execution={selectedExecution} executions={executions} vehicles={vehicles} persons={persons} dispatchCandidates={executionCreateCandidates} canAddCarpool={canOperateFleet} canComplete={canExecuteTrips && ['assigned', 'in_progress'].includes(selectedExecution.status)} canVoid={canOperateFleet && (
+                  <ExecutionPaperDetail execution={selectedExecution} vehicles={vehicles} persons={persons} dispatchCandidates={executionCreateCandidates} canAddCarpool={canOperateFleet} canComplete={canExecuteTrips && ['assigned', 'in_progress'].includes(selectedExecution.status)} canVoid={canOperateFleet && (
                     selectedExecution.status === 'assigned'
                     || ((selectedExecution.legs || []).some((leg) => Number(leg.slotNo) === 2) && ['in_progress', 'completed'].includes(selectedExecution.status))
                   )} onCancel={() => { setExecutionDetailId(null); setDispatchError(''); setDispatchSuccess(''); }} onVoid={() => cancelExecution(selectedExecution)} onReopen={() => reopenExecution(selectedExecution)} onSaved={async (_record, action) => { await loadData({ quiet: true }); if (action === 'complete') setDispatchSuccess('\u57f7\u884c單已完成結案'); }} />

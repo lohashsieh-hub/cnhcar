@@ -490,6 +490,12 @@ test('create separate execution records for each trip and calculate editable per
   assert.equal(secondTripDispatchRow.mileage, 10);
   assert.equal(Number(secondTripDispatchRow.fuelLiters), 4.5);
 
+  const shareLegIds = [Number(firstTrip.body.legs[0].id), Number(secondTrip.body.legs[0].id)].sort((first, second) => first - second);
+  await query(
+    `INSERT INTO execution_leg_shares (execution_leg_id,shared_execution_leg_id,relation_type,mileage_representative_leg_id)
+     VALUES ($1,$2,'pickup',$3)`,
+    [shareLegIds[0],shareLegIds[1],Number(firstTrip.body.legs[0].id)],
+  );
   const savedFees = await query(
     `SELECT d.id,d.transport_fee_base,d.transport_fee_override,SUM(eld.transport_fee) AS total_fee
      FROM dispatches d JOIN dispatch_legs dl ON dl.dispatch_id=d.id AND dl.leg_type='outbound'
@@ -527,6 +533,8 @@ test('create separate execution records for each trip and calculate editable per
   assert.equal(Number(overriddenFirstTrip.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId).transportFee), 80);
   assert.equal(Number(overriddenSecondTrip.legs[0].dispatches[0].transportFee), 80);
   assert.equal(Number(overriddenSecondTrip.legs[0].dispatches[0].transportFeeOverride), 160);
+  assert.equal(overriddenFirstTrip.legs[0].sharedExecutions[0].relationType, 'pickup');
+  assert.equal(Number(overriddenFirstTrip.legs[0].sharedExecutions[0].mileageRepresentativeLegId), Number(firstTrip.body.legs[0].id));
 
   const paperDispatchIds = [
     await createDispatch('紙本共乘甲', '2026-12-24T08:00:00'),
