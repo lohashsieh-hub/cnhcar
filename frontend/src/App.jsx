@@ -617,7 +617,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
     ...legRecord,
     dispatches: (legRecord.dispatches || []).map((dispatch) => ({
       ...dispatch,
-      transportFee: dispatch.transportFeeManual || execution.status === 'completed' ? dispatch.transportFee ?? '' : '',
+      transportFee: dispatch.transportFeeManual ? dispatch.transportFee ?? '' : '',
     })),
   }));
   const [error, setError] = useState('');
@@ -661,7 +661,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
           return {
             ...dispatch,
             transportFee: currentDispatch?.transportFee
-              ?? (dispatch.transportFeeManual || execution.status === 'completed' ? dispatch.transportFee ?? '' : ''),
+              ?? (dispatch.transportFeeManual ? dispatch.transportFee ?? '' : ''),
             fuelLiters: currentDispatch?.fuelLiters ?? dispatch.fuelLiters ?? '',
           };
         }),
@@ -672,7 +672,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
       ...legRecord,
       dispatches: (legRecord.dispatches || []).map((dispatch) => ({
         ...dispatch,
-        transportFee: dispatch.transportFeeManual || execution.status === 'completed' ? dispatch.transportFee ?? '' : '',
+        transportFee: dispatch.transportFeeManual ? dispatch.transportFee ?? '' : '',
       })),
     });
     setIsEditing(execution.status !== 'completed');
@@ -851,7 +851,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
                 </header>
                 <div className="execution-dispatch-fields">
                   {!hideCarpoolAndFee && <div className="execution-dispatch-field"><span>共乘住民</span><strong>{passengers || '—'}</strong></div>}
-                  {!hideCarpoolAndFee && <label className="execution-dispatch-field"><span>交通費（元）</span>{isEditing ? <input className="form-control" type="number" min={0} step="0.01" value={dispatch.transportFee ?? ''} aria-label={`${dispatch.requestNo || '派車單'}交通費`} onChange={(event) => updateDispatch(dispatchId, 'transportFee', event.target.value)} /> : <strong>{dispatch.transportFee == null ? '—' : Number(dispatch.transportFee).toLocaleString('zh-TW')}</strong>}</label>}
+                  {!hideCarpoolAndFee && <label className="execution-dispatch-field"><span>紙本交通費（元）</span>{isEditing ? <input className="form-control" type="number" min={0} step="0.01" value={dispatch.transportFee ?? ''} aria-label={`${dispatch.requestNo || '派車單'}紙本交通費`} onChange={(event) => updateDispatch(dispatchId, 'transportFee', event.target.value)} /> : <strong>{dispatch.transportFee == null ? '—' : Number(dispatch.transportFee).toLocaleString('zh-TW')}</strong>}</label>}
                 </div>
               </article>;
             })}

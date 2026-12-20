@@ -5,7 +5,6 @@ import {
   buildDispatchOrderReportRows,
   buildDriverReportRows,
   deduplicateSharedLegMileages,
-  estimateDispatchTransportFee,
   getDispatchLocationDetails,
   getOvertimeDispatchDetail,
   getReportExportColumns,
@@ -122,28 +121,6 @@ test('uses each execution mileage once for carpool dispatch totals without per-d
     ['A115-0001', 19],
     ['A115-0002', 0],
   ]);
-});
-
-test('estimates dispatch fees across one or two trips and splits shared trip amounts', () => {
-  const executions = [
-    {
-      id: 1, executionNo: '1214-01', created_at: '2026-12-14T08:00:00',
-      legs: [{ dispatches: [{ id: 1 }, { id: 2 }] }],
-    },
-    {
-      id: 2, executionNo: '1214-02', created_at: '2026-12-14T10:00:00',
-      legs: [{ dispatches: [{ id: 1 }] }],
-    },
-    {
-      id: 3, executionNo: '1214-03', created_at: '2026-12-14T11:00:00',
-      legs: [{ dispatches: [{ id: 3 }] }],
-    },
-  ];
-
-  assert.equal(estimateDispatchTransportFee(1, 200, executions, 2, executions[1].legs[0]), 150);
-  assert.equal(estimateDispatchTransportFee(2, 200, executions, 1, executions[0].legs[0]), 100);
-  assert.equal(estimateDispatchTransportFee(3, 200, executions, 3, executions[2].legs[0]), 200);
-  assert.equal(estimateDispatchTransportFee(1, '', executions, 1, executions[0].legs[0]), null);
 });
 
 test('selects only the overtime-linked dispatch and leaves ambiguous links unmatched', () => {

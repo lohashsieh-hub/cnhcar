@@ -2153,11 +2153,9 @@ async function getExecutionRecord(executionId) {
           WHERE share_link.execution_leg_id=el.id OR share_link.shared_execution_leg_id=el.id),
         'dispatches',(SELECT COALESCE(json_agg(json_build_object(
           'id',d.id,'dispatchId',d.id,'dispatchLegId',linked.dispatch_leg_id,'dispatchLegIds',linked.dispatch_leg_ids,'requestNo',r.request_no,
-          'executionSlotNo',linked.execution_slot_no,'transportFee',linked.transport_fee,'transportFeeManual',linked.transport_fee_manual,
-          'transportFeeBase',d.transport_fee_base,'transportFeeOverride',d.transport_fee_override,
-          'estimatedTransportFee',(SELECT COALESCE(SUM(fee_link.transport_fee),0) FROM execution_leg_dispatches fee_link
-            JOIN dispatch_legs fee_leg ON fee_leg.id=fee_link.dispatch_leg_id AND fee_leg.leg_type='outbound'
-            WHERE fee_leg.dispatch_id=d.id AND fee_link.active=TRUE),
+          'executionSlotNo',linked.execution_slot_no,
+          'transportFee',CASE WHEN linked.transport_fee_manual THEN linked.transport_fee ELSE NULL END,
+          'transportFeeManual',linked.transport_fee_manual,
           'mileage',COALESCE(linked.reported_mileage,CASE WHEN el.mileage_dispatch_leg_id=ANY(linked.dispatch_leg_ids)
             AND el.start_mileage IS NOT NULL AND el.end_mileage IS NOT NULL
             THEN el.end_mileage-el.start_mileage ELSE NULL END),
@@ -2221,60 +2219,6 @@ async function getExecutionRecord(executionId) {
   const segmentDistances = (record?.legs || []).filter((leg) => leg.startMileage != null && leg.endMileage != null).map((leg) => Number(leg.endMileage) - Number(leg.startMileage));
   return record ? { ...record, executionNo: record.execution_no, startedAt: record.started_at, completedAt: record.completed_at,
     startMileage: record.start_mileage, endMileage: record.end_mileage, distance: segmentDistances.length ? segmentDistances.reduce((sum,value)=>sum+value,0) : record.start_mileage != null && record.end_mileage != null ? Number(record.end_mileage) - Number(record.start_mileage) : null } : null;
-}
-
-async function recalculateDispatchTransportFees(client, dispatchIds) {
-  const ids = [...new Set(dispatchIds.map(Number))];
-  if (!ids.length) return;
-  const result = await client.query(
-    `WITH affected_legs AS (
-       SELECT DISTINCT eld.execution_leg_id
-       FROM execution_leg_dispatches eld
-       JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id AND dl.leg_type='outbound'
-       WHERE dl.dispatch_id=ANY($1::int[]) AND eld.active=TRUE
-     ), related_dispatches AS (
-       SELECT DISTINCT dl.dispatch_id
-       FROM execution_leg_dispatches eld
-       JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id AND dl.leg_type='outbound'
-       WHERE eld.execution_leg_id IN (SELECT execution_leg_id FROM affected_legs) AND eld.active=TRUE
-     ), allocation_rows AS (
-       SELECT d.id AS dispatch_id,d.transport_fee_base,d.transport_fee_override,
-         el.id AS execution_leg_id,e.id AS execution_id,e.created_at,eld.dispatch_leg_id,
-         COUNT(*) OVER (PARTITION BY d.id)::int AS trip_count,
-         ROW_NUMBER() OVER (PARTITION BY d.id ORDER BY e.created_at,e.id)::int AS trip_position,
-         COUNT(*) OVER (PARTITION BY el.id)::int AS shared_count,
-         ROW_NUMBER() OVER (PARTITION BY el.id ORDER BY d.id)::int AS shared_position
-       FROM dispatches d
-       JOIN dispatch_legs dl ON dl.dispatch_id=d.id AND dl.leg_type='outbound'
-       JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
-       JOIN execution_legs el ON el.id=eld.execution_leg_id AND el.leg_type='outbound'
-       JOIN executions e ON e.id=el.execution_id AND e.status<>'cancelled'
-       WHERE d.id IN (SELECT dispatch_id FROM related_dispatches)
-     )
-     SELECT * FROM allocation_rows
-     WHERE dispatch_id=ANY($1::int[])
-     ORDER BY dispatch_id,created_at,execution_id`,
-    [ids],
-  );
-  const cents = (value) => value == null ? null : Math.round(Number(value) * 100);
-  const splitCents = (total, count, position) => Math.floor(total / count) + (position < total % count ? 1 : 0);
-  const updates = result.rows.map((row) => {
-    const overrideCents = cents(row.transport_fee_override);
-    const baseCents = cents(row.transport_fee_base);
-    const total = overrideCents ?? baseCents;
-    if (total == null) return { ...row, amount: null };
-    const tripShare = splitCents(total, Number(row.trip_count), Number(row.trip_position) - 1);
-    const amount = overrideCents == null
-      ? splitCents(tripShare, Number(row.shared_count), Number(row.shared_position) - 1)
-      : tripShare;
-    return { ...row, amount: amount / 100 };
-  });
-  for (const row of updates) {
-    await client.query(
-      'UPDATE execution_leg_dispatches SET transport_fee=$1 WHERE execution_leg_id=$2 AND dispatch_leg_id=$3 AND active=TRUE AND transport_fee_manual=FALSE',
-      [row.amount, row.execution_leg_id, row.dispatch_leg_id],
-    );
-  }
 }
 
 async function refreshDispatchExecutionStatus(client, dispatchId) {
@@ -2477,10 +2421,6 @@ app.post('/api/executions/:id/dispatches', requireRoles('admin','administrative_
       [targetDispatch.dispatch_leg_id],
     );
     for (const row of requestIds.rows) await refreshRequestExecutionStatus(client, Number(row.request_id));
-    await recalculateDispatchTransportFees(client, [
-      ...linkedDispatches.rows.map((row) => Number(row.dispatch_id)),
-      dispatchId,
-    ]);
     await client.query('COMMIT');
     return res.status(201).json(await getExecutionRecord(executionId));
   } catch (error) {
@@ -2544,19 +2484,15 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       .some((dispatches) => [...dispatches.keys()].some((dispatchId) => Boolean(dailyTypeByDispatchId.get(dispatchId))));
     const valuesById=new Map(legs.map((leg)=>[Number(leg.id),leg]));
     const normalized=new Map();
-    const dispatchFeeInputsById=new Map();
     let mileageOwnerCount=0;
     let fuelRecordCount=0;
     for (const leg of existing) {
       const values=valuesById.get(Number(leg.id));
       const linkedDispatches = linksByLegId.get(Number(leg.id));
       let dispatchRecords = null;
-      let hasFeeInputs = false;
       let mileageDispatchLegId = leg.mileage_dispatch_leg_id == null ? null : Number(leg.mileage_dispatch_leg_id);
       let fuelDispatchLegId = leg.fuel_dispatch_leg_id == null ? null : Number(leg.fuel_dispatch_leg_id);
       let fuelValue = null;
-      let feeValue = null;
-      let usesDirectDispatchValues = false;
       if (!Array.isArray(values.dispatchRecords) || values.dispatchRecords.length !== linkedDispatches.size) {
         await client.query('ROLLBACK'); return res.status(400).json({ message: '每張關聯派車單都必須各有一筆回填資料。' });
       }
@@ -2565,106 +2501,64 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
           await client.query('ROLLBACK'); return res.status(400).json({ message: '每張關聯派車單都必須各有一筆回填資料。' });
         }
         const submittedRecords = new Map();
-        let feeInputCount = 0;
-        const directValueMode = Object.prototype.hasOwnProperty.call(values.dispatchRecords[0] || {}, 'transportFee');
         for (const record of values.dispatchRecords) {
           const dispatchId = Number(record.dispatchId);
           if (!Number.isInteger(dispatchId) || !linkedDispatches.has(dispatchId) || submittedRecords.has(dispatchId)) {
             await client.query('ROLLBACK'); return res.status(400).json({ message: '派車單回填資料與執行單關聯不符。' });
           }
-          const isDailyItinerary = Boolean(dailyTypeByDispatchId.get(dispatchId));
+          if (!Object.prototype.hasOwnProperty.call(record, 'transportFee')) {
+            await client.query('ROLLBACK'); return res.status(400).json({ message: '每張派車單都必須填寫本趟紙本交通費。' });
+          }
           const fuelLiters = record.fuelLiters === '' || record.fuelLiters == null ? null : Number(record.fuelLiters);
           if (fuelLiters !== null && (!Number.isFinite(fuelLiters) || fuelLiters < 0)) {
             await client.query('ROLLBACK'); return res.status(400).json({ message: '加油公升數必須是大於或等於 0 的數字。' });
           }
-          let baseTransportFee = null;
-          let transportFeeOverride = null;
-          let directTransportFee = null;
-          if (directValueMode) {
-            if (!Object.prototype.hasOwnProperty.call(record, 'transportFee')) {
-              await client.query('ROLLBACK'); return res.status(400).json({ message: '每張派車單都必須填寫交通費欄位。' });
-            }
-            directTransportFee = noFeeCategoryByDispatchId.get(dispatchId) === true || record.transportFee === '' || record.transportFee == null ? null : Number(record.transportFee);
-            if (directTransportFee !== null && (!Number.isFinite(directTransportFee) || directTransportFee < 0)) {
-              await client.query('ROLLBACK'); return res.status(400).json({ message: '派車單交通費必須是大於或等於 0 的有效數字。' });
-            }
-            feeInputCount += 1;
-          } else {
-            const hasBaseFee = Object.prototype.hasOwnProperty.call(record, 'baseTransportFee');
-            const hasFeeOverride = Object.prototype.hasOwnProperty.call(record, 'transportFeeOverride');
-            baseTransportFee = !hasBaseFee || record.baseTransportFee === '' || record.baseTransportFee == null ? null : Number(record.baseTransportFee);
-            transportFeeOverride = !hasFeeOverride || record.transportFeeOverride === '' || record.transportFeeOverride == null ? null : Number(record.transportFeeOverride);
-            if ((baseTransportFee !== null && (!Number.isFinite(baseTransportFee) || baseTransportFee < 0))
-              || (transportFeeOverride !== null && (!Number.isFinite(transportFeeOverride) || transportFeeOverride < 0))) {
-              await client.query('ROLLBACK'); return res.status(400).json({ message: '交通費基準金額與實際金額必須是大於或等於 0 的數字。' });
-            }
-            if (hasBaseFee !== hasFeeOverride) {
-              await client.query('ROLLBACK'); return res.status(400).json({ message: '每張派車單都必須同時提供交通費基準與實際金額欄位。' });
-            }
-            if (hasBaseFee) feeInputCount += 1;
+          const transportFee = noFeeCategoryByDispatchId.get(dispatchId) === true
+            || record.transportFee === '' || record.transportFee == null
+            ? null
+            : Number(record.transportFee);
+          if (transportFee !== null && (!Number.isFinite(transportFee) || transportFee < 0)) {
+            await client.query('ROLLBACK'); return res.status(400).json({ message: '派車單交通費必須是大於或等於 0 的有效數字。' });
           }
           submittedRecords.set(dispatchId, {
             dispatchId,
             dispatchLegIds: linkedDispatches.get(dispatchId),
             fuelLiters,
             mileageOwner: record.mileageOwner === true,
-            baseTransportFee,
-            transportFeeOverride,
-            transportFee: directTransportFee,
-            isDailyItinerary,
+            transportFee,
             noFeeCategory: noFeeCategoryByDispatchId.get(dispatchId) === true,
           });
         }
         if (submittedRecords.size !== linkedDispatches.size) {
           await client.query('ROLLBACK'); return res.status(400).json({ message: '每張關聯派車單都必須各有一筆回填資料。' });
         }
-        if (feeInputCount !== submittedRecords.size) {
-          await client.query('ROLLBACK'); return res.status(400).json({ message: '每張關聯派車單都必須各有一組交通費資料。' });
-        }
-        hasFeeInputs = feeInputCount > 0;
         const records = [...submittedRecords.values()];
-        usesDirectDispatchValues = directValueMode;
         const mileageOwners = records.filter((record) => record.mileageOwner);
         const fuelRecords = records.filter((record) => record.fuelLiters != null);
-        if ((!directValueMode && mileageOwners.length > 1) || fuelRecords.length > 1) {
+        if (mileageOwners.length > 1 || fuelRecords.length > 1) {
           await client.query('ROLLBACK'); return res.status(400).json({ message: '里程與加油資料各只能歸屬一張派車單。' });
         }
-        if (!directValueMode) mileageOwnerCount += mileageOwners.length;
+        mileageOwnerCount += mileageOwners.length;
         fuelRecordCount += fuelRecords.length;
-        if (!directValueMode && action === 'complete' && values.startMileage !== '' && values.startMileage != null
-          && values.endMileage !== '' && values.endMileage != null && !mileageOwners.length) {
-          await client.query('ROLLBACK'); return res.status(400).json({ message: '請指定本趟里程歸屬的派車單。' });
-        }
         dispatchRecords = records;
-        mileageDispatchLegId = directValueMode
-          ? records.sort((first, second) => first.dispatchId - second.dispatchId)[0]?.dispatchLegIds[0] ?? null
-          : mileageOwners.length ? mileageOwners[0].dispatchLegIds[0] : null;
+        mileageDispatchLegId = mileageOwners.length
+          ? mileageOwners[0].dispatchLegIds[0]
+          : records.sort((first, second) => first.dispatchId - second.dispatchId)[0]?.dispatchLegIds[0] ?? null;
         fuelDispatchLegId = fuelRecords.length ? fuelRecords[0].dispatchLegIds[0] : null;
         fuelValue = fuelRecords.length ? fuelRecords[0].fuelLiters : null;
-        if (action === 'complete' && directValueMode && records.some((record) => record.transportFee == null && !record.noFeeCategory)) {
+        if (action === 'complete' && records.some((record) => record.transportFee == null && !record.noFeeCategory)) {
           await client.query('ROLLBACK'); return res.status(400).json({ message: '完成執行單前，請逐張派車單填寫交通費；無費用請填 0。' });
         }
-        if (hasFeeInputs && !directValueMode) {
-          for (const record of records) {
-            const previous = dispatchFeeInputsById.get(record.dispatchId);
-            if (previous && (previous.baseTransportFee !== record.baseTransportFee || previous.transportFeeOverride !== record.transportFeeOverride)) {
-              await client.query('ROLLBACK'); return res.status(400).json({ message: '同一張派車單的交通費資料不一致。' });
-            }
-            dispatchFeeInputsById.set(record.dispatchId, record);
-          }
-        }
       }
-      const numbers=['startMileage','endMileage','fuelLiters','transportFee','overtimeHours'].map((key)=>{
-        const value=key==='fuelLiters' ? fuelValue : key==='transportFee' ? feeValue : values[key];
+      const numbers=['startMileage','endMileage','fuelLiters','overtimeHours'].map((key)=>{
+        const value=key==='fuelLiters' ? fuelValue : values[key];
         return value==='' || value==null ? null : Number(value);
       });
-      if (numbers.some((value)=>value!==null && (!Number.isFinite(value)||value<0))) { await client.query('ROLLBACK'); return res.status(400).json({message:'里程、加油量、交通費與加班時數須為大於或等於 0 的有效數字。'}); }
-      const [startMileage,endMileage,fuelLiters,transportFee,overtimeHours]=numbers;
+      if (numbers.some((value)=>value!==null && (!Number.isFinite(value)||value<0))) { await client.query('ROLLBACK'); return res.status(400).json({message:'里程、加油量與加班時數須為大於或等於 0 的有效數字。'}); }
+      const [startMileage,endMileage,fuelLiters,overtimeHours]=numbers;
+      const transportFee = null;
       if (action==='complete' && (startMileage===null || endMileage===null)) {
         await client.query('ROLLBACK'); return res.status(400).json({ message: '請填寫出車與還車里程。' });
-      }
-      if (action==='complete' && linkedDispatches.size > 0 && transportFee == null && !hasFeeInputs) {
-        await client.query('ROLLBACK'); return res.status(400).json({message:'完成執行單前，請填寫本趟交通費總額（無費用請填 0）。'});
       }
       if ((startMileage!==null && !Number.isSafeInteger(startMileage)) || (endMileage!==null && !Number.isSafeInteger(endMileage))) { await client.query('ROLLBACK'); return res.status(400).json({message:'出車與還車里程須為整數。'}); }
       const vehicleId=Number(values.vehicleId || leg.vehicle_id);
@@ -2703,7 +2597,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       if(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
       const relationType=sharedRelation?.relationType;
       if(relationType!=null&&!['shared','pickup'].includes(relationType)){await client.query('ROLLBACK');return res.status(400).json({message:'關聯類型格式錯誤。'});}
-      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedRelationProvided,sharedExecutionLegIds:sharedExecutionLegIds.map(Number),sharedRelationType:relationType||'shared',sharedMileageRepresentativeLegId:sharedRelation?.mileageRepresentativeLegId?Number(sharedRelation.mileageRepresentativeLegId):null,dispatchRecords,mileageDispatchLegId,fuelDispatchLegId,hasFeeInputs,usesDirectDispatchValues});
+      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedRelationProvided,sharedExecutionLegIds:sharedExecutionLegIds.map(Number),sharedRelationType:relationType||'shared',sharedMileageRepresentativeLegId:sharedRelation?.mileageRepresentativeLegId?Number(sharedRelation.mileageRepresentativeLegId):null,dispatchRecords,mileageDispatchLegId,fuelDispatchLegId});
     }
     if (mileageOwnerCount > 1 || fuelRecordCount > 1) {
       await client.query('ROLLBACK'); return res.status(400).json({ message: '同一張執行單的里程與加油資料各只能歸屬一張派車單。' });
@@ -2712,18 +2606,16 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       const value=normalized.get(Number(leg.id));
       await client.query(`UPDATE execution_legs SET vehicle_id=$1,driver_person_id=$2,assigned_driver_name=CASE WHEN $2::int IS NOT NULL THEN NULL ELSE assigned_driver_name END,actual_assignment_confirmed=$3,start_mileage=$4,end_mileage=$5,fuel_liters=$6,transport_fee=$7,overtime_hours=$8,overtime_time=$9,co_passengers=$10,actual_time=$11,mileage_dispatch_leg_id=$12,fuel_dispatch_leg_id=$13,updated_at=NOW() WHERE id=$14`,[value.vehicleId,value.driverPersonId,value.assignmentConfirmed,value.startMileage,value.endMileage,value.fuelLiters,value.transportFee,value.overtimeHours,value.overtimeTime||null,value.vehicleType==='復康巴士'?value.coPassengers||null:null,value.actualTime||null,value.mileageDispatchLegId,value.fuelDispatchLegId,leg.id]);
       const dispatchRecords = [...(value.dispatchRecords || [])].sort((first, second) => first.dispatchId - second.dispatchId);
-      if (value.usesDirectDispatchValues) {
-        for (const record of dispatchRecords) {
-          const primaryDispatchLegId = record.dispatchLegIds[0];
-          await client.query(
-            `UPDATE execution_leg_dispatches SET
-               transport_fee=CASE WHEN dispatch_leg_id=$2 THEN $3::numeric ELSE 0 END,
-               transport_fee_manual=CASE WHEN dispatch_leg_id=$2 THEN TRUE ELSE FALSE END,
-               reported_mileage=NULL
-             WHERE execution_leg_id=$1 AND dispatch_leg_id=ANY($4::int[]) AND active=TRUE`,
-            [leg.id,primaryDispatchLegId,record.transportFee,record.dispatchLegIds],
-          );
-        }
+      for (const record of dispatchRecords) {
+        const primaryDispatchLegId = record.dispatchLegIds[0];
+        await client.query(
+          `UPDATE execution_leg_dispatches SET
+             transport_fee=CASE WHEN dispatch_leg_id=$2 THEN $3::numeric ELSE 0 END,
+             transport_fee_manual=CASE WHEN dispatch_leg_id=$2 THEN TRUE ELSE FALSE END,
+             reported_mileage=NULL
+           WHERE execution_leg_id=$1 AND dispatch_leg_id=ANY($4::int[]) AND active=TRUE`,
+          [leg.id,primaryDispatchLegId,record.transportFee,record.dispatchLegIds],
+        );
       }
       if (Number(leg.slot_no)===1 && value.driverPersonId) {
         await client.query(
@@ -2759,16 +2651,6 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
             [pair[0],pair[1],value.sharedRelationType,representative]);
         }
       }
-    }
-    if (dispatchFeeInputsById.size) {
-      const dispatchIds = [...dispatchFeeInputsById.keys()];
-      for (const [dispatchId, values] of dispatchFeeInputsById) {
-        await client.query(
-          'UPDATE dispatches SET transport_fee_base=$1,transport_fee_override=$2,updated_at=NOW() WHERE id=$3',
-          [values.baseTransportFee,values.transportFeeOverride,dispatchId],
-        );
-      }
-      await recalculateDispatchTransportFees(client,dispatchIds);
     }
     if (action==='complete') {
       const single=existing.length===1 ? normalized.get(Number(existing[0].id)) : null;
@@ -3264,7 +3146,6 @@ app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispa
       }
       for (const dispatchId of dispatchIds) await refreshDispatchExecutionStatus(client, dispatchId);
       for (const requestId of requestIds) await refreshRequestExecutionStatus(client, requestId);
-      await recalculateDispatchTransportFees(client, dispatchIds);
       await client.query('COMMIT');
       return res.status(201).json(await getExecutionRecord(executionId));
     } catch (error) {
@@ -3303,7 +3184,6 @@ app.post('/api/executions/:id/cancel', requireRoles('admin','administrative_admi
     await client.query('UPDATE execution_leg_dispatches SET active=FALSE WHERE execution_leg_id IN (SELECT id FROM execution_legs WHERE execution_id=$1) AND active=TRUE',[req.params.id]);
     const touchedDispatchIds=dispatches.rows.map((row)=>Number(row.dispatch_id));
     for (const dispatchId of touchedDispatchIds) await refreshDispatchExecutionStatus(client, dispatchId);
-    await recalculateDispatchTransportFees(client,touchedDispatchIds);
     for (const row of requests.rows) await refreshRequestExecutionStatus(client, Number(row.request_id));
     await client.query(`INSERT INTO audit_logs (entity_type,entity_id,action,actor,details,notes) VALUES ('execution',$1,'cancel',$2,$3,$4)`,[Number(req.params.id),req.authUser.username,JSON.stringify({executionNo:found.rows[0].execution_no,reason:String(req.body?.reason||'').trim()}),String(req.body?.reason||'').trim()]);
     await client.query('COMMIT');

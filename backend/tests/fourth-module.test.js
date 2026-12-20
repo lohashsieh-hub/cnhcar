@@ -313,7 +313,7 @@ test('validates and saves all four daily daycare itinerary templates', async () 
   assert.match(generalRequest.body.requestNo, /^A\d{3}-0002$/);
 });
 
-test('create separate execution records for each trip and calculate editable per-dispatch fees', async () => {
+test('create separate execution records and preserve each paper fee per dispatch and trip', async () => {
   const unitRes = await request(app).post('/api/units').send({
     code: 'E-003',
     name: '分趟共乘流程測試',
@@ -341,6 +341,10 @@ test('create separate execution records for each trip and calculate editable per
     status: 'available',
   });
   assert.equal(vehicleRes.status, 201, JSON.stringify(vehicleRes.body));
+  const institutionRes = await request(app).post('/api/medical-institutions').send({
+    name: `分趟共乘流程測試院所-${Date.now()}`,
+  });
+  assert.equal(institutionRes.status, 201, JSON.stringify(institutionRes.body));
 
   const createDispatch = async (residentName, startTime, includeReturn = true) => {
     const date = startTime.slice(0, 10);
@@ -349,11 +353,13 @@ test('create separate execution records for each trip and calculate editable per
       actualDriverPersonId: driverRes.body.id,
       unitId: unitRes.body.id,
       bookingType: 'dispatch',
-      requestCategory: 'official_business',
+      requestCategory: 'outpatient',
       businessReason: `接送${residentName}`,
       purpose: `接送${residentName}`,
       residentName,
       caseNo: `${residentName}-001`,
+      medicalInstitutionId: institutionRes.body.id,
+      paymentType: 'public',
       startTime,
       endTime: `${date}T09:00:00`,
       departureLocation: '中心',
@@ -438,8 +444,7 @@ test('create separate execution records for each trip and calculate editable per
         endMileage: 70007,
         dispatchRecords: [{
           dispatchId: firstDispatchId,
-          baseTransportFee: 200,
-          transportFeeOverride: '',
+          transportFee: 50,
           fuelLiters: '',
           mileageOwner: true,
         }],
@@ -462,8 +467,8 @@ test('create separate execution records for each trip and calculate editable per
       }],
     });
   const firstCompleted = await completeTrip(firstTrip, [
-    { dispatchId: firstDispatchId, baseTransportFee: 200, transportFeeOverride: '', fuelLiters: '', mileageOwner: false },
-    { dispatchId: secondDispatchId, baseTransportFee: 200, transportFeeOverride: '', fuelLiters: '', mileageOwner: true },
+    { dispatchId: firstDispatchId, transportFee: 50, fuelLiters: '', mileageOwner: false },
+    { dispatchId: secondDispatchId, transportFee: 0, fuelLiters: '', mileageOwner: true },
   ], 70000, 70007, '08:00-09:00');
   assert.equal(firstCompleted.status, 200, JSON.stringify(firstCompleted.body));
   const secondDispatchCompletedAfterFirstTrip = await query(
@@ -519,7 +524,7 @@ test('create separate execution records for each trip and calculate editable per
   );
   assert.deepEqual(oneTripDispatchSlots.rows.map((row) => Number(row.slot_no)), [1]);
   const secondCompleted = await completeTrip(secondTrip, [
-    { dispatchId: firstDispatchId, baseTransportFee: 200, transportFeeOverride: '', fuelLiters: 4.5, mileageOwner: true },
+    { dispatchId: firstDispatchId, transportFee: 125, fuelLiters: 4.5, mileageOwner: true },
   ], 70100, 70110, '14:00-15:00');
   assert.equal(secondCompleted.status, 200, JSON.stringify(secondCompleted.body));
   const statusesAfterBothTrips = await query(
@@ -535,9 +540,7 @@ test('create separate execution records for each trip and calculate editable per
   const secondDispatchRow = firstRecord.legs[0].dispatches.find((item) => Number(item.id) === secondDispatchId);
   const secondTripDispatchRow = secondRecord.legs[0].dispatches[0];
   assert.equal(Number(firstDispatchRow.transportFee), 50);
-  assert.equal(Number(firstDispatchRow.estimatedTransportFee), 150);
-  assert.equal(Number(secondDispatchRow.transportFee), 100);
-  assert.equal(Number(secondDispatchRow.estimatedTransportFee), 100);
+  assert.equal(Number(secondDispatchRow.transportFee), 0);
   assert.equal(firstDispatchRow.mileage, null);
   assert.equal(secondDispatchRow.mileage, 7);
   assert.equal(secondTripDispatchRow.mileage, 10);
@@ -550,18 +553,18 @@ test('create separate execution records for each trip and calculate editable per
     [shareLegIds[0],shareLegIds[1],Number(firstTrip.body.legs[0].id)],
   );
   const savedFees = await query(
-    `SELECT d.id,d.transport_fee_base,d.transport_fee_override,SUM(eld.transport_fee) AS total_fee
+    `SELECT d.id,SUM(eld.transport_fee) AS total_fee
      FROM dispatches d JOIN dispatch_legs dl ON dl.dispatch_id=d.id AND dl.leg_type='outbound'
      JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
      WHERE d.id=ANY($1::int[]) GROUP BY d.id ORDER BY d.id`,
     [[firstDispatchId,secondDispatchId]],
   );
-  assert.deepEqual(savedFees.rows.map((row) => [Number(row.id), Number(row.transport_fee_base), row.transport_fee_override, Number(row.total_fee)]), [
-    [firstDispatchId, 200, null, 150],
-    [secondDispatchId, 200, null, 100],
+  assert.deepEqual(savedFees.rows.map((row) => [Number(row.id), Number(row.total_fee)]), [
+    [firstDispatchId, 175],
+    [secondDispatchId, 0],
   ]);
 
-  const overrideResponse = await request(app).put(`/api/executions/${secondTrip.body.id}/paper-record`).send({
+  const updatedSecondTripFee = await request(app).put(`/api/executions/${secondTrip.body.id}/paper-record`).send({
     action: 'draft',
     legs: [{
       id: secondTrip.body.legs[0].id,
@@ -572,22 +575,32 @@ test('create separate execution records for each trip and calculate editable per
       endMileage: 70110,
       dispatchRecords: [{
         dispatchId: firstDispatchId,
-        baseTransportFee: 200,
-        transportFeeOverride: 160,
+        transportFee: 135,
         fuelLiters: 4.5,
         mileageOwner: true,
       }],
     }],
   });
-  assert.equal(overrideResponse.status, 200, JSON.stringify(overrideResponse.body));
-  const overriddenExecutions = await request(app).get('/api/executions');
-  const overriddenFirstTrip = overriddenExecutions.body.find((item) => Number(item.id) === Number(firstTrip.body.id));
-  const overriddenSecondTrip = overriddenExecutions.body.find((item) => Number(item.id) === Number(secondTrip.body.id));
-  assert.equal(Number(overriddenFirstTrip.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId).transportFee), 80);
-  assert.equal(Number(overriddenSecondTrip.legs[0].dispatches[0].transportFee), 80);
-  assert.equal(Number(overriddenSecondTrip.legs[0].dispatches[0].transportFeeOverride), 160);
-  assert.equal(overriddenFirstTrip.legs[0].sharedExecutions[0].relationType, 'pickup');
-  assert.equal(Number(overriddenFirstTrip.legs[0].sharedExecutions[0].mileageRepresentativeLegId), Number(firstTrip.body.legs[0].id));
+  assert.equal(updatedSecondTripFee.status, 200, JSON.stringify(updatedSecondTripFee.body));
+  const updatedExecutions = await request(app).get('/api/executions');
+  const updatedFirstTrip = updatedExecutions.body.find((item) => Number(item.id) === Number(firstTrip.body.id));
+  const updatedSecondTrip = updatedExecutions.body.find((item) => Number(item.id) === Number(secondTrip.body.id));
+  assert.equal(Number(updatedFirstTrip.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId).transportFee), 50);
+  assert.equal(Number(updatedSecondTrip.legs[0].dispatches[0].transportFee), 135);
+  assert.equal(updatedFirstTrip.legs[0].sharedExecutions[0].relationType, 'pickup');
+  assert.equal(Number(updatedFirstTrip.legs[0].sharedExecutions[0].mileageRepresentativeLegId), Number(firstTrip.body.legs[0].id));
+  const finalPaperFees = await query(
+    `SELECT d.id,SUM(eld.transport_fee) AS total_fee
+     FROM dispatches d
+     JOIN dispatch_legs dl ON dl.dispatch_id=d.id AND dl.leg_type='outbound'
+     JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
+     WHERE d.id=ANY($1::int[]) GROUP BY d.id ORDER BY d.id`,
+    [[firstDispatchId,secondDispatchId]],
+  );
+  assert.deepEqual(finalPaperFees.rows.map((row) => [Number(row.id), Number(row.total_fee)]), [
+    [firstDispatchId, 185],
+    [secondDispatchId, 0],
+  ]);
 
   const paperDispatchIds = [
     await createDispatch('紙本共乘甲', '2026-12-24T08:00:00'),
@@ -608,6 +621,7 @@ test('create separate execution records for each trip and calculate editable per
   const createdPaperTrip = await request(app).get('/api/executions');
   const createdPaperLeg = createdPaperTrip.body.find((item) => Number(item.id) === Number(paperTrip.body.id)).legs[0];
   assert.ok(createdPaperLeg.dispatches.every((item) => item.transportFeeManual === false));
+  assert.ok(createdPaperLeg.dispatches.every((item) => item.transportFee == null));
 
   const paperRecords = paperDispatchIds.map((dispatchId) => ({
     dispatchId,
@@ -648,10 +662,11 @@ test('create separate execution records for each trip and calculate editable per
   const preservedPaperTrip = reloadedPaperTrips.body.find((item) => Number(item.id) === Number(paperTrip.body.id));
   const laterPaperRecord = reloadedPaperTrips.body.find((item) => Number(item.id) === Number(laterPaperTrip.body.id));
   const preservedManualFee = preservedPaperTrip.legs[0].dispatches.find((item) => Number(item.id) === paperDispatchIds[0]);
-  const laterEstimatedFee = laterPaperRecord.legs[0].dispatches[0];
+  const laterUnenteredFee = laterPaperRecord.legs[0].dispatches[0];
   assert.equal(Number(preservedManualFee.transportFee), 100);
   assert.equal(preservedManualFee.transportFeeManual, true);
-  assert.equal(laterEstimatedFee.transportFeeManual, false);
+  assert.equal(laterUnenteredFee.transportFeeManual, false);
+  assert.equal(laterUnenteredFee.transportFee, null);
 });
 
 test('creates and updates daily itineraries from the official workday calendar', async () => {
