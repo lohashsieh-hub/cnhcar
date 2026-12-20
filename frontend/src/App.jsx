@@ -289,6 +289,10 @@ function getOvertimeDispatchLabel(dispatch) {
 }
 async function downloadReportWorkbook(fileName, sheets) {
   const workbook = new ExcelJS.Workbook();
+  const reportStartClock = (row) => {
+    const value = String(row.tripTime || row.actualTripTime || row.startTime || '');
+    return value.match(/\d{1,2}:\d{2}/)?.[0] || '';
+  };
   sheets.forEach(({ title, columns, rows }) => {
     const sheet = workbook.addWorksheet(title.slice(0, 31), { views: [{ state: 'frozen', ySplit: 2 }] });
     sheet.columns = columns.map((column) => ({ key: column.key, width: column.width || 18, style: column.numFmt ? { numFmt: column.numFmt } : undefined }));
@@ -310,6 +314,8 @@ async function downloadReportWorkbook(fileName, sheets) {
     const sortedRows = [...rows].sort((first, second) => {
       const dateCompare = String(first.date || '').localeCompare(String(second.date || ''), 'en');
       if (dateCompare) return dateCompare;
+      const timeCompare = reportStartClock(first).localeCompare(reportStartClock(second), 'en', { numeric: true });
+      if (timeCompare) return timeCompare;
       const firstNo = first.dispatchNos || first.executionNo || '';
       const secondNo = second.dispatchNos || second.executionNo || '';
       return String(firstNo).localeCompare(String(secondNo), 'en', { numeric: true });
@@ -2347,7 +2353,7 @@ function App() {
     execution:['dispatchNos','unitNames','date','tripTime','category','names','clinic','reason','location','coPassenger1','coPassenger2','drivers','plates','mileage','fee','fuel','paperOvertime'],
     traffic:['dispatchNos','unitNames','date','tripTime','category','caseNos','names','clinic','coPassenger1','coPassenger2','fee'],
     overtime:['dispatchNos','unitNames','date','tripTime','category','caseNos','names','clinic','reason','location','drivers','hours','overtimeTimeRange'],
-    driver:['executionNo','drivers','date','startTime','dispatch1No','dispatch1CaseNos','dispatch1Names','dispatch1Clinic','dispatch1Reason','dispatch1Location','dispatch1Fee','dispatch2No','dispatch2CaseNos','dispatch2Names','dispatch2Clinic','dispatch2Reason','dispatch2Location','dispatch2Fee','mileage','paperOvertime'],
+    driver:['executionNo','drivers','date','tripTime','dispatch1No','dispatch1CaseNos','dispatch1Names','dispatch1Clinic','dispatch1Reason','dispatch1Location','dispatch1Fee','dispatch2No','dispatch2CaseNos','dispatch2Names','dispatch2Clinic','dispatch2Reason','dispatch2Location','dispatch2Fee','mileage','paperOvertime'],
   }).map(([name,keys])=>[name,keys.map((key)=>({header:reportLabels[key],key}))]));
   const reportSections = [
     { key: 'execution', title: '派車單執行總表', rows: reportRowsFor('execution'), columns: reportColumns.execution, summaryKeys: ['executionNo', 'unitNames', 'date', 'names', 'drivers', 'plates', 'mileage'], description: '查看已完成派車的執行資料。' },

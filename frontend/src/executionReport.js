@@ -49,7 +49,7 @@ export const reportExportColumns = {
     { header: '執行單號', key: 'executionNo' },
     { header: '駕駛', key: 'drivers' },
     { header: '用車日期', key: 'date' },
-    { header: '起始時間', key: 'startTime' },
+    { header: '起訖時間', key: 'tripTime' },
     { header: '派車單1', key: 'dispatch1No' },
     { header: '案號', key: 'dispatch1CaseNos' },
     { header: '住民', key: 'dispatch1Names' },
