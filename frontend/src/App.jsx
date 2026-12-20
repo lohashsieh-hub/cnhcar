@@ -45,7 +45,7 @@ import {
   parseTaipeiInstant,
   selectCalendarDispatches,
 } from './dispatchCalendar.js';
-import { shouldShowExecutionCreateCandidate } from './executionCandidates.js';
+import { getCarpoolDispatchCandidates, shouldShowExecutionCreateCandidate } from './executionCandidates.js';
 import { applyDriverReportMileage, buildDispatchOrderReportRows, buildDriverReportRows, deduplicateSharedLegMileages, getDispatchLocationDetails, getOvertimeDispatchDetail, getReportExportColumns, getReportExportRows, getSharedLegMileageGroup, getSharedLegMileageRepresentatives, mergeDispatchOrderReportRows, reportExportColumns } from './executionReport.js';
 import { sortMedicalInstitutions } from './medicalInstitutionSort.js';
 import SessionTimeout from './SessionTimeout.jsx';
@@ -641,13 +641,11 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
   const executionDate = getTaipeiDocumentDateTime(leg.scheduledStartTime).date;
   const executionSlotNo = Number(linkedDispatches[0]?.executionSlotNo || 1);
   const linkedDispatchIds = new Set(linkedDispatches.map((dispatch) => Number(dispatch.id || dispatch.dispatchId)));
-  const carpoolCandidates = (dispatchCandidates || []).filter((dispatch) => (
-    !hideCarpoolAndFee
-    && !dispatch.dailyItineraryType
-    && dispatch.scheduledDate === executionDate
-    && dispatch.nextExecutionSlot === executionSlotNo
-    && !linkedDispatchIds.has(Number(dispatch.dispatchId))
-  ));
+  const carpoolCandidates = hideCarpoolAndFee ? [] : getCarpoolDispatchCandidates(dispatchCandidates || [], {
+    executionDate,
+    executionSlotNo,
+    linkedDispatchIds,
+  });
   const selectedCarpoolDispatch = carpoolCandidates.find((dispatch) =>
     String(dispatch.dispatchId) === selectedCarpoolDispatchId);
   useEffect(() => {
@@ -1983,7 +1981,7 @@ function App() {
     Number(dispatch.requestId) === Number(request.id)
     || (dispatch.legs || []).some((leg) => (leg.requests || []).some((linked) => linked.requestNo === request.requestNo))
   )?.vehicleType || '';
-  const executionCreateCandidates = dispatches
+  const executionDispatchCandidates = dispatches
     .flatMap((dispatch) => {
       const legs = dispatch.legs || [];
       const outboundLeg = legs.find((leg) => leg.legType === 'outbound') || legs[0];
@@ -2025,10 +2023,10 @@ function App() {
         destination: outboundLeg.destination || '',
       }];
     })
-    .filter(shouldShowExecutionCreateCandidate)
     .filter((dispatch) => Boolean(dispatch.scheduledDate))
     .sort((first, second) => first.scheduledDate.localeCompare(second.scheduledDate)
       || String(first.requestNo).localeCompare(String(second.requestNo), 'zh-TW'));
+  const executionCreateCandidates = executionDispatchCandidates.filter(shouldShowExecutionCreateCandidate);
   const selectedExecutionPrimaryDispatch = executionCreateCandidates.find((dispatch) =>
     String(dispatch.dispatchId) === executionCreateForm.dispatchId);
   const filteredExecutions = executions.filter((execution) => {
@@ -3320,7 +3318,7 @@ function App() {
               </section>}
               {selectedExecution ? (
                 <div className="execution-detail-view">
-                  <ExecutionPaperDetail execution={selectedExecution} vehicles={vehicles} persons={persons} dispatchCandidates={executionCreateCandidates} canAddCarpool={canOperateFleet} canComplete={canExecuteTrips && ['assigned', 'in_progress'].includes(selectedExecution.status)} canVoid={canOperateFleet && (
+                  <ExecutionPaperDetail execution={selectedExecution} vehicles={vehicles} persons={persons} dispatchCandidates={executionDispatchCandidates} canAddCarpool={canOperateFleet} canComplete={canExecuteTrips && ['assigned', 'in_progress'].includes(selectedExecution.status)} canVoid={canOperateFleet && (
                     selectedExecution.status === 'assigned'
                     || ((selectedExecution.legs || []).some((leg) => Number(leg.slotNo) === 2) && ['in_progress', 'completed'].includes(selectedExecution.status))
                   )} onCancel={() => { setExecutionDetailId(null); setDispatchError(''); setDispatchSuccess(''); }} onVoid={() => cancelExecution(selectedExecution)} onReopen={() => reopenExecution(selectedExecution)} onSaved={async (_record, action) => { await loadData({ quiet: true }); if (action === 'complete') setDispatchSuccess('\u57f7\u884c單已完成結案'); }} />
