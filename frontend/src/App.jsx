@@ -639,12 +639,13 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
     ['official_business', 'daycare'].includes(request.requestCategory || request.request_category)));
   const hideCarpoolAndFee = isDailyItinerary || isNoCarpoolCategory;
   const executionDate = getTaipeiDocumentDateTime(leg.scheduledStartTime).date;
+  const executionSlotNo = Number(linkedDispatches[0]?.executionSlotNo || 1);
   const linkedDispatchIds = new Set(linkedDispatches.map((dispatch) => Number(dispatch.id || dispatch.dispatchId)));
   const carpoolCandidates = (dispatchCandidates || []).filter((dispatch) => (
     !hideCarpoolAndFee
     && !dispatch.dailyItineraryType
     && dispatch.scheduledDate === executionDate
-    && dispatch.nextExecutionSlot != null
+    && dispatch.nextExecutionSlot === executionSlotNo
     && !linkedDispatchIds.has(Number(dispatch.dispatchId))
   ));
   const selectedCarpoolDispatch = carpoolCandidates.find((dispatch) =>
@@ -707,7 +708,10 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
       const response = await fetch(`/api/executions/${execution.id}/dispatches`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dispatchId: Number(selectedCarpoolDispatch.dispatchId) }),
+        body: JSON.stringify({
+          dispatchId: Number(selectedCarpoolDispatch.dispatchId),
+          executionSlotNo,
+        }),
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.message || '加入共乘派車單失敗，請稍後再試。');
@@ -817,6 +821,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
           </label>
           {selectedCarpoolDispatch && <div className="execution-carpool-preview">
             <strong>{selectedCarpoolDispatch.requestNo}</strong>
+            <span>加入後會建立此派車單的執行單號 {executionSlotNo} 並關聯本趟；未搭乘本趟的派車單請勿加入。</span>
             <span>共乘住民：{selectedCarpoolDispatch.residentNames.join('、') || '未提供'}</span>
             <span>{[
               selectedCarpoolDispatch.subject && selectedCarpoolDispatch.subject !== selectedCarpoolDispatch.residentNames.join('、')
@@ -826,7 +831,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
             {(Number(selectedCarpoolDispatch.vehicleId) !== Number(leg.vehicleId)
               || Number(selectedCarpoolDispatch.driverId) !== Number(leg.driverPersonId)) && <span>此派車單原安排的車輛或駕駛不同，請確認本趟實際資料。</span>}
             <button className="primary-action" type="button" disabled={addingCarpool || saving} onClick={addCarpoolDispatch}>
-              {addingCarpool ? '加入中…' : '加入本趟共乘'}
+              {addingCarpool ? '加入中…' : `關聯執行單號 ${executionSlotNo}`}
             </button>
           </div>}
           {carpoolCandidates.length === 0 && <p className="mileage-context">目前沒有可加入的同日派車單。</p>}

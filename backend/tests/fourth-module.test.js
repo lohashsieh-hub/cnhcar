@@ -342,7 +342,7 @@ test('create separate execution records for each trip and calculate editable per
   });
   assert.equal(vehicleRes.status, 201, JSON.stringify(vehicleRes.body));
 
-  const createDispatch = async (residentName, startTime) => {
+  const createDispatch = async (residentName, startTime, includeReturn = true) => {
     const date = startTime.slice(0, 10);
     const requestRes = await request(app).post('/api/requests').send({
       createdByPersonId: driverRes.body.id,
@@ -360,7 +360,9 @@ test('create separate execution records for each trip and calculate editable per
       destination: '醫療院所',
       legs: [
         { legType: 'outbound', startTime, endTime: `${date}T09:00:00`, departureLocation: '中心', destination: '醫療院所' },
-        { legType: 'return', startTime: `${date}T15:00:00`, endTime: `${date}T16:00:00`, departureLocation: '醫療院所', destination: '中心' },
+        ...(includeReturn ? [
+          { legType: 'return', startTime: `${date}T15:00:00`, endTime: `${date}T16:00:00`, departureLocation: '醫療院所', destination: '中心' },
+        ] : []),
       ],
       passengerCount: 1,
     });
@@ -373,7 +375,8 @@ test('create separate execution records for each trip and calculate editable per
     return Number(dispatch.rows[0].id);
   };
   const firstDispatchId = await createDispatch('蔣金葉', '2026-12-23T08:00:00');
-  const secondDispatchId = await createDispatch('李白', '2026-12-23T08:15:00');
+  const secondDispatchId = await createDispatch('李白', '2026-12-23T08:15:00', false);
+  const thirdDispatchId = await createDispatch('林慧', '2026-12-23T08:30:00', false);
   const vehicleId = Number(vehicleRes.body.id);
   const driverId = Number(driverRes.body.id);
 
@@ -403,6 +406,20 @@ test('create separate execution records for each trip and calculate editable per
   assert.equal(firstTripCarpool.status, 201, JSON.stringify(firstTripCarpool.body));
   firstTrip = { body: firstTripCarpool.body };
   assert.deepEqual(firstTrip.body.legs[0].dispatches.map((item) => item.executionSlotNo), [1, 1]);
+  const mismatchedCarpoolSlot = await request(app).post(`/api/executions/${firstTrip.body.id}/dispatches`).send({
+    dispatchId: thirdDispatchId,
+    executionSlotNo: 2,
+  });
+  assert.equal(mismatchedCarpoolSlot.status, 409);
+  assert.equal(mismatchedCarpoolSlot.body.message, '共乘派車單必須關聯相同的執行單號。');
+  const thirdDispatchSlotCount = await query(
+    `SELECT COUNT(*)::int AS total
+     FROM execution_leg_dispatches eld
+     JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+     WHERE dl.dispatch_id=$1 AND eld.active=TRUE`,
+    [thirdDispatchId],
+  );
+  assert.equal(thirdDispatchSlotCount.rows[0].total, 0);
   const duplicateCarpool = await request(app).post(`/api/executions/${firstTrip.body.id}/dispatches`).send({
     dispatchId: secondDispatchId,
   });
@@ -449,6 +466,11 @@ test('create separate execution records for each trip and calculate editable per
     { dispatchId: secondDispatchId, baseTransportFee: 200, transportFeeOverride: '', fuelLiters: '', mileageOwner: true },
   ], 70000, 70007, '08:00-09:00');
   assert.equal(firstCompleted.status, 200, JSON.stringify(firstCompleted.body));
+  const secondDispatchCompletedAfterFirstTrip = await query(
+    'SELECT dispatch_status FROM dispatches WHERE id=$1',
+    [secondDispatchId],
+  );
+  assert.equal(secondDispatchCompletedAfterFirstTrip.rows[0].dispatch_status, 'completed');
 
   const duplicateSlot = await request(app).post('/api/executions').send({
     tripDispatchIds: [firstDispatchId],
@@ -460,6 +482,16 @@ test('create separate execution records for each trip and calculate editable per
   assert.equal(duplicateSlot.status, 400);
   assert.match(duplicateSlot.body.message, /執行單號 1 已建立/);
 
+  const mismatchedTripSlots = await request(app).post('/api/executions').send({
+    tripDispatchIds: [firstDispatchId, thirdDispatchId],
+    primaryDispatchId: firstDispatchId,
+    executionSlotNo: 2,
+    vehicleId,
+    driverPersonId: driverId,
+  });
+  assert.equal(mismatchedTripSlots.status, 400);
+  assert.equal(mismatchedTripSlots.body.message, '同一趟共乘的派車單必須建立相同的執行單號 2，請先建立各自前一筆執行單。');
+
   const secondTrip = await request(app).post('/api/executions').send({
     tripDispatchIds: [firstDispatchId],
     primaryDispatchId: firstDispatchId,
@@ -470,10 +502,31 @@ test('create separate execution records for each trip and calculate editable per
   assert.equal(secondTrip.status, 201, JSON.stringify(secondTrip.body));
   assert.notEqual(secondTrip.body.id, firstTrip.body.id);
   assert.equal(secondTrip.body.legs[0].dispatches[0].executionSlotNo, 2);
+  const dispatchStatusesAfterCreatingSecondTrip = await query(
+    'SELECT id,dispatch_status FROM dispatches WHERE id=ANY($1::int[]) ORDER BY id',
+    [[firstDispatchId, secondDispatchId]],
+  );
+  assert.deepEqual(dispatchStatusesAfterCreatingSecondTrip.rows.map((row) => row.dispatch_status), ['assigned', 'completed']);
+  const oneTripDispatchSlots = await query(
+    `SELECT eld.slot_no
+     FROM execution_leg_dispatches eld
+     JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+    JOIN execution_legs el ON el.id=eld.execution_leg_id
+    JOIN executions e ON e.id=el.execution_id
+     WHERE dl.dispatch_id=$1 AND eld.active=TRUE AND e.status<>'cancelled'
+     ORDER BY eld.slot_no`,
+    [secondDispatchId],
+  );
+  assert.deepEqual(oneTripDispatchSlots.rows.map((row) => Number(row.slot_no)), [1]);
   const secondCompleted = await completeTrip(secondTrip, [
     { dispatchId: firstDispatchId, baseTransportFee: 200, transportFeeOverride: '', fuelLiters: 4.5, mileageOwner: true },
   ], 70100, 70110, '14:00-15:00');
   assert.equal(secondCompleted.status, 200, JSON.stringify(secondCompleted.body));
+  const statusesAfterBothTrips = await query(
+    'SELECT id,dispatch_status FROM dispatches WHERE id=ANY($1::int[]) ORDER BY id',
+    [[firstDispatchId, secondDispatchId]],
+  );
+  assert.deepEqual(statusesAfterBothTrips.rows.map((row) => row.dispatch_status), ['completed', 'completed']);
 
   const firstTripDetails = await request(app).get('/api/executions');
   const firstRecord = firstTripDetails.body.find((item) => Number(item.id) === Number(firstTrip.body.id));

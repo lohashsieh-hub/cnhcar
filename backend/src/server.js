@@ -2280,9 +2280,9 @@ async function recalculateDispatchTransportFees(client, dispatchIds) {
 async function refreshDispatchExecutionStatus(client, dispatchId) {
   const result = await client.query(`SELECT COUNT(DISTINCT e.id)::int AS total,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed')::int AS completed,
-      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=1)::int AS primary_completed,
-      COUNT(DISTINCT e.id) FILTER (WHERE el.slot_no=2)::int AS secondary_total,
-      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=2)::int AS secondary_completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND eld.slot_no=1)::int AS primary_completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE eld.slot_no=2)::int AS secondary_total,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND eld.slot_no=2)::int AS secondary_completed,
       BOOL_OR(e.status='in_progress') AS in_progress
     FROM dispatch_legs dl
     JOIN execution_leg_dispatches eld ON eld.dispatch_leg_id=dl.id AND eld.active=TRUE
@@ -2303,9 +2303,9 @@ async function refreshDispatchExecutionStatus(client, dispatchId) {
 async function refreshRequestExecutionStatus(client, requestId) {
   const result = await client.query(`SELECT COUNT(DISTINCT e.id)::int AS total,
       COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed')::int AS completed,
-      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=1)::int AS primary_completed,
-      COUNT(DISTINCT e.id) FILTER (WHERE el.slot_no=2)::int AS secondary_total,
-      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND el.slot_no=2)::int AS secondary_completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND eld.slot_no=1)::int AS primary_completed,
+      COUNT(DISTINCT e.id) FILTER (WHERE eld.slot_no=2)::int AS secondary_total,
+      COUNT(DISTINCT e.id) FILTER (WHERE e.status='completed' AND eld.slot_no=2)::int AS secondary_completed,
       BOOL_OR(e.status='in_progress') AS in_progress
     FROM travel_request_legs trl
     JOIN dispatch_leg_requests dlr ON dlr.travel_request_leg_id=trl.id
@@ -2325,8 +2325,12 @@ async function refreshRequestExecutionStatus(client, requestId) {
 app.post('/api/executions/:id/dispatches', requireRoles('admin','administrative_admin','dispatcher','driver'), async (req,res) => {
   const executionId = Number(req.params.id);
   const dispatchId = Number(req.body?.dispatchId);
+  const requestedExecutionSlot = req.body?.executionSlotNo == null ? null : Number(req.body.executionSlotNo);
   if (!Number.isInteger(executionId) || executionId < 1 || !Number.isInteger(dispatchId) || dispatchId < 1) {
     return res.status(400).json({ message: '執行單與派車單編號必須是有效數字。' });
+  }
+  if (requestedExecutionSlot != null && ![1, 2].includes(requestedExecutionSlot)) {
+    return res.status(400).json({ message: '執行單號僅能選擇 1 或 2。' });
   }
   const client = await pool.connect();
   try {
@@ -2356,7 +2360,7 @@ app.post('/api/executions/:id/dispatches', requireRoles('admin','administrative_
       return res.status(404).json({ message: '找不到所選派車單。' });
     }
     const linkedDispatches = await client.query(
-      `SELECT eld.dispatch_leg_id,dl.dispatch_id,r.daily_itinerary_type,
+      `SELECT eld.dispatch_leg_id,eld.slot_no,dl.dispatch_id,r.daily_itinerary_type,
          to_char(dl.scheduled_start_time::date,'YYYY-MM-DD') AS scheduled_date
        FROM execution_leg_dispatches eld
        JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id AND dl.leg_type='outbound'
@@ -2369,6 +2373,13 @@ app.post('/api/executions/:id/dispatches', requireRoles('admin','administrative_
     if (!linkedDispatches.rows.length) {
       await client.query('ROLLBACK');
       return res.status(409).json({ message: '執行單目前沒有有效的主要派車單，無法新增共乘。' });
+    }
+    const executionSlotNo = Number(linkedDispatches.rows[0].slot_no);
+    if (![1, 2].includes(executionSlotNo)
+      || linkedDispatches.rows.some((row) => Number(row.slot_no) !== executionSlotNo)
+      || (requestedExecutionSlot != null && requestedExecutionSlot !== executionSlotNo)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ message: '共乘派車單必須關聯相同的執行單號。' });
     }
     if (linkedDispatches.rows.some((row) => row.daily_itinerary_type)) {
       await client.query('ROLLBACK');
@@ -2419,17 +2430,25 @@ app.post('/api/executions/:id/dispatches', requireRoles('admin','administrative_
       [targetDispatch.dispatch_leg_id],
     );
     const occupiedSlots = new Set((occupiedSlotResult.rows[0].execution_slots || []).map(Number));
-    const slotNo = [1, 2].find((candidate) => !occupiedSlots.has(candidate));
-    if (!slotNo) {
+    if (occupiedSlots.has(executionSlotNo)) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ message: '此派車單的執行單號 1、2 都已建立，無法再加入共乘。' });
+      return res.status(409).json({ message: `此派車單的執行單號 ${executionSlotNo} 已建立，無法重複關聯。` });
+    }
+    const nextExecutionSlot = [1, 2].find((candidate) => !occupiedSlots.has(candidate));
+    if (nextExecutionSlot !== executionSlotNo) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        message: nextExecutionSlot
+          ? `此派車單目前應建立執行單號 ${nextExecutionSlot}，不能直接關聯為 ${executionSlotNo}。`
+          : '此派車單的執行單號 1、2 都已建立，無法再加入共乘。',
+      });
     }
     await client.query(
       `INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id,slot_no,active)
        VALUES ($1,$2,$3,TRUE)
        ON CONFLICT (execution_leg_id,dispatch_leg_id)
        DO UPDATE SET slot_no=EXCLUDED.slot_no,active=TRUE`,
-      [executionLeg.id,targetDispatch.dispatch_leg_id,slotNo],
+      [executionLeg.id,targetDispatch.dispatch_leg_id,executionSlotNo],
     );
     await client.query(
       `UPDATE execution_legs
@@ -3190,6 +3209,10 @@ app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispa
       if (details.rows.some((row) => getNextExecutionSlot(row) == null)) {
         throw new Error('所選派車單的執行單號都已建立完成，請重新選擇共乘派車單。');
       }
+      const tripExecutionSlot = requestedExecutionSlot ?? primaryNextSlot;
+      if (details.rows.some((row) => getNextExecutionSlot(row) !== tripExecutionSlot)) {
+        throw new Error(`同一趟共乘的派車單必須建立相同的執行單號 ${tripExecutionSlot}，請先建立各自前一筆執行單。`);
+      }
       if (new Set(details.rows.map((row) => row.scheduled_date)).size !== 1) throw new Error('同一趟共乘只能選擇相同用車日期的派車單。');
       const vehicle = await client.query("SELECT id,seats FROM vehicles WHERE id=$1 AND status='available'", [Number(vehicleId)]);
       if (!vehicle.rows[0]) throw new Error('所選車輛目前不可用，請重新選擇車輛。');
@@ -3224,12 +3247,9 @@ app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispa
       );
       const requestIds = new Set();
       for (const dispatch of details.rows) {
-        const slotNo = Number(dispatch.id) === primaryDispatchId && requestedExecutionSlot != null
-          ? requestedExecutionSlot
-          : getNextExecutionSlot(dispatch);
         await client.query(
           'INSERT INTO execution_leg_dispatches (execution_leg_id,dispatch_leg_id,slot_no) VALUES ($1,$2,$3)',
-          [createdLeg.rows[0].id,Number(dispatch.dispatch_leg_id),slotNo],
+          [createdLeg.rows[0].id,Number(dispatch.dispatch_leg_id),tripExecutionSlot],
         );
         const linkedRequests = await client.query(
           `SELECT DISTINCT trl.request_id FROM dispatch_leg_requests x
