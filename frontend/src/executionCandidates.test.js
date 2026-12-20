@@ -26,34 +26,33 @@ test('hides a dispatch after both execution slots are complete', () => {
   }), false);
 });
 
-test('allows a completed first-trip dispatch as a carpool candidate for the second trip', () => {
+test('allows a completed first-trip dispatch as a same-day carpool candidate', () => {
   const completedFirstTrip = {
     dispatchId: 10,
     dailyItineraryType: null,
     scheduledDate: '2026-12-20',
-    nextExecutionSlot: 2,
+    availableExecutionSlots: [2],
+    dispatchStatus: 'completed',
     executionLinks: [{ slotNo: 1, status: 'completed' }],
   };
 
   assert.deepEqual(getCarpoolDispatchCandidates([completedFirstTrip], {
     executionDate: '2026-12-20',
-    executionSlotNo: 2,
     linkedDispatchIds: new Set(),
   }), [completedFirstTrip]);
 });
 
-test('limits carpool candidates to same-day unlinked dispatches with the matching next slot', () => {
+test('limits carpool candidates to same-day unlinked dispatches with a free execution slot', () => {
   const dispatches = [
-    { dispatchId: 1, scheduledDate: '2026-12-20', nextExecutionSlot: 2 },
-    { dispatchId: 2, scheduledDate: '2026-12-21', nextExecutionSlot: 2 },
-    { dispatchId: 3, scheduledDate: '2026-12-20', nextExecutionSlot: 1 },
-    { dispatchId: 4, scheduledDate: '2026-12-20', nextExecutionSlot: 2, dailyItineraryType: 'pickup' },
-    { dispatchId: 5, scheduledDate: '2026-12-20', nextExecutionSlot: 2 },
+    { dispatchId: 1, scheduledDate: '2026-12-20', availableExecutionSlots: [1] },
+    { dispatchId: 2, scheduledDate: '2026-12-21', availableExecutionSlots: [2] },
+    { dispatchId: 3, scheduledDate: '2026-12-20', availableExecutionSlots: [2], dailyItineraryType: 'pickup' },
+    { dispatchId: 4, scheduledDate: '2026-12-20', availableExecutionSlots: [] },
+    { dispatchId: 5, scheduledDate: '2026-12-20', availableExecutionSlots: [2] },
   ];
 
   assert.deepEqual(getCarpoolDispatchCandidates(dispatches, {
     executionDate: '2026-12-20',
-    executionSlotNo: 2,
     linkedDispatchIds: new Set([5]),
   }).map((dispatch) => dispatch.dispatchId), [1]);
 });

@@ -9,11 +9,11 @@ export function shouldShowExecutionCreateCandidate({ executionCount, maxExecutio
   return true;
 }
 
-export function getCarpoolDispatchCandidates(dispatches, { executionDate, executionSlotNo, linkedDispatchIds }) {
+export function getCarpoolDispatchCandidates(dispatches, { executionDate, linkedDispatchIds }) {
   return dispatches.filter((dispatch) => (
     !dispatch.dailyItineraryType
     && dispatch.scheduledDate === executionDate
-    && Number(dispatch.nextExecutionSlot) === Number(executionSlotNo)
+    && dispatch.availableExecutionSlots.length > 0
     && !linkedDispatchIds.has(Number(dispatch.dispatchId))
   ));
 }

@@ -408,6 +408,7 @@ test('create separate execution records and preserve each paper fee per dispatch
   assert.equal(firstTrip.body.legs[0].dispatches.length, 1);
   const firstTripCarpool = await request(app).post(`/api/executions/${firstTrip.body.id}/dispatches`).send({
     dispatchId: secondDispatchId,
+    executionSlotNo: 1,
   });
   assert.equal(firstTripCarpool.status, 201, JSON.stringify(firstTripCarpool.body));
   firstTrip = { body: firstTripCarpool.body };
@@ -417,7 +418,7 @@ test('create separate execution records and preserve each paper fee per dispatch
     executionSlotNo: 2,
   });
   assert.equal(mismatchedCarpoolSlot.status, 409);
-  assert.equal(mismatchedCarpoolSlot.body.message, '共乘派車單必須關聯相同的執行單號。');
+  assert.equal(mismatchedCarpoolSlot.body.message, '此派車單需依序建立執行單號 1，不能直接關聯為 2。');
   const thirdDispatchSlotCount = await query(
     `SELECT COUNT(*)::int AS total
      FROM execution_leg_dispatches eld
@@ -497,7 +498,7 @@ test('create separate execution records and preserve each paper fee per dispatch
   assert.equal(mismatchedTripSlots.status, 400);
   assert.equal(mismatchedTripSlots.body.message, '同一趟共乘的派車單必須建立相同的執行單號 2，請先建立各自前一筆執行單。');
 
-  const secondTrip = await request(app).post('/api/executions').send({
+  let secondTrip = await request(app).post('/api/executions').send({
     tripDispatchIds: [firstDispatchId],
     primaryDispatchId: firstDispatchId,
     executionSlotNo: 2,
@@ -507,11 +508,23 @@ test('create separate execution records and preserve each paper fee per dispatch
   assert.equal(secondTrip.status, 201, JSON.stringify(secondTrip.body));
   assert.notEqual(secondTrip.body.id, firstTrip.body.id);
   assert.equal(secondTrip.body.legs[0].dispatches[0].executionSlotNo, 2);
+  const secondTripCarpool = await request(app).post(`/api/executions/${secondTrip.body.id}/dispatches`).send({
+    dispatchId: thirdDispatchId,
+    executionSlotNo: 1,
+  });
+  assert.equal(secondTripCarpool.status, 201, JSON.stringify(secondTripCarpool.body));
+  const completedDispatchSecondTripCarpool = await request(app).post(`/api/executions/${secondTrip.body.id}/dispatches`).send({
+    dispatchId: secondDispatchId,
+    executionSlotNo: 2,
+  });
+  assert.equal(completedDispatchSecondTripCarpool.status, 201, JSON.stringify(completedDispatchSecondTripCarpool.body));
+  secondTrip = { body: completedDispatchSecondTripCarpool.body };
+  assert.deepEqual(secondTrip.body.legs[0].dispatches.map((item) => item.executionSlotNo), [2, 2, 1]);
   const dispatchStatusesAfterCreatingSecondTrip = await query(
     'SELECT id,dispatch_status FROM dispatches WHERE id=ANY($1::int[]) ORDER BY id',
     [[firstDispatchId, secondDispatchId]],
   );
-  assert.deepEqual(dispatchStatusesAfterCreatingSecondTrip.rows.map((row) => row.dispatch_status), ['assigned', 'completed']);
+  assert.deepEqual(dispatchStatusesAfterCreatingSecondTrip.rows.map((row) => row.dispatch_status), ['assigned', 'assigned']);
   const oneTripDispatchSlots = await query(
     `SELECT eld.slot_no
      FROM execution_leg_dispatches eld
@@ -522,9 +535,11 @@ test('create separate execution records and preserve each paper fee per dispatch
      ORDER BY eld.slot_no`,
     [secondDispatchId],
   );
-  assert.deepEqual(oneTripDispatchSlots.rows.map((row) => Number(row.slot_no)), [1]);
+  assert.deepEqual(oneTripDispatchSlots.rows.map((row) => Number(row.slot_no)), [1, 2]);
   const secondCompleted = await completeTrip(secondTrip, [
     { dispatchId: firstDispatchId, transportFee: 125, fuelLiters: 4.5, mileageOwner: true },
+    { dispatchId: secondDispatchId, transportFee: 20, fuelLiters: '', mileageOwner: false },
+    { dispatchId: thirdDispatchId, transportFee: 0, fuelLiters: '', mileageOwner: false },
   ], 70100, 70110, '14:00-15:00');
   assert.equal(secondCompleted.status, 200, JSON.stringify(secondCompleted.body));
   const statusesAfterBothTrips = await query(
@@ -538,12 +553,19 @@ test('create separate execution records and preserve each paper fee per dispatch
   const secondRecord = firstTripDetails.body.find((item) => Number(item.id) === Number(secondTrip.body.id));
   const firstDispatchRow = firstRecord.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId);
   const secondDispatchRow = firstRecord.legs[0].dispatches.find((item) => Number(item.id) === secondDispatchId);
-  const secondTripDispatchRow = secondRecord.legs[0].dispatches[0];
+  const secondTripDispatchRow = secondRecord.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId);
+  const secondTripCompletedDispatchRow = secondRecord.legs[0].dispatches.find((item) => Number(item.id) === secondDispatchId);
+  const secondTripCarpoolDispatchRow = secondRecord.legs[0].dispatches.find((item) => Number(item.id) === thirdDispatchId);
   assert.equal(Number(firstDispatchRow.transportFee), 50);
   assert.equal(Number(secondDispatchRow.transportFee), 0);
   assert.equal(firstDispatchRow.mileage, null);
   assert.equal(secondDispatchRow.mileage, 7);
   assert.equal(secondTripDispatchRow.mileage, 10);
+  assert.equal(Number(secondTripDispatchRow.transportFee), 125);
+  assert.equal(secondTripCompletedDispatchRow.executionSlotNo, 2);
+  assert.equal(Number(secondTripCompletedDispatchRow.transportFee), 20);
+  assert.equal(secondTripCarpoolDispatchRow.executionSlotNo, 1);
+  assert.equal(Number(secondTripCarpoolDispatchRow.transportFee), 0);
   assert.equal(Number(secondTripDispatchRow.fuelLiters), 4.5);
 
   const shareLegIds = [Number(firstTrip.body.legs[0].id), Number(secondTrip.body.legs[0].id)].sort((first, second) => first - second);
@@ -561,7 +583,7 @@ test('create separate execution records and preserve each paper fee per dispatch
   );
   assert.deepEqual(savedFees.rows.map((row) => [Number(row.id), Number(row.total_fee)]), [
     [firstDispatchId, 175],
-    [secondDispatchId, 0],
+    [secondDispatchId, 20],
   ]);
 
   const updatedSecondTripFee = await request(app).put(`/api/executions/${secondTrip.body.id}/paper-record`).send({
@@ -573,12 +595,21 @@ test('create separate execution records and preserve each paper fee per dispatch
       actualTime: '14:00-15:00',
       startMileage: 70100,
       endMileage: 70110,
-      dispatchRecords: [{
-        dispatchId: firstDispatchId,
-        transportFee: 135,
-        fuelLiters: 4.5,
-        mileageOwner: true,
-      }],
+      dispatchRecords: [
+        {
+          dispatchId: firstDispatchId,
+          transportFee: 135,
+          fuelLiters: 4.5,
+          mileageOwner: true,
+        },
+        {
+          dispatchId: secondDispatchId,
+          transportFee: 20,
+          fuelLiters: '',
+          mileageOwner: false,
+        },
+        { dispatchId: thirdDispatchId, transportFee: 0, fuelLiters: '', mileageOwner: false },
+      ],
     }],
   });
   assert.equal(updatedSecondTripFee.status, 200, JSON.stringify(updatedSecondTripFee.body));
@@ -586,7 +617,9 @@ test('create separate execution records and preserve each paper fee per dispatch
   const updatedFirstTrip = updatedExecutions.body.find((item) => Number(item.id) === Number(firstTrip.body.id));
   const updatedSecondTrip = updatedExecutions.body.find((item) => Number(item.id) === Number(secondTrip.body.id));
   assert.equal(Number(updatedFirstTrip.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId).transportFee), 50);
-  assert.equal(Number(updatedSecondTrip.legs[0].dispatches[0].transportFee), 135);
+  assert.equal(Number(updatedSecondTrip.legs[0].dispatches.find((item) => Number(item.id) === firstDispatchId).transportFee), 135);
+  assert.equal(Number(updatedSecondTrip.legs[0].dispatches.find((item) => Number(item.id) === secondDispatchId).transportFee), 20);
+  assert.equal(Number(updatedSecondTrip.legs[0].dispatches.find((item) => Number(item.id) === thirdDispatchId).transportFee), 0);
   assert.equal(updatedFirstTrip.legs[0].sharedExecutions[0].relationType, 'pickup');
   assert.equal(Number(updatedFirstTrip.legs[0].sharedExecutions[0].mileageRepresentativeLegId), Number(firstTrip.body.legs[0].id));
   const finalPaperFees = await query(
@@ -599,7 +632,7 @@ test('create separate execution records and preserve each paper fee per dispatch
   );
   assert.deepEqual(finalPaperFees.rows.map((row) => [Number(row.id), Number(row.total_fee)]), [
     [firstDispatchId, 185],
-    [secondDispatchId, 0],
+    [secondDispatchId, 20],
   ]);
 
   const paperDispatchIds = [

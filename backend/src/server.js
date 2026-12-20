@@ -2318,12 +2318,9 @@ app.post('/api/executions/:id/dispatches', requireRoles('admin','administrative_
       await client.query('ROLLBACK');
       return res.status(409).json({ message: '執行單目前沒有有效的主要派車單，無法新增共乘。' });
     }
-    const executionSlotNo = Number(linkedDispatches.rows[0].slot_no);
-    if (![1, 2].includes(executionSlotNo)
-      || linkedDispatches.rows.some((row) => Number(row.slot_no) !== executionSlotNo)
-      || (requestedExecutionSlot != null && requestedExecutionSlot !== executionSlotNo)) {
+    if (linkedDispatches.rows.some((row) => ![1, 2].includes(Number(row.slot_no)))) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ message: '共乘派車單必須關聯相同的執行單號。' });
+      return res.status(409).json({ message: '本趟已有無效的派車單執行單號，無法新增共乘。' });
     }
     if (linkedDispatches.rows.some((row) => row.daily_itinerary_type)) {
       await client.query('ROLLBACK');
@@ -2374,16 +2371,21 @@ app.post('/api/executions/:id/dispatches', requireRoles('admin','administrative_
       [targetDispatch.dispatch_leg_id],
     );
     const occupiedSlots = new Set((occupiedSlotResult.rows[0].execution_slots || []).map(Number));
+    const nextExecutionSlot = [1, 2].find((candidate) => !occupiedSlots.has(candidate));
+    const executionSlotNo = requestedExecutionSlot == null ? nextExecutionSlot : requestedExecutionSlot;
+    if (!executionSlotNo) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ message: '此派車單的執行單號 1、2 都已建立，無法再加入共乘。' });
+    }
     if (occupiedSlots.has(executionSlotNo)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ message: `此派車單的執行單號 ${executionSlotNo} 已建立，無法重複關聯。` });
     }
-    const nextExecutionSlot = [1, 2].find((candidate) => !occupiedSlots.has(candidate));
     if (nextExecutionSlot !== executionSlotNo) {
       await client.query('ROLLBACK');
       return res.status(409).json({
         message: nextExecutionSlot
-          ? `此派車單目前應建立執行單號 ${nextExecutionSlot}，不能直接關聯為 ${executionSlotNo}。`
+          ? `此派車單需依序建立執行單號 ${nextExecutionSlot}，不能直接關聯為 ${executionSlotNo}。`
           : '此派車單的執行單號 1、2 都已建立，無法再加入共乘。',
       });
     }
