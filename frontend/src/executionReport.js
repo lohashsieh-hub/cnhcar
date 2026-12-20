@@ -114,12 +114,26 @@ export function getSharedLegMileageRepresentatives(executions) {
   }
 
   const minimumCompletedLegByGroup = new Map();
+  const representativeByGroup = new Map();
+  const completedLegIds = new Set();
   for (const execution of executions) {
     if (execution.status !== 'completed') continue;
     for (const leg of execution.legs || []) {
+      completedLegIds.add(Number(leg.id));
       const group = find(leg.id);
       const current = minimumCompletedLegByGroup.get(group);
       if (current == null || Number(leg.id) < current) minimumCompletedLegByGroup.set(group, Number(leg.id));
+    }
+  }
+  for (const execution of executions) {
+    if (execution.status !== 'completed') continue;
+    for (const leg of execution.legs || []) {
+      for (const shared of leg.sharedExecutions || []) {
+        const representativeId = Number(shared.mileageRepresentativeLegId);
+        if (completedLegIds.has(representativeId)) {
+          representativeByGroup.set(find(leg.id), representativeId);
+        }
+      }
     }
   }
 
@@ -127,7 +141,8 @@ export function getSharedLegMileageRepresentatives(executions) {
   for (const execution of executions) {
     if (execution.status !== 'completed') continue;
     for (const leg of execution.legs || []) {
-      representatives.set(Number(leg.id), minimumCompletedLegByGroup.get(find(leg.id)));
+      const group = find(leg.id);
+      representatives.set(Number(leg.id), representativeByGroup.get(group) ?? minimumCompletedLegByGroup.get(group));
     }
   }
   return representatives;

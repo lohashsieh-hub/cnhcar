@@ -554,11 +554,18 @@ export async function initDb() {
       CREATE TABLE IF NOT EXISTS execution_leg_shares (
         execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,
         shared_execution_leg_id INTEGER NOT NULL REFERENCES execution_legs(id) ON DELETE CASCADE,
+        relation_type TEXT NOT NULL DEFAULT 'shared',
+        mileage_representative_leg_id INTEGER REFERENCES execution_legs(id),
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         PRIMARY KEY (execution_leg_id, shared_execution_leg_id),
         CHECK (execution_leg_id < shared_execution_leg_id)
       );
     `);
+    await client.query("ALTER TABLE execution_leg_shares ADD COLUMN IF NOT EXISTS relation_type TEXT NOT NULL DEFAULT 'shared'");
+    await client.query("UPDATE execution_leg_shares SET relation_type='shared' WHERE relation_type IS NULL OR relation_type=''");
+    await client.query("ALTER TABLE execution_leg_shares DROP CONSTRAINT IF EXISTS execution_leg_shares_relation_type_check");
+    await client.query("ALTER TABLE execution_leg_shares ADD CONSTRAINT execution_leg_shares_relation_type_check CHECK (relation_type IN ('shared','pickup'))");
+    await client.query('ALTER TABLE execution_leg_shares ADD COLUMN IF NOT EXISTS mileage_representative_leg_id INTEGER REFERENCES execution_legs(id)');
     await client.query('CREATE INDEX IF NOT EXISTS execution_leg_shares_shared_idx ON execution_leg_shares(shared_execution_leg_id)');
     await client.query(`
       UPDATE driver_overtime_records o

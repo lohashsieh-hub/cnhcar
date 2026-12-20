@@ -2131,6 +2131,7 @@ async function getExecutionRecord(executionId) {
         'sharedExecutions',(SELECT COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
           'executionId',shared_e.id,'executionNo',shared_e.execution_no,'status',shared_e.status,'slotNo',shared_el.slot_no,
           'sharedExecutionLegId',shared_el.id,'dispatchNo',shared_r.request_no,
+          'relationType',share_link.relation_type,'mileageRepresentativeLegId',share_link.mileage_representative_leg_id,
           'residentNames',(SELECT COALESCE(jsonb_agg(residents.resident_name),'[]'::jsonb) FROM (
             SELECT DISTINCT BTRIM(shared_request.resident_name) AS resident_name
             FROM execution_leg_dispatches shared_resident_link
@@ -2675,9 +2676,14 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
         }
       }
       const assignmentConfirmed=Boolean(values.vehicleId || values.driverPersonId || leg.actual_assignment_confirmed);
-      const sharedExecutionLegIds=values.sharedExecutionLegIds;
-      if(sharedExecutionLegIds!=null&&(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length)){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
-      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedExecutionLegIds:(sharedExecutionLegIds||[]).map(Number),dispatchRecords,mileageDispatchLegId,fuelDispatchLegId,hasFeeInputs,usesDirectDispatchValues});
+      const sharedRelation=leg.sharedLegRelation && typeof leg.sharedLegRelation==='object' ? leg.sharedLegRelation : null;
+      const sharedExecutionLegIds=sharedRelation
+        ? (Array.isArray(sharedRelation.legIds)?sharedRelation.legIds:[])
+        : (values.sharedExecutionLegIds||[]);
+      if(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
+      const relationType=sharedRelation?.relationType;
+      if(relationType!=null&&!['shared','pickup'].includes(relationType)){await client.query('ROLLBACK');return res.status(400).json({message:'關聯類型格式錯誤。'});}
+      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedExecutionLegIds:sharedExecutionLegIds.map(Number),sharedRelationType:relationType||'shared',sharedMileageRepresentativeLegId:sharedRelation?.mileageRepresentativeLegId?Number(sharedRelation.mileageRepresentativeLegId):null,dispatchRecords,mileageDispatchLegId,fuelDispatchLegId,hasFeeInputs,usesDirectDispatchValues});
     }
     if (mileageOwnerCount > 1 || fuelRecordCount > 1) {
       await client.query('ROLLBACK'); return res.status(400).json({ message: '同一張執行單的里程與加油資料各只能歸屬一張派車單。' });
@@ -2722,17 +2728,17 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
           );
         }
       }
-      const vehicleType=value.vehicleType;
-      if(vehicleType==='復康巴士'){
+      {
         const targets=value.sharedExecutionLegIds.filter((id)=>id!==Number(leg.id));
-        if(targets.length){
-          const sourceDispatchIds=(await client.query('SELECT DISTINCT dl.dispatch_id FROM execution_leg_dispatches eld JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE eld.execution_leg_id=$1 AND eld.active=TRUE',[leg.id])).rows.map((row)=>Number(row.dispatch_id));
-          const eligible=await client.query(`SELECT el.id,array_agg(DISTINCT dl.dispatch_id) AS dispatch_ids FROM execution_legs el JOIN vehicles v ON v.id=el.vehicle_id JOIN executions e ON e.id=el.execution_id JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id WHERE el.id=ANY($1::int[]) AND v.vehicle_type='復康巴士' AND e.status IN ('assigned','in_progress') GROUP BY el.id`,[targets]);
-          if(eligible.rows.length!==new Set(targets).size||eligible.rows.some((row)=>(row.dispatch_ids||[]).some((id)=>sourceDispatchIds.includes(Number(id))))){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯僅能選擇其他派車單的復康巴士執行紀錄。'});}
-        }
         await client.query('DELETE FROM execution_leg_shares WHERE execution_leg_id=$1 OR shared_execution_leg_id=$1',[leg.id]);
-        for(const targetId of targets){const pair=Number(leg.id)<targetId?[Number(leg.id),targetId]:[targetId,Number(leg.id)];await client.query('INSERT INTO execution_leg_shares(execution_leg_id,shared_execution_leg_id) VALUES($1,$2) ON CONFLICT DO NOTHING',pair);}
-      } else await client.query('DELETE FROM execution_leg_shares WHERE execution_leg_id=$1 OR shared_execution_leg_id=$1',[leg.id]);
+        for(const targetId of targets){
+          const pair=Number(leg.id)<targetId?[Number(leg.id),targetId]:[targetId,Number(leg.id)];
+          const representative=value.sharedMileageRepresentativeLegId && [Number(leg.id),targetId].includes(value.sharedMileageRepresentativeLegId)
+            ? value.sharedMileageRepresentativeLegId : Number(leg.id);
+          await client.query('INSERT INTO execution_leg_shares(execution_leg_id,shared_execution_leg_id,relation_type,mileage_representative_leg_id) VALUES($1,$2,$3,$4) ON CONFLICT (execution_leg_id,shared_execution_leg_id) DO UPDATE SET relation_type=EXCLUDED.relation_type,mileage_representative_leg_id=EXCLUDED.mileage_representative_leg_id',
+            [pair[0],pair[1],value.sharedRelationType,representative]);
+        }
+      }
     }
     if (dispatchFeeInputsById.size) {
       const dispatchIds = [...dispatchFeeInputsById.keys()];
