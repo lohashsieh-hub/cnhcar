@@ -1,6 +1,10 @@
 export function shouldShowExecutionCreateCandidate({ executionCount, maxExecutionCount, executionLinks }) {
-  return !(executionCount >= maxExecutionCount
-    && executionCount > 0
-    && executionLinks.length > 0
-    && executionLinks.every((link) => link.status === 'completed'));
+  if (!executionCount || !executionLinks.length) return true;
+
+  const primary = executionLinks.find((link) => Number(link.slotNo) === 1);
+  const secondary = executionLinks.find((link) => Number(link.slotNo) === 2);
+  if (primary?.status === 'completed' && !secondary) return false;
+  if (primary?.status === 'completed' && secondary?.status === 'completed') return false;
+  if (maxExecutionCount === 1 && primary?.status === 'completed') return false;
+  return true;
 }
