@@ -74,7 +74,6 @@ install_host_ops() {
 CNHCAR_HOST_MODE=managed
 APP_REPO_DIR=$APP_REPO_DIR
 APP_ENV_FILE=$APP_ENV_FILE
-STATE_DIR=/var/lib/cnhcar-manager
 BACKUP_DIR=$BACKUP_DIR
 CNHCAR_HOST_OPS_SOCKET=/run/cnhcar-ops/ops.sock
 CNHCAR_BACKUP_GROUP_ID=2000

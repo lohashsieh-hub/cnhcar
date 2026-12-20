@@ -14,7 +14,6 @@ fail() {
 
 PACKAGE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR=/opt/cnhcar-offline
-STATE_DIR=/var/lib/cnhcar-offline
 BACKUP_DIR=/var/backups/cnhcar-offline
 COMPOSE_FILE="$PACKAGE_DIR/compose.yml"
 METADATA_FILE="$PACKAGE_DIR/METADATA"
@@ -123,7 +122,7 @@ else
 fi
 APP_URL="$APP_ORIGINS"
 install -d -m 0750 "$INSTALL_DIR"
-install -d -m 0750 /etc/cnhcar /usr/local/lib/cnhcar "$STATE_DIR"
+install -d -m 0750 /etc/cnhcar /usr/local/lib/cnhcar
 install -d -m 0770 -o root -g 2000 "$BACKUP_DIR"
 cp -a "$PACKAGE_DIR"/. "$INSTALL_DIR"/
 chmod 0600 "$INSTALL_DIR/METADATA" "$INSTALL_DIR/SHA256SUMS" "$INSTALL_DIR/master-data.sql"
@@ -139,15 +138,12 @@ DB_PASSWORD=$DB_PASSWORD
 SESSION_SECRET=$SESSION_SECRET
 EOF
 chmod 0600 "$INSTALL_DIR/.env"
-printf '%s\n' "$(cat /proc/sys/kernel/random/uuid)" > "$STATE_DIR/installation-id"
-chmod 0600 "$STATE_DIR/installation-id"
 install -m 0755 "$INSTALL_DIR/host-ops.py" /usr/local/lib/cnhcar/host-ops.py
 install -m 0644 "$INSTALL_DIR/host-ops.service" /etc/systemd/system/cnhcar-host-ops.service
 cat > /etc/cnhcar/host-ops.env <<EOF
 CNHCAR_HOST_MODE=offline
 APP_REPO_DIR=$INSTALL_DIR
 APP_ENV_FILE=$INSTALL_DIR/.env
-STATE_DIR=$STATE_DIR
 BACKUP_DIR=$BACKUP_DIR
 CNHCAR_HOST_OPS_SOCKET=/run/cnhcar-ops/ops.sock
 CNHCAR_BACKUP_GROUP_ID=2000

@@ -2856,12 +2856,12 @@ function App() {
             <div className="master-data-2-grid system-admin-entry-grid">
               <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup')}>
                 <span className="master-data-2-icon"><Archive size={22} /></span>
-                <span className="master-data-2-copy"><strong>備份功能</strong><span>建立、還原資料庫或系統備份。</span></span>
+                <span className="master-data-2-copy"><strong>資料庫備份與還原</strong><span>建立、上傳、下載及還原資料庫備份。</span></span>
                 <span className="master-data-2-meta">進入功能 <ChevronRight size={16} /></span>
               </button>
               <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup-list')}>
                 <span className="master-data-2-icon"><List size={22} /></span>
-                <span className="master-data-2-copy"><strong>備份清單</strong><span>下載、刪除並分頁瀏覽備份檔。</span></span>
+                <span className="master-data-2-copy"><strong>資料庫備份清單</strong><span>下載、刪除並分頁瀏覽資料庫備份。</span></span>
                 <span className="master-data-2-meta">查看清單 <ChevronRight size={16} /></span>
               </button>
               <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-reset')}>
@@ -2905,22 +2905,7 @@ function App() {
               </form>
             </section>
           )}
-          {activePage === 'system-backup' && isAdmin && (
-            <div className="master-data-2-grid system-admin-entry-grid">
-              <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup-create')}>
-                <span className="master-data-2-icon"><Archive size={22} /></span>
-                <span className="master-data-2-copy"><strong>備份入口</strong><span>建立系統或資料庫備份。</span></span>
-                <span className="master-data-2-meta">進入備份 <ChevronRight size={16} /></span>
-              </button>
-              <button className="master-data-2-card" type="button" onClick={() => setActivePage('system-backup-restore')}>
-                <span className="master-data-2-icon"><RefreshCw size={22} /></span>
-                <span className="master-data-2-copy"><strong>還原入口</strong><span>還原系統或資料庫備份。</span></span>
-                <span className="master-data-2-meta">進入還原 <ChevronRight size={16} /></span>
-              </button>
-            </div>
-          )}
-          {activePage === 'system-backup-create' && isAdmin && <><button className="master-data-2-back" type="button" onClick={() => setActivePage('system-backup')}><ChevronLeft size={16} />返回備份功能</button><SystemAdminBackups section="create" /></>}
-          {activePage === 'system-backup-restore' && isAdmin && <><button className="master-data-2-back" type="button" onClick={() => setActivePage('system-backup')}><ChevronLeft size={16} />返回備份功能</button><SystemAdminBackups section="restore" /></>}
+          {activePage === 'system-backup' && isAdmin && <SystemAdminBackups />}
           {activePage === 'system-backup-list' && isAdmin && <SystemAdminBackups section="list" />}
           {activePage === 'driver-leave' && (
             <section className="content-panel booking-panel">

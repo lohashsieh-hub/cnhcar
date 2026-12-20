@@ -2,7 +2,6 @@
 import datetime
 import fcntl
 import hashlib
-import hmac
 import http.server
 import json
 import logging
@@ -15,13 +14,11 @@ import socketserver
 import stat
 import subprocess
 import sys
-import tarfile
-import tempfile
 import threading
 import time
 import uuid
-import secrets
 from contextlib import contextmanager
+from urllib.parse import unquote
 
 
 MODE = os.environ.get("CNHCAR_HOST_MODE", "managed")
@@ -31,22 +28,15 @@ APP_DIR = pathlib.Path(os.environ.get(
 ENV_FILE = pathlib.Path(os.environ.get(
     "APP_ENV_FILE", "/var/lib/cnhcar-manager/app.env" if MODE == "managed" else "/opt/cnhcar-offline/.env"
 ))
-STATE_DIR = pathlib.Path(os.environ.get(
-    "STATE_DIR", "/var/lib/cnhcar-manager" if MODE == "managed" else "/var/lib/cnhcar-offline"
-))
 BACKUP_DIR = pathlib.Path(os.environ.get(
     "BACKUP_DIR", "/var/backups/cnhcar" if MODE == "managed" else "/var/backups/cnhcar-offline"
 ))
-SYSTEM_BACKUP_DIR = BACKUP_DIR / "system"
 PROJECT = "cnhcar" if MODE == "managed" else "cnhcar_offline"
 COMPOSE_FILE = APP_DIR / "deploy" / "compose.yml" if MODE == "managed" else APP_DIR / "compose.yml"
-INSTALLATION_ID_FILE = STATE_DIR / "installation-id"
-BACKUP_SIGNING_KEY_FILE = STATE_DIR / "backup-signing-key"
 SOCKET_PATH = os.environ.get("CNHCAR_HOST_OPS_SOCKET", "/run/cnhcar-ops/ops.sock")
 BACKUP_GROUP_ID = int(os.environ.get("CNHCAR_BACKUP_GROUP_ID", "2000"))
 FILENAME_PATTERN = re.compile(r"^cnhcar-\d{8}T(?:\d{6}|\d{12})Z\.dump$")
-SYSTEM_PATTERN = re.compile(r"^cnhcar-system-[0-9TZ]+\.enc$")
-RAW_SYSTEM_PATTERN = re.compile(r"^\.system-[A-Za-z0-9-]+\.tar\.gz$")
+MAX_DATABASE_BACKUP_BYTES = 10 * 1024 * 1024 * 1024
 AUDIT_FILE = BACKUP_DIR / "operations.jsonl"
 LOCK_FILE = pathlib.Path("/run/lock/cnhcar-maintenance.lock")
 
@@ -122,47 +112,6 @@ def ensure_storage():
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(BACKUP_DIR, 0o2750)
     os.chown(BACKUP_DIR, 0, BACKUP_GROUP_ID)
-    SYSTEM_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(SYSTEM_BACKUP_DIR, 0o2770)
-    os.chown(SYSTEM_BACKUP_DIR, 0, BACKUP_GROUP_ID)
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    if not INSTALLATION_ID_FILE.is_file():
-        temp = INSTALLATION_ID_FILE.with_suffix(".tmp")
-        temp.write_text(str(uuid.uuid4()) + "\n", encoding="ascii")
-        os.chmod(temp, 0o600)
-        os.replace(temp, INSTALLATION_ID_FILE)
-    os.chown(INSTALLATION_ID_FILE, 0, BACKUP_GROUP_ID)
-    if not BACKUP_SIGNING_KEY_FILE.exists():
-        try:
-            descriptor = os.open(
-                BACKUP_SIGNING_KEY_FILE,
-                os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
-                0o600,
-            )
-        except FileExistsError:
-            pass
-        else:
-            with os.fdopen(descriptor, "wb") as key_file:
-                key_file.write(secrets.token_bytes(32))
-                key_file.flush()
-                os.fsync(key_file.fileno())
-
-
-def signing_key():
-    info = BACKUP_SIGNING_KEY_FILE.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
-        fail("系統備份簽章金鑰權限不安全。", 500)
-    if info.st_size != 32:
-        fail("系統備份簽章金鑰格式無效。", 500)
-    return BACKUP_SIGNING_KEY_FILE.read_bytes()
-
-
-def file_sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def actor_name(value):
@@ -199,17 +148,9 @@ def format_backup(path):
     }
 
 
-def list_backups(kind):
-    if kind == "database":
-        directory = BACKUP_DIR
-        pattern = FILENAME_PATTERN
-    elif kind == "system":
-        directory = SYSTEM_BACKUP_DIR
-        pattern = SYSTEM_PATTERN
-    else:
-        fail("備份類型無效。")
+def list_backups():
     return sorted(
-        (format_backup(path) for path in directory.iterdir() if pattern.fullmatch(path.name)
+        (format_backup(path) for path in BACKUP_DIR.iterdir() if FILENAME_PATTERN.fullmatch(path.name)
          and path.is_file() and not path.is_symlink()),
         key=lambda item: item["filename"],
         reverse=True,
@@ -235,6 +176,82 @@ def create_database_backup(actor):
         raise
     audit("database-backup", actor, destination.name)
     return format_backup(destination)
+
+
+def validate_full_database_dump(path):
+    with path.open("rb") as dump:
+        result = subprocess.run(
+            ["docker", "compose", "--project-name", PROJECT, "--env-file", str(ENV_FILE),
+             "-f", str(COMPOSE_FILE), "exec", "-T", "db", "pg_restore", "--list"],
+            stdin=dump,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=300,
+            check=False,
+        )
+    if result.returncode:
+        fail("檔案不是有效的 PostgreSQL custom-format dump，或資料庫服務無法驗證。")
+    entries = [
+        line for line in result.stdout.decode("utf-8", "replace").splitlines()
+        if re.match(r"^\d+;\s", line)
+    ]
+    table_definitions = [line for line in entries if re.search(r"\sTABLE public \S+", line)]
+    table_data = [line for line in entries if re.search(r"\sTABLE DATA public \S+", line)]
+    if len(table_definitions) <= 5 or not table_data:
+        fail("只接受完整資料庫 dump；僅含基礎資料表資料的 dump 不能用於完整還原。")
+
+
+def upload_database_backup(handler, actor):
+    content_type = handler.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/octet-stream":
+        handler.close_connection = True
+        fail("上傳內容格式無效。", 415)
+    try:
+        content_length = int(handler.headers.get("Content-Length", ""))
+    except ValueError:
+        handler.close_connection = True
+        fail("上傳檔案大小無效。")
+    if content_length <= 0:
+        handler.close_connection = True
+        fail("上傳檔案不可為空。")
+    if content_length > MAX_DATABASE_BACKUP_BYTES:
+        handler.close_connection = True
+        fail("資料庫備份檔不可大於 10 GB。", 413)
+
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    destination = BACKUP_DIR / f"cnhcar-{timestamp}.dump"
+    temporary = BACKUP_DIR / f".{destination.name}.{uuid.uuid4().hex}.upload"
+    digest = hashlib.sha256()
+    remaining = content_length
+    try:
+        with temporary.open("xb") as output:
+            while remaining:
+                chunk = handler.rfile.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    handler.close_connection = True
+                    fail("資料庫備份上傳中斷。")
+                output.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+
+        if temporary.stat().st_size != content_length:
+            fail("上傳檔案大小與要求內容不一致。")
+        validate_full_database_dump(temporary)
+        os.chmod(temporary, 0o640)
+        os.chown(temporary, 0, BACKUP_GROUP_ID)
+        if destination.exists():
+            fail("無法建立唯一的資料庫備份檔名，請重試。", 409)
+        os.link(temporary, destination)
+        temporary.unlink()
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        audit("database-backup-upload", actor, destination.name, "failed")
+        raise
+
+    audit("database-backup-upload", actor, destination.name)
+    return {**format_backup(destination), "sha256": digest.hexdigest()}
 
 
 def restore_database(filename, confirmation, actor):
@@ -362,191 +379,9 @@ def system_version():
     return run(["git", "-C", str(APP_DIR), "rev-parse", "--short", "HEAD"], check=False).stdout.decode("ascii", "replace").strip() or "unknown"
 
 
-def image_names():
-    result = compose(["config", "--images"])
-    names = sorted(set(line.strip() for line in result.stdout.decode("utf-8").splitlines() if line.strip()))
-    if not names:
-        fail("找不到目前系統使用的程式映像。", 500)
-    for name in names:
-        run(["docker", "image", "inspect", name])
-    return names
-
-
-def create_system_archive(actor):
-    ensure_storage()
-    temp_root = pathlib.Path(tempfile.mkdtemp(prefix=".system-work-", dir=SYSTEM_BACKUP_DIR))
-    archive_path = SYSTEM_BACKUP_DIR / f".system-{uuid.uuid4().hex}.tar.gz"
-    try:
-        compose_copy = temp_root / "compose.yml"
-        shutil.copyfile(COMPOSE_FILE, compose_copy)
-        config_copy = temp_root / "config.env"
-        shutil.copyfile(ENV_FILE, config_copy)
-        os.chmod(config_copy, 0o600)
-        installation_id = INSTALLATION_ID_FILE.read_text(encoding="ascii").strip()
-        images = image_names()
-        image_archive = temp_root / "images.tar"
-        run(["docker", "image", "save", "-o", str(image_archive), *images], timeout=3600)
-        manifest = {
-            "format": 1,
-            "mode": MODE,
-            "installationId": installation_id,
-            "version": system_version(),
-            "images": images,
-            "sha256": {
-                "compose.yml": file_sha256(compose_copy),
-                "config.env": file_sha256(config_copy),
-                "images.tar": file_sha256(image_archive),
-            },
-            "createdAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        }
-        signature = hmac.new(
-            signing_key(),
-            json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        manifest["signature"] = signature
-        (temp_root / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False) + "\n", encoding="utf-8")
-        with tarfile.open(archive_path, "w:gz") as archive:
-            for name in ("manifest.json", "compose.yml", "config.env", "images.tar"):
-                archive.add(temp_root / name, arcname=name)
-        os.chmod(archive_path, 0o640)
-        os.chown(archive_path, 0, BACKUP_GROUP_ID)
-    except Exception:
-        archive_path.unlink(missing_ok=True)
-        audit("system-backup", actor, "", "failed")
-        raise
-    finally:
-        shutil.rmtree(temp_root, ignore_errors=True)
-    return {"filename": archive_path.name}
-
-
-def read_safe_archive(path):
-    allowed = {"manifest.json", "compose.yml", "config.env", "images.tar"}
-    extracted = pathlib.Path(tempfile.mkdtemp(prefix=".system-restore-", dir=SYSTEM_BACKUP_DIR))
-    try:
-        with tarfile.open(path, "r:gz") as archive:
-            members = archive.getmembers()
-            if len(members) != len(allowed) or {member.name for member in members} != allowed:
-                fail("系統備份內容不完整或格式不支援。")
-            for member in members:
-                if not member.isfile() or member.name not in allowed or member.size > 20 * 1024 * 1024 * 1024:
-                    fail("系統備份內容不安全或超過大小限制。")
-                source = archive.extractfile(member)
-                if source is None:
-                    fail("無法讀取系統備份內容。")
-                destination = extracted / member.name
-                with destination.open("xb") as output:
-                    shutil.copyfileobj(source, output)
-        manifest = json.loads((extracted / "manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("format") != 1 or manifest.get("mode") != MODE:
-            fail("這份系統備份不適用於目前的安裝類型。")
-        installation_id = INSTALLATION_ID_FILE.read_text(encoding="ascii").strip()
-        if manifest.get("installationId") != installation_id:
-            fail("這份系統備份來自另一套安裝，為避免覆蓋錯誤系統，已停止還原。")
-        if not isinstance(manifest.get("images"), list) or not manifest["images"]:
-            fail("系統備份缺少程式映像資料。")
-        signature = manifest.get("signature")
-        unsigned_manifest = {key: value for key, value in manifest.items() if key != "signature"}
-        expected = hmac.new(
-            signing_key(),
-            json.dumps(unsigned_manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
-            fail("系統備份簽章驗證失敗，檔案可能已被更動。")
-        hashes = manifest.get("sha256", {})
-        for name in ("compose.yml", "config.env", "images.tar"):
-            if hashes.get(name) != file_sha256(extracted / name):
-                fail("系統備份檔案校驗失敗，檔案可能已損壞。")
-        return extracted, manifest
-    except Exception:
-        shutil.rmtree(extracted, ignore_errors=True)
-        raise
-
-
-def write_env_preserving_database(backup_env, current_env):
-    current_values = {}
-    for line in current_env.read_text(encoding="utf-8").splitlines():
-        if "=" in line and not line.lstrip().startswith("#"):
-            key, value = line.split("=", 1)
-            current_values[key] = value
-    lines = []
-    seen = set()
-    for line in backup_env.read_text(encoding="utf-8").splitlines():
-        if "=" not in line or line.lstrip().startswith("#"):
-            lines.append(line)
-            continue
-        key, _value = line.split("=", 1)
-        if key in ("DB_PASSWORD", "DATABASE_URL") and key in current_values:
-            value = current_values[key]
-            if key == "DATABASE_URL" and "DB_PASSWORD" in current_values:
-                value = f"postgresql://postgres:{current_values['DB_PASSWORD']}@db:5432/cnhcar"
-            lines.append(f"{key}={value}")
-        else:
-            lines.append(line)
-        seen.add(key)
-    for key in ("DB_PASSWORD", "DATABASE_URL"):
-        if key not in seen and key in current_values:
-            value = current_values[key]
-            if key == "DATABASE_URL" and "DB_PASSWORD" in current_values:
-                value = f"postgresql://postgres:{current_values['DB_PASSWORD']}@db:5432/cnhcar"
-            lines.append(f"{key}={value}")
-    return "\n".join(lines) + "\n"
-
-
-def apply_system_archive(archive_path):
-    extracted, manifest = read_safe_archive(archive_path)
-    staged_compose = APP_DIR / f".compose.restore-{uuid.uuid4().hex}.yml"
-    staged_env = ENV_FILE.with_name(f".{ENV_FILE.name}.restore-{uuid.uuid4().hex}")
-    current_compose = COMPOSE_FILE.read_bytes()
-    current_env = ENV_FILE.read_bytes()
-    current_compose_path = APP_DIR / f".compose.rollback-{uuid.uuid4().hex}.yml"
-    current_env_path = ENV_FILE.with_name(f".{ENV_FILE.name}.rollback-{uuid.uuid4().hex}")
-    try:
-        run(["docker", "image", "load", "-i", str(extracted / "images.tar")], timeout=3600)
-        staged_compose.write_bytes((extracted / "compose.yml").read_bytes())
-        staged_env.write_text(
-            write_env_preserving_database(extracted / "config.env", ENV_FILE),
-            encoding="utf-8",
-        )
-        os.chmod(staged_env, 0o600)
-        current_compose_path.write_bytes(current_compose)
-        current_env_path.write_bytes(current_env)
-        os.chmod(current_env_path, 0o600)
-
-        compose(["stop", "web", "api"])
-        os.replace(staged_compose, COMPOSE_FILE)
-        os.replace(staged_env, ENV_FILE)
-        start_app_services(start_database=False, use_existing_images=True)
-    except Exception:
-        logging.exception("System restore failed; attempting to restore the previous application")
-        try:
-            compose(["stop", "web", "api"])
-            os.replace(current_compose_path, COMPOSE_FILE)
-            os.replace(current_env_path, ENV_FILE)
-            start_app_services(start_database=False)
-        except Exception:
-            logging.exception("Automatic system recovery failed")
-            raise OperationError("系統還原失敗，且自動復原未成功；請聯絡主機管理員。", 500)
-        raise OperationError("系統還原失敗；已自動恢復操作前的程式與設定。", 500)
-    finally:
-        staged_compose.unlink(missing_ok=True)
-        staged_env.unlink(missing_ok=True)
-        current_compose_path.unlink(missing_ok=True)
-        current_env_path.unlink(missing_ok=True)
-        shutil.rmtree(extracted, ignore_errors=True)
-    return manifest
-
-
 def remove_backup(filename):
     if FILENAME_PATTERN.fullmatch(filename or ""):
         path = BACKUP_DIR / filename
-        if path.is_file() and not path.is_symlink():
-            path.unlink()
-            return True
-        return False
-    if SYSTEM_PATTERN.fullmatch(filename or ""):
-        path = SYSTEM_BACKUP_DIR / filename
         if path.is_file() and not path.is_symlink():
             path.unlink()
             return True
@@ -590,12 +425,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(200, {
                     "mode": MODE,
                     "version": system_version(),
-                    "installationId": INSTALLATION_ID_FILE.read_text(encoding="ascii").strip(),
                 })
             elif self.path == "/backups/database":
-                self.send_json(200, {"backups": list_backups("database")})
-            elif self.path == "/backups/system":
-                self.send_json(200, {"backups": list_backups("system")})
+                self.send_json(200, {"backups": list_backups()})
             elif self.path == "/audit":
                 entries = []
                 if AUDIT_FILE.is_file():
@@ -616,6 +448,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             ensure_storage()
+            if self.path == "/backups/database/upload":
+                actor = actor_name(unquote(self.headers.get("X-CNHCAR-Actor", "")))
+                with exclusive_operation():
+                    result = upload_database_backup(self, actor)
+                self.send_json(201, result)
+                return
             body = self.read_json()
             actor = actor_name(body.get("actor"))
             if self.path == "/backups/database":
@@ -641,31 +479,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     name=f"db-restore-{operation_id[:8]}",
                     daemon=True,
                 ).start()
-            elif self.path == "/backups/system/archive":
-                with exclusive_operation():
-                    result = create_system_archive(actor)
-                self.send_json(201, result)
-            elif self.path == "/backups/system/restore":
-                filename = body.get("filename", "")
-                rollback = body.get("rollbackFilename", "")
-                if not RAW_SYSTEM_PATTERN.fullmatch(filename) or not RAW_SYSTEM_PATTERN.fullmatch(rollback):
-                    fail("系統備份檔名無效。")
-                source = SYSTEM_BACKUP_DIR / filename
-                rollback_path = SYSTEM_BACKUP_DIR / rollback
-                if (not source.is_file() or source.is_symlink()
-                        or not rollback_path.is_file() or rollback_path.is_symlink()):
-                    fail("找不到系統備份檔。", 404)
-                operation_id = uuid.uuid4().hex
-                audit("system-restore", actor, pathlib.Path(filename).name, "started")
-                lock_context = exclusive_operation()
-                lock_context.__enter__()
-                self.send_json(202, {"operationId": operation_id})
-                threading.Thread(
-                    target=self.run_system_restore,
-                    args=(source, rollback_path, actor, operation_id, lock_context),
-                    name=f"system-restore-{operation_id[:8]}",
-                    daemon=True,
-                ).start()
             elif self.path == "/backups/delete":
                 filename = body.get("filename", "")
                 with exclusive_operation():
@@ -676,7 +489,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 action = body.get("action", "")
                 result = body.get("result", "success")
                 filename = body.get("filename", "")
-                if action not in ("system-backup", "system-restore", "database-restore", "backup-delete"):
+                if action not in ("database-backup-upload", "database-restore", "backup-delete"):
                     fail("操作紀錄類型無效。")
                 if len(str(filename)) > 180 or any(ord(char) < 32 for char in str(filename)):
                     fail("操作紀錄檔名無效。")
@@ -697,25 +510,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             logging.exception("Queued database restore failed")
         finally:
             lock_context.__exit__(None, None, None)
-
-    def run_system_restore(self, source, rollback_path, actor, operation_id, lock_context):
-        try:
-            manifest = apply_system_archive(source)
-            audit("system-restore", actor, source.name, f"success:{manifest.get('version', '')}")
-        except Exception:
-            logging.exception("System restore failed; restoring the pre-restore snapshot")
-            try:
-                apply_system_archive(rollback_path)
-            except Exception:
-                logging.exception("System recovery snapshot could not be restored")
-                audit("system-restore", actor, source.name, "failed-recovery-required")
-            else:
-                audit("system-restore", actor, source.name, "failed-recovered")
-        finally:
-            source.unlink(missing_ok=True)
-            rollback_path.unlink(missing_ok=True)
-            lock_context.__exit__(None, None, None)
-
 
 def main():
     ensure_storage()

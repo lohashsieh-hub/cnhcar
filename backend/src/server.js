@@ -22,13 +22,13 @@ import {
 import { getOfficialCalendarResource, parseOfficialCalendarCsv } from './workdayCalendar.js';
 import {
   createDatabaseBackup,
-  createSystemBackup,
   deleteAdminBackup,
   getAdminBackupPath,
   listAdminBackups,
   listAdminOperations,
   restoreDatabaseBackup,
-  restoreSystemBackup,
+  uploadDatabaseBackup,
+  validateDatabaseBackupUploadSize,
 } from './systemBackups.js';
 
 export const app = express();
@@ -904,6 +904,23 @@ app.post('/api/admin/backups/database', requireRoles('admin'), async (req, res) 
   }
 });
 
+app.post('/api/admin/backups/database/upload', requireRoles('admin'), async (req, res) => {
+  if (!req.is('application/octet-stream')) {
+    req.resume();
+    return res.status(415).json({ message: '請上傳 PostgreSQL 資料庫 dump 檔案。' });
+  }
+  try {
+    validateDatabaseBackupUploadSize(req.headers['content-length']);
+    req.setTimeout(30 * 60 * 1000);
+    res.status(201).json(await uploadDatabaseBackup(
+      req, req.headers['content-length'], req.authUser.username,
+    ));
+  } catch (error) {
+    console.error('[admin database backup upload] failed:', error);
+    res.status(error.statusCode || 500).json({ message: error.message || '資料庫備份上傳失敗。' });
+  }
+});
+
 app.post('/api/admin/backups/database/restore', requireRoles('admin'), async (req, res) => {
   try {
     const result = await restoreDatabaseBackup(
@@ -913,27 +930,6 @@ app.post('/api/admin/backups/database/restore', requireRoles('admin'), async (re
   } catch (error) {
     console.error('[admin database restore] failed:', error);
     res.status(error.statusCode || 400).json({ message: error.message || '資料庫還原失敗。' });
-  }
-});
-
-app.post('/api/admin/backups/system', requireRoles('admin'), async (req, res) => {
-  try {
-    res.status(201).json(await createSystemBackup(req.body?.passphrase, req.authUser.username));
-  } catch (error) {
-    console.error('[admin system backup] failed:', error);
-    res.status(error.statusCode || 400).json({ message: error.message || '系統備份失敗。' });
-  }
-});
-
-app.post('/api/admin/backups/system/restore', requireRoles('admin'), async (req, res) => {
-  try {
-    const result = await restoreSystemBackup(
-      req.body?.filename, req.body?.passphrase, req.body?.confirmation, req.authUser.username,
-    );
-    res.status(202).json(result);
-  } catch (error) {
-    console.error('[admin system restore] failed:', error);
-    res.status(error.statusCode || 400).json({ message: error.message || '系統還原失敗。' });
   }
 });
 
@@ -3876,9 +3872,10 @@ if (process.env.NODE_ENV !== 'test' && process.env.AUTO_START !== 'false') {
   const initializeDatabase = process.env.DB_INIT_ON_START !== 'false' ? initDb() : Promise.resolve();
   initializeDatabase
     .then(() => {
-      app.listen(PORT, () => {
+      const server = app.listen(PORT, () => {
         console.log(`API listening on http://localhost:${PORT}`);
       });
+      server.requestTimeout = 30 * 60 * 1000;
     })
     .catch((error) => {
       console.error('Failed to initialize database:', error);
@@ -3888,9 +3885,11 @@ if (process.env.NODE_ENV !== 'test' && process.env.AUTO_START !== 'false') {
 
 export async function startServer() {
   if (process.env.DB_INIT_ON_START !== 'false') await initDb();
-  return app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`API listening on http://localhost:${PORT}`);
   });
+  server.requestTimeout = 30 * 60 * 1000;
+  return server;
 }
 
 export async function stopServer(server) {
