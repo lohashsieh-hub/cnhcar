@@ -170,8 +170,12 @@ Invoke-CheckedCommand -Executable 'docker' -Arguments @('info', '--format', '{{.
 $outputPath = [System.IO.Path]::GetFullPath($OutputDirectory)
 $archiveName = "cnhcar-offline-$offlineVersion-ubuntu-24.04-amd64.tar.gz"
 $archivePath = Join-Path $outputPath $archiveName
+$deliveryChecksumPath = Join-Path $outputPath 'DELIVERY-SHA256.txt'
 if (Test-Path -LiteralPath $archivePath) {
     throw "Refusing to overwrite existing package: $archivePath"
+}
+if (Test-Path -LiteralPath $deliveryChecksumPath) {
+    throw "Refusing to overwrite existing delivery checksum manifest: $deliveryChecksumPath"
 }
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
 
@@ -307,7 +311,14 @@ try {
     }
     $finalPath = Join-Path $outputPath $archiveName
     Move-Item -LiteralPath $stagedArchive -Destination $finalPath
+    $archiveHash = (Get-FileHash -LiteralPath $finalPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllLines(
+        $deliveryChecksumPath,
+        @("$archiveHash  $archiveName"),
+        [System.Text.Encoding]::ASCII
+    )
     Write-Host "Created $finalPath"
+    Write-Host "Created $deliveryChecksumPath"
     Write-Host "Release tag: $ReleaseTag"
     Write-Host "Source commit: $tagCommit"
     Write-Host "Offline package version: $offlineVersion"

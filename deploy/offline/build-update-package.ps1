@@ -54,6 +54,10 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path (Join-Path $PSScriptRoot 'artifacts\updates') ("{0}-to-{1}-{2}" -f $SourceOfflineVersion, $OfflineVersion, (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }
 $outputPath = [IO.Path]::GetFullPath($OutputDirectory)
+$deliveryChecksumPath = Join-Path $outputPath 'DELIVERY-SHA256.txt'
+if (Test-Path -LiteralPath $deliveryChecksumPath) {
+    throw "Refusing to overwrite existing delivery checksum manifest: $deliveryChecksumPath"
+}
 $archiveName = "cnhcar-update-$SourceOfflineVersion-to-$OfflineVersion.tar.gz"
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
 
@@ -100,8 +104,16 @@ try {
     }
     [IO.File]::WriteAllLines((Join-Path $bundleDirectory 'SHA256SUMS'), $checksumLines, (New-Object Text.UTF8Encoding($false)))
     Invoke-CheckedCommand -Executable 'tar' -Arguments @('-czf',$stagedArchive,'-C',$workRoot,'bundle')
-    Move-Item -LiteralPath $stagedArchive -Destination (Join-Path $outputPath $archiveName)
-    Write-Host "Created $(Join-Path $outputPath $archiveName)"
+    $finalPath = Join-Path $outputPath $archiveName
+    Move-Item -LiteralPath $stagedArchive -Destination $finalPath
+    $archiveHash = (Get-FileHash -LiteralPath $finalPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllLines(
+        $deliveryChecksumPath,
+        @("$archiveHash  $archiveName"),
+        [System.Text.Encoding]::ASCII
+    )
+    Write-Host "Created $finalPath"
+    Write-Host "Created $deliveryChecksumPath"
     Write-Host "Update $SourceOfflineVersion -> $OfflineVersion from $ReleaseTag"
 }
 finally {

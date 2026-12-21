@@ -90,22 +90,16 @@ powershell -ExecutionPolicy Bypass -File .\deploy\offline\Run-CNHCAR-Offline.ps1
 - **只建全新系統、不保留目前業務資料：**交付完整安裝包 tar.gz、資訊室操作手冊及交付清單／checksum。
 - **新建系統並保留目前所有資料：**除上述檔案外，另從正式系統管理頁面的「資料庫備份」建立或選取最新的完整資料庫備份並下載，將完整 `cnhcar-<時間>.dump` 一起放到 USB。不要把限定五張表的 `cnhcar-master-data-*.dump` 當成完整備份。
 
-完整資料庫 dump 可能含個人及業務敏感資料，僅在核准時複製到 USB，並依組織規定保管。USB checksum 建議以 Windows PowerShell 在放入 USB 前產生，列出實際要交付的 tar.gz 與完整 dump：
+完整資料庫 dump 可能含個人及業務敏感資料，僅在核准時複製到 USB，並依組織規定保管。完整安裝包產生器會在 tar.gz 旁自動產生 `DELIVERY-SHA256.txt`，其中列出該安裝包的 SHA-256。複製安裝包與此檔案到 USB 根目錄，即可依資訊室手冊驗證。
 
 ```powershell
-# 先把從伺服器下載的完整 .dump 放在 repository 根目錄；只交付新系統時不需要第二個 Get-Item。
-$files = @(
-  Get-Item .\deploy\offline\artifacts\packages\cnhcar-offline-<版本>-ubuntu-24.04-amd64.tar.gz
-  Get-Item .\cnhcar-<完整資料庫備份時間>.dump
-)
-$lines = foreach ($file in $files) {
-  $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-  "$hash  $($file.Name)"
-}
-$lines | Set-Content -Encoding ascii .\DELIVERY-SHA256.txt
+# 若另有核准交付的完整資料庫 dump，將其 checksum 加入同一份清單後再複製到 USB。
+$dump = Get-Item .\cnhcar-<完整資料庫備份時間>.dump
+$hash = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+Add-Content -Encoding ascii .\deploy\offline\artifacts\packages\<產生資料夾>\DELIVERY-SHA256.txt "$hash  $($dump.Name)"
 ```
 
-若只交付全新安裝包，從 `$files` 移除完整 dump 那一行。USB 根目錄建議包含 tar.gz、（若核准）完整資料庫 dump、`DELIVERY-SHA256.txt`、交付清單，以及本文件所連結的資訊室手冊。
+只交付全新安裝包時，不需執行上述 dump checksum 指令。USB 根目錄建議包含 tar.gz、（若核准）完整資料庫 dump、`DELIVERY-SHA256.txt`、交付清單，以及本文件所連結的資訊室手冊。更新包產生器也會在更新包 tar.gz 旁產生列出該包的 `DELIVERY-SHA256.txt`。
 
 若要取得目前伺服器的完整資料庫 dump，可在 CNHCAR「系統管理 > 資料庫備份與還原」按「建立資料庫備份」，等待完成後在資料庫備份清單下載該檔；已有最新備份時可直接下載。下載的 `cnhcar-<時間>.dump` 包含完整資料庫，與前述只作初始資料的 `cnhcar-master-data-*.dump` 不同。只有交付用途需要保留業務資料時，才將此完整 dump 加入 USB。
 
