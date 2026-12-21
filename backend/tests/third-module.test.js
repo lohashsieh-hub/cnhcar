@@ -60,6 +60,7 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
     unitType: 'department',
     status: 'active',
   });
+  assert.equal(unitRes.status, 201, JSON.stringify(unitRes.body));
 
   const driverRes = await request(app).post('/api/persons').send({
     name: '林派車員',
@@ -70,7 +71,9 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
     selfDrivingEligible: false,
     status: 'active',
   });
-  await grantTestDriverRole(driverRes.body.id);
+  assert.equal(driverRes.status, 201, JSON.stringify(driverRes.body));
+  const peopleRes = await request(app).get('/api/persons');
+  assert.equal(peopleRes.body.find((person) => person.id === driverRes.body.id).is_eligible_driver, false);
 
   const vehicleRes = await request(app).post('/api/vehicles').send({
     plateNo: 'ABC-1234',
@@ -80,12 +83,15 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
     ownerUnitId: unitRes.body.id,
     status: 'available',
   });
+  assert.equal(vehicleRes.status, 201, JSON.stringify(vehicleRes.body));
 
   const requestRes = await request(app).post('/api/requests').send({
     createdByPersonId: driverRes.body.id,
     actualDriverPersonId: driverRes.body.id,
     unitId: unitRes.body.id,
     bookingType: 'dispatch',
+    requestCategory: 'official_business',
+    businessReason: '巡檢',
     purpose: '巡檢',
     startTime: '2026-11-25T08:00:00',
     endTime: '2026-11-25T12:00:00',
@@ -94,19 +100,22 @@ test('assign a vehicle and driver to a request without conflicts', async () => {
     passengerCount: 3,
     notes: '巡檢車',
   });
+  assert.equal(requestRes.status, 201, JSON.stringify(requestRes.body));
 
+  const pendingDispatches = await request(app).get('/api/dispatches');
+  const pendingDispatch = pendingDispatches.body.find((dispatch) => Number(dispatch.requestId) === Number(requestRes.body.id));
+  assert.ok(pendingDispatch, 'request should have a pending dispatch record');
   const dispatchRes = await request(app)
-    .post(`/api/requests/${requestRes.body.id}/dispatch`)
+    .patch(`/api/dispatches/${pendingDispatch.id}/reassign`)
     .send({
       vehicleId: vehicleRes.body.id,
       driverPersonId: driverRes.body.id,
-      dispatchStatus: 'assigned',
       scheduledStartTime: '2026-11-25T08:30:00',
       scheduledEndTime: '2026-11-25T11:30:00',
       notes: '按排巡檢任務',
     });
 
-  assert.equal(dispatchRes.status, 201);
+  assert.equal(dispatchRes.status, 200, JSON.stringify(dispatchRes.body));
   assert.equal(dispatchRes.body.requestId, requestRes.body.id);
   assert.equal(dispatchRes.body.vehicleId, vehicleRes.body.id);
   assert.equal(dispatchRes.body.driverPersonId, driverRes.body.id);

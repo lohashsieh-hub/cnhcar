@@ -677,6 +677,24 @@ test('create separate execution records and preserve each paper fee per dispatch
     item.mileage,
   ]), [[100, true, null], [100, true, null]]);
 
+  const savedAutoPaperDraft = await request(app).put(`/api/executions/${paperTrip.body.id}/paper-record`).send({
+    action: 'draft',
+    legs: [{
+      id: paperTrip.body.legs[0].id,
+      vehicleId,
+      driverPersonId: driverId,
+      dispatchRecords: paperRecords.map((record, index) => ({
+        ...record,
+        transportFeeManual: index !== 0,
+      })),
+    }],
+  });
+  assert.equal(savedAutoPaperDraft.status, 200, JSON.stringify(savedAutoPaperDraft.body));
+  assert.deepEqual(savedAutoPaperDraft.body.legs[0].dispatches.map((item) => [
+    Number(item.transportFee),
+    item.transportFeeManual,
+  ]), [[100, false], [100, true]]);
+
   const completedPaperTrip = await completeTrip(paperTrip, paperRecords, 70200, 70210, '08:00-09:00');
   assert.equal(completedPaperTrip.status, 200, JSON.stringify(completedPaperTrip.body));
   assert.deepEqual(completedPaperTrip.body.legs[0].dispatches.map((item) => [

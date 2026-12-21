@@ -5,6 +5,7 @@ import {
   buildDispatchOrderReportRows,
   buildDriverReportRows,
   deduplicateSharedLegMileages,
+  filterReportRowsByDateRange,
   getDispatchLocationDetails,
   getOvertimeDispatchDetail,
   getReportExportColumns,
@@ -209,6 +210,18 @@ test('Excel preserves the medical institution and separate location values', () 
   assert.deepEqual(getReportExportRows(rows).map((row) => row.clinic), ['彰基', '彰基']);
   assert.deepEqual(getReportExportRows(rows).map((row) => row.route), ['漢基', '']);
   assert.deepEqual(rows.map((row) => row.clinic), ['彰基', '彰基']);
+});
+
+test('filters report rows by an optional inclusive date range', () => {
+  const rows = [
+    { date: '2026-12-19' },
+    { date: '2026-12-20' },
+    { date: '2026-12-31' },
+    { date: '2027-01-01' },
+  ];
+
+  assert.deepEqual(filterReportRowsByDateRange(rows, { startDate: '2026-12-20', endDate: '2026-12-31' }), rows.slice(1, 3));
+  assert.deepEqual(filterReportRowsByDateRange(rows, {}), rows);
 });
 
 test('Excel exports use exactly the four approved register column lists', () => {

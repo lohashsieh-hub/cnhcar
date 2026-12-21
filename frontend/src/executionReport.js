@@ -406,3 +406,10 @@ export function getReportExportColumns(columns) {
 export function getReportExportRows(rows) {
   return rows;
 }
+
+export function filterReportRowsByDateRange(rows, { startDate = '', endDate = '' } = {}) {
+  return rows.filter((row) => {
+    const date = String(row.filterDate || row.date || '').slice(0, 10);
+    return (!startDate || date >= startDate) && (!endDate || date <= endDate);
+  });
+}

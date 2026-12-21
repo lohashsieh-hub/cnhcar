@@ -2150,7 +2150,7 @@ async function getExecutionRecord(executionId) {
         'dispatches',(SELECT COALESCE(json_agg(json_build_object(
           'id',d.id,'dispatchId',d.id,'dispatchLegId',linked.dispatch_leg_id,'dispatchLegIds',linked.dispatch_leg_ids,'requestNo',r.request_no,
           'executionSlotNo',linked.execution_slot_no,
-          'transportFee',CASE WHEN linked.transport_fee_manual THEN linked.transport_fee ELSE NULL END,
+          'transportFee',linked.transport_fee,
           'transportFeeManual',linked.transport_fee_manual,
           'mileage',COALESCE(linked.reported_mileage,CASE WHEN el.mileage_dispatch_leg_id=ANY(linked.dispatch_leg_ids)
             AND el.start_mileage IS NOT NULL AND el.end_mileage IS NOT NULL
@@ -2511,7 +2511,11 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
           if (fuelLiters !== null && (!Number.isFinite(fuelLiters) || fuelLiters < 0)) {
             await client.query('ROLLBACK'); return res.status(400).json({ message: '加油公升數必須是大於或等於 0 的數字。' });
           }
-          const transportFee = noFeeCategoryByDispatchId.get(dispatchId) === true
+          const noFeeCategory = noFeeCategoryByDispatchId.get(dispatchId) === true;
+          if (record.transportFeeManual !== undefined && typeof record.transportFeeManual !== 'boolean') {
+            await client.query('ROLLBACK'); return res.status(400).json({ message: '交通費人工修正標記格式錯誤。' });
+          }
+          const transportFee = noFeeCategory
             || record.transportFee === '' || record.transportFee == null
             ? null
             : Number(record.transportFee);
@@ -2524,7 +2528,8 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
             fuelLiters,
             mileageOwner: record.mileageOwner === true,
             transportFee,
-            noFeeCategory: noFeeCategoryByDispatchId.get(dispatchId) === true,
+            transportFeeManual: noFeeCategory ? false : record.transportFeeManual ?? true,
+            noFeeCategory,
           });
         }
         if (submittedRecords.size !== linkedDispatches.size) {
@@ -2576,13 +2581,11 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       const vehicleExists=await client.query('SELECT id,vehicle_type FROM vehicles WHERE id=$1',[vehicleId]);
       if (!vehicleExists.rows[0]) { await client.query('ROLLBACK'); return res.status(400).json({message:'找不到所選車輛。'}); }
       if (driverPersonId) {
-        const driverExists = dailyItineraryLeg
-          ? await client.query(`SELECT p.id FROM persons p WHERE p.id=$1 AND p.status='active' AND ${driverEligibilitySql}`, [driverPersonId])
-          : await client.query('SELECT id FROM persons WHERE id=$1', [driverPersonId]);
+        const driverExists = await client.query("SELECT id FROM persons WHERE id=$1 AND status='active'", [driverPersonId]);
         if (!driverExists.rows[0]) {
           await client.query('ROLLBACK');
           return res.status(400).json({
-            message: dailyItineraryLeg ? '請選擇有效的在職駕駛。' : '找不到所選駕駛。',
+            message: '請選擇有效的在職人員作為駕駛。',
           });
         }
       }
@@ -2609,10 +2612,10 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
         await client.query(
           `UPDATE execution_leg_dispatches SET
              transport_fee=CASE WHEN dispatch_leg_id=$2 THEN $3::numeric ELSE 0 END,
-             transport_fee_manual=CASE WHEN dispatch_leg_id=$2 THEN TRUE ELSE FALSE END,
+             transport_fee_manual=CASE WHEN dispatch_leg_id=$2 THEN $4::boolean ELSE FALSE END,
              reported_mileage=NULL
-           WHERE execution_leg_id=$1 AND dispatch_leg_id=ANY($4::int[]) AND active=TRUE`,
-          [leg.id,primaryDispatchLegId,record.transportFee,record.dispatchLegIds],
+           WHERE execution_leg_id=$1 AND dispatch_leg_id=ANY($5::int[]) AND active=TRUE`,
+          [leg.id,primaryDispatchLegId,record.transportFee,record.transportFeeManual,record.dispatchLegIds],
         );
       }
       if (Number(leg.slot_no)===1 && value.driverPersonId) {
@@ -2725,10 +2728,10 @@ app.put('/api/daily-itinerary-templates/:tripType/:slotNo', requireRoles('admin'
     );
     if (otherSlotVehicle.rows.length) throw new Error('同方向的兩組固定行程需設定不同車輛。');
     const driver = await client.query(
-      `SELECT p.id FROM persons p WHERE p.id=$1 AND p.status='active' AND ${driverEligibilitySql}`,
+      "SELECT id FROM persons WHERE id=$1 AND status='active'",
       [selectedDriverId],
     );
-    if (!driver.rows[0]) throw new Error('請選擇有效的在職駕駛。');
+    if (!driver.rows[0]) throw new Error('請選擇有效的在職人員作為駕駛。');
     await client.query(
       `UPDATE daily_itinerary_templates
        SET scheduled_start_time=$1::time,scheduled_end_time=$2::time,
@@ -3100,9 +3103,9 @@ app.post('/api/executions', requireRoles('admin', 'administrative_admin', 'dispa
       if (!driverPersonId && inheritedDrivers.length > 1) throw new Error('共乘派車單安排了不同駕駛，請明確選擇一位駕駛。');
       const selectedDriverId = driverPersonId ? Number(driverPersonId) : inheritedDrivers[0] || null;
       if (selectedDriverId) {
-        const driver = await client.query(`SELECT p.id,p.name,p.status,${driverEligibilitySql} AS is_eligible_driver FROM persons p WHERE p.id=$1`, [selectedDriverId]);
+        const driver = await client.query('SELECT id,name,status FROM persons WHERE id=$1', [selectedDriverId]);
         if (!driver.rows[0]) throw new Error('找不到所選駕駛的人員資料，請重新選擇駕駛。');
-        if (driver.rows[0].status !== 'active' || driver.rows[0].is_eligible_driver !== true) throw new Error(`人員「${driver.rows[0].name}」不是有效駕駛，請重新選擇。`);
+        if (driver.rows[0].status !== 'active') throw new Error(`人員「${driver.rows[0].name}」已停用，請重新選擇。`);
         const starts = details.rows.map((row) => row.scheduled_start_time).sort();
         const ends = details.rows.map((row) => row.scheduled_end_time).sort();
         const leave = await client.query(
@@ -3609,8 +3612,8 @@ app.patch('/api/dispatches/:id/reassign', requireRoles('admin', 'administrative_
     if (!vehicle.rows[0]) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u8acb\u9078\u64c7\u53ef\u7528\u8eca\u8f1b\u3002' }); }
     if (current.requested_vehicle_type && current.requested_vehicle_type !== vehicle.rows[0].vehicle_type) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u8eca\u7a2e\u4e0d\u7b26\u5408\u6d3e\u8eca\u9700\u6c42\u3002' }); }
     if (selectedDriverId) {
-      const driver = await client.query(`SELECT p.id FROM persons p WHERE p.id=$1 AND p.status='active' AND ${driverEligibilitySql}`, [selectedDriverId]);
-      if (!driver.rows[0]) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u8acb\u9078\u64c7\u6709\u6548\u4e14\u7b26\u5408\u8cc7\u683c\u7684\u99d5\u99db\u3002' }); }
+      const driver = await client.query("SELECT id FROM persons WHERE id=$1 AND status='active'", [selectedDriverId]);
+      if (!driver.rows[0]) { await client.query('ROLLBACK'); return res.status(400).json({ message: '請選擇有效的在職人員作為駕駛。' }); }
     }
 
     const dispatchLegIds = (await client.query('SELECT id FROM dispatch_legs WHERE dispatch_id=$1 FOR UPDATE', [Number(req.params.id)])).rows.map((row) => Number(row.id));
