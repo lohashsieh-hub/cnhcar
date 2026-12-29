@@ -1308,11 +1308,18 @@ async function syncExecutionOvertimeFields(client, executionLegId, overtime) {
 app.get('/api/driver-leaves', requireRoles('admin', 'administrative_admin', 'driver'), async (req, res) => {
   try {
     const scope = driverRecordScope(req, 'l');
-    const rows = await query(`SELECT l.*,p.name AS driver_name,s.name AS substitute_name
+    const rows = await query(`SELECT l.*,
+        to_char(l.start_date,'YYYY-MM-DD') AS start_date_iso,
+        to_char(l.end_date,'YYYY-MM-DD') AS end_date_iso,
+        p.name AS driver_name,s.name AS substitute_name
       FROM driver_leave_requests l JOIN persons p ON p.id=l.driver_person_id
       LEFT JOIN persons s ON s.id=l.substitute_person_id
       ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY l.start_date DESC,l.id DESC`, scope.params);
-    res.json(rows.rows);
+    res.json(rows.rows.map(({ start_date_iso, end_date_iso, ...row }) => ({
+      ...row,
+      start_date: start_date_iso,
+      end_date: end_date_iso,
+    })));
   } catch (error) { res.status(500).json({ message: '讀取請假紀錄失敗。' }); }
 });
 

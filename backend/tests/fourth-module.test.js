@@ -877,3 +877,33 @@ test('creates and updates daily itineraries from the official workday calendar',
     globalThis.fetch = originalFetch;
   }
 });
+
+test('returns driver leave dates as timezone-independent calendar dates', async () => {
+  const unit = await request(app).post('/api/units').send({
+    name: `請假日期時區測試-${Date.now()}`,
+  });
+  assert.equal(unit.status, 201, JSON.stringify(unit.body));
+  const driver = await request(app).post('/api/persons').send({
+    name: '請假日期時區測試駕駛',
+    unitId: unit.body.id,
+    status: 'active',
+  });
+  assert.equal(driver.status, 201, JSON.stringify(driver.body));
+  await grantTestDriverRole(driver.body.id);
+
+  const leave = await request(app).post('/api/driver-leaves').send({
+    driverPersonId: driver.body.id,
+    leaveType: '特休',
+    leaveDate: '2026-02-25',
+    leaveHours: 8,
+    startTime: '08:00',
+    endTime: '17:30',
+  });
+  assert.equal(leave.status, 201, JSON.stringify(leave.body));
+
+  const leaves = await request(app).get('/api/driver-leaves');
+  assert.equal(leaves.status, 200, JSON.stringify(leaves.body));
+  const savedLeave = leaves.body.find((row) => Number(row.id) === Number(leave.body.id));
+  assert.equal(savedLeave.start_date, '2026-02-25');
+  assert.equal(savedLeave.end_date, '2026-02-25');
+});
