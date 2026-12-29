@@ -574,6 +574,96 @@ test('create separate execution records and preserve each paper fee per dispatch
      VALUES ($1,$2,'pickup',$3)`,
     [shareLegIds[0],shareLegIds[1],Number(firstTrip.body.legs[0].id)],
   );
+  const firstTripOvertime = await request(app).post('/api/driver-overtime').send({
+    driverPersonId: driverId,
+    overtimeType: '平日加班',
+    workDate: '2026-12-23',
+    startTime: '12:00',
+    endTime: '12:48',
+    hours: 0.8,
+    reason: '共乘返程加班',
+    executionId: firstTrip.body.id,
+    dispatchId: firstDispatchId,
+  });
+  assert.equal(firstTripOvertime.status, 201, JSON.stringify(firstTripOvertime.body));
+  const firstTripWithOvertime = await request(app).get('/api/executions');
+  const firstOvertimeLeg = firstTripWithOvertime.body.find((item) => Number(item.id) === Number(firstTrip.body.id)).legs[0];
+  assert.equal(Number(firstOvertimeLeg.overtimeHours), 0.8);
+  assert.equal(firstOvertimeLeg.overtimeTime, '12:00–12:48');
+  assert.equal(Number(firstOvertimeLeg.overtimeRecord.dispatchId), firstDispatchId);
+  assert.equal(firstOvertimeLeg.overtimeRecord.status, 'pending');
+  const dispatchesWithOvertime = await request(app).get('/api/dispatches');
+  const firstDispatchOvertime = dispatchesWithOvertime.body.find((item) => Number(item.id) === firstDispatchId);
+  const secondDispatchOvertime = dispatchesWithOvertime.body.find((item) => Number(item.id) === secondDispatchId);
+  assert.equal(firstDispatchOvertime.overtimeRecords.length, 1);
+  assert.equal(Number(firstDispatchOvertime.overtimeRecords[0].hours), 0.8);
+  assert.equal(firstDispatchOvertime.overtimeRecords[0].executionNo, firstTrip.body.executionNo);
+  assert.equal(secondDispatchOvertime.overtimeRecords.length, 0);
+  const duplicateSharedOvertime = await request(app).post('/api/driver-overtime').send({
+    driverPersonId: driverId,
+    overtimeType: '平日加班',
+    workDate: '2026-12-23',
+    startTime: '12:00',
+    endTime: '12:48',
+    hours: 0.8,
+    reason: '不應重複計算',
+    executionId: secondTrip.body.id,
+    dispatchId: thirdDispatchId,
+  });
+  assert.equal(duplicateSharedOvertime.status, 409);
+
+  const executionEntryDispatchId = await createDispatch('執行單加班同步測試', '2026-12-24T08:30:00', false);
+  const executionEntryTrip = await request(app).post('/api/executions').send({
+    tripDispatchIds: [executionEntryDispatchId],
+    vehicleId,
+    driverPersonId: driverId,
+  });
+  assert.equal(executionEntryTrip.status, 201, JSON.stringify(executionEntryTrip.body));
+  const executionEntry = await request(app).put(`/api/executions/${executionEntryTrip.body.id}/paper-record`).send({
+    action: 'complete',
+    legs: [{
+      id: executionEntryTrip.body.legs[0].id,
+      vehicleId,
+      driverPersonId: driverId,
+      actualTime: '08:30-09:00',
+      startMileage: 70200,
+      endMileage: 70205,
+      overtimeHours: 0.8,
+      overtimeTime: '09:00–09:48',
+      overtimeType: '平日加班',
+      overtimeReason: '執行單登錄加班',
+      overtimeDispatchId: executionEntryDispatchId,
+      dispatchRecords: [{ dispatchId: executionEntryDispatchId, transportFee: 0, fuelLiters: '', mileageOwner: true }],
+    }],
+  });
+  assert.equal(executionEntry.status, 200, JSON.stringify(executionEntry.body));
+  const executionOvertimeId = Number(executionEntry.body.legs[0].overtimeRecord.id);
+  assert.equal(executionEntry.body.legs[0].overtimeRecord.status, 'pending');
+  const overtimeListAfterExecutionEntry = await request(app).get('/api/driver-overtime');
+  const mirroredOvertime = overtimeListAfterExecutionEntry.body.find((row) => Number(row.id) === executionOvertimeId);
+  assert.equal(mirroredOvertime.execution_no, executionEntryTrip.body.executionNo);
+  assert.ok(mirroredOvertime.dispatch_no);
+  const overtimeFormUpdate = await request(app).post('/api/driver-overtime').send({
+    driverPersonId: driverId,
+    overtimeType: '平日加班',
+    workDate: '2026-12-24',
+    startTime: '09:00',
+    endTime: '09:48',
+    hours: 0.8,
+    reason: '執行單登錄加班',
+    executionId: executionEntryTrip.body.id,
+    dispatchId: executionEntryDispatchId,
+  });
+  assert.equal(overtimeFormUpdate.status, 201, JSON.stringify(overtimeFormUpdate.body));
+  assert.equal(Number(overtimeFormUpdate.body.id), executionOvertimeId);
+  const executionOvertimeCount = await query('SELECT COUNT(*)::int AS total FROM driver_overtime_records WHERE execution_id=$1', [executionEntryTrip.body.id]);
+  assert.equal(executionOvertimeCount.rows[0].total, 1);
+  const approvedExecutionOvertime = await request(app).patch(`/api/driver-overtime/${executionOvertimeId}/review`).send({ status: 'approved' });
+  assert.equal(approvedExecutionOvertime.status, 200, JSON.stringify(approvedExecutionOvertime.body));
+  const attendanceAfterApproval = await request(app).get('/api/driver-attendance?year=2026');
+  assert.equal(attendanceAfterApproval.status, 200, JSON.stringify(attendanceAfterApproval.body));
+  assert.equal(Number(attendanceAfterApproval.body.find((row) => Number(row.driver_person_id) === driverId).overtime_hours), 0.8);
+
   const savedFees = await query(
     `SELECT d.id,SUM(eld.transport_fee) AS total_fee
      FROM dispatches d JOIN dispatch_legs dl ON dl.dispatch_id=d.id AND dl.leg_type='outbound'

@@ -51,7 +51,7 @@ import { sortMedicalInstitutions } from './medicalInstitutionSort.js';
 import { getAutomaticDispatchTransportFee } from './transportFee.js';
 import SessionTimeout from './SessionTimeout.jsx';
 import { TimeInput, TimeRangeInput } from './TimeInput.jsx';
-import { normalizeClockRangeInput } from './timeInput.js';
+import { formatTaipeiClock as formatClock, normalizeClockRangeInput } from './timeInput.js';
 import dispatchPrintLayout from './dispatch-template-layout.json';
 const navigation = [
   { id: 'overview', label: '營運總覽', icon: LayoutDashboard },
@@ -88,12 +88,6 @@ const statusLabels = {
   rejected: '未派成',
 };
 const driverRecordStatusLabels = { pending: '待審核', approved: '已核准', rejected: '已退回', cancelled: '已取消' };
-function formatClock(value) {
-  if (!value) return '—';
-  const text = String(value);
-  const match = text.match(/(?:T| )(\d{2}:\d{2})/);
-  return match?.[1] || text.slice(0, 5);
-}
 function DateTimeSelect({ value = '', onChange, readOnly = false }) {
   const [date = '', time = ''] = (value || '').split('T');
   const publish = (nextDate, nextTime) => onChange(nextDate ? `${nextDate}T${nextTime}` : '');
@@ -620,12 +614,28 @@ function parseActualTimeRange(value) {
   return normalized ? normalized.split('–') : ['', ''];
 }
 function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dispatchCandidates, canAddCarpool, onSaved, canComplete, canVoid, onCancel, onVoid, onReopen }) {
+  const getOvertimeLegValues = (record) => {
+    const overtime = record.overtimeRecord;
+    const dispatches = record.dispatches || [];
+    return {
+      ...record,
+      overtimeHours: overtime?.hours ?? record.overtimeHours ?? '',
+      overtimeTime: overtime
+        ? `${formatClock(overtime.startTime)}–${formatClock(overtime.endTime)}`
+        : record.overtimeTime || '',
+      overtimeType: overtime?.overtimeType || record.overtimeType || '平日加班',
+      overtimeReason: overtime?.reason || record.overtimeReason || '',
+      overtimeDispatchId: overtime?.dispatchId
+        ? String(overtime.dispatchId)
+        : record.overtimeDispatchId || (dispatches.length === 1 ? String(dispatches[0].id || dispatches[0].dispatchId) : ''),
+    };
+  };
   const [leg, setLeg] = useState(() => ({
-    ...legRecord,
+    ...getOvertimeLegValues(legRecord),
     dispatches: getDispatchesWithAutomaticFees((legRecord.dispatches || []).map((dispatch) => ({
       ...dispatch,
       transportFee: dispatch.transportFeeManual ? dispatch.transportFee ?? '' : '',
-    })), legRecord, dispatchCandidates || [], vehicles),
+    })), getOvertimeLegValues(legRecord), dispatchCandidates || [], vehicles),
   }));
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -676,13 +686,13 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
       }));
       return;
     }
-    const updatedLeg = {
+    const updatedLeg = getOvertimeLegValues({
       ...legRecord,
       dispatches: (legRecord.dispatches || []).map((dispatch) => ({
         ...dispatch,
         transportFee: dispatch.transportFeeManual ? dispatch.transportFee ?? '' : '',
       })),
-    };
+    });
     updatedLeg.dispatches = getDispatchesWithAutomaticFees(updatedLeg.dispatches, updatedLeg, dispatchCandidates || [], vehicles);
     setLeg(updatedLeg);
     setIsEditing(execution.status !== 'completed');
@@ -773,6 +783,9 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
             transportFee: '',
             vehicleId: Number(leg.vehicleId),
             driverPersonId: leg.driverPersonId ? Number(leg.driverPersonId) : '',
+            overtimeType: leg.overtimeType,
+            overtimeReason: leg.overtimeReason,
+            overtimeDispatchId: leg.overtimeDispatchId,
           }],
         }),
       });
@@ -817,8 +830,12 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
               ? `${Number(leg.endMileage) - Number(leg.startMileage)} 公里`
               : '填寫出車、還車里程後自動計算'}</strong></div>
             {!isDailyItinerary && <>
-              <label className="execution-info-field"><span>加班時數</span>{isEditing ? <input className="form-control" type="number" min={0} step="0.25" value={leg.overtimeHours ?? ''} onChange={(event) => updateLeg('overtimeHours', event.target.value)} /> : <strong>{leg.overtimeHours == null ? '—' : leg.overtimeHours}</strong>}</label>
-              <label className="execution-info-field"><span>加班起訖時間</span>{isEditing ? <TimeRangeInput value={leg.overtimeTime || ''} onChange={(overtimeTime) => updateLeg('overtimeTime', overtimeTime)} /> : <strong>{normalizeClockRangeInput(leg.overtimeTime) || leg.overtimeTime || '—'}</strong>}</label>
+              <label className="execution-info-field"><span>加班時數</span>{isEditing && leg.overtimeRecord?.status !== 'approved' ? <input className="form-control" type="number" min={0.1} max={24} step="0.1" value={leg.overtimeHours ?? ''} onChange={(event) => updateLeg('overtimeHours', event.target.value)} /> : <strong>{leg.overtimeHours === '' || leg.overtimeHours == null ? '—' : `${leg.overtimeHours} 小時`}</strong>}</label>
+              <label className="execution-info-field"><span>加班起訖時間</span>{isEditing && leg.overtimeRecord?.status !== 'approved' ? <TimeRangeInput value={leg.overtimeTime || ''} onChange={(overtimeTime) => updateLeg('overtimeTime', overtimeTime)} /> : <strong>{normalizeClockRangeInput(leg.overtimeTime) || leg.overtimeTime || '—'}</strong>}</label>
+              <label className="execution-info-field"><span>加班類別</span>{isEditing && leg.overtimeRecord?.status !== 'approved' ? <select className="form-select" value={leg.overtimeType || '平日加班'} onChange={(event) => updateLeg('overtimeType', event.target.value)}><option value="平日加班">平日加班</option><option value="假日加班">假日加班</option></select> : <strong>{leg.overtimeRecord?.overtimeType || leg.overtimeType || '—'}</strong>}</label>
+              <label className="execution-info-field"><span>加班所屬派車單</span>{isEditing && leg.overtimeRecord?.status !== 'approved' ? <select className="form-select" value={leg.overtimeDispatchId || ''} onChange={(event) => updateLeg('overtimeDispatchId', event.target.value)}><option value="">選擇加班所屬派車單</option>{linkedDispatches.map((dispatch) => <option key={dispatch.id || dispatch.dispatchId} value={dispatch.id || dispatch.dispatchId}>{dispatch.requestNo || `派車單 #${dispatch.id || dispatch.dispatchId}`}</option>)}</select> : <strong>{linkedDispatches.find((dispatch) => Number(dispatch.id || dispatch.dispatchId) === Number(leg.overtimeRecord?.dispatchId || leg.overtimeDispatchId))?.requestNo || '—'}</strong>}</label>
+              <label className="execution-info-field"><span>加班事由</span>{isEditing && leg.overtimeRecord?.status !== 'approved' ? <input className="form-control" maxLength="500" value={leg.overtimeReason || ''} onChange={(event) => updateLeg('overtimeReason', event.target.value)} /> : <strong>{leg.overtimeRecord?.reason || leg.overtimeReason || '—'}</strong>}</label>
+              {leg.overtimeRecord?.status && <div className="execution-info-field"><span>加班審核狀態</span><strong>{driverRecordStatusLabels[leg.overtimeRecord.status] || leg.overtimeRecord.status}</strong></div>}
             </>}
           </div>
           {leg.startMileage != null && leg.endMileage != null && Number(leg.endMileage) < Number(leg.startMileage) && <p className="form-error" role="alert">還車里程不可小於出車里程。</p>}
@@ -914,6 +931,7 @@ function ExecutionTripPaperDetail({ execution, legRecord, vehicles, persons, dis
 }
 function ExecutionDispatchDetailDialog({ dispatch, onClose }) {
   const requests = dispatch.requests || [];
+  const overtimeRecords = dispatch.overtimeRecords || [];
   const requestValues = (request) => {
     const get = (camel, snake = camel) => request[camel] ?? request[snake];
     const category = getRequestCategoryLabel(request) || '—';
@@ -941,6 +959,7 @@ function ExecutionDispatchDetailDialog({ dispatch, onClose }) {
         <div className="request-detail-field"><dt>派車車輛／駕駛</dt><dd>{[dispatch.plateNo, dispatch.driverName].filter(Boolean).join('／') || '—'}</dd></div>
         <div className="request-detail-field"><dt>派車預定時間</dt><dd>{formatTaipeiInterval(dispatch.scheduledStartTime, dispatch.scheduledEndTime)}</dd></div>
         <div className="request-detail-field"><dt>派車狀態／備註</dt><dd>{[statusLabels[dispatch.dispatchStatus] || dispatch.dispatchStatus, dispatch.notes].filter(Boolean).join('／') || '—'}</dd></div>
+        <div className="request-detail-field"><dt>加班紀錄／關聯執行單</dt><dd>{overtimeRecords.length ? overtimeRecords.map((record) => `${record.executionNo || '—'} · ${record.driverName || '—'} · ${record.hours} 小時 · ${record.startTime}–${record.endTime} · ${driverRecordStatusLabels[record.status] || record.status}`).join('；') : '—'}</dd></div>
         {requests.flatMap((request, index) => requestValues(request).map(([label, value]) => <div className="request-detail-field" key={`${request.id || index}-${label}`}><dt>{requests.length > 1 ? `${request.requestNo || `申請 ${index + 1}`} · ${label}` : label}</dt><dd>{value || '—'}</dd></div>))}
       </dl>
       <div className="edit-dialog-footer"><span /><button className="primary-action" type="button" onClick={onClose}>關閉</button></div>
@@ -2996,7 +3015,7 @@ function App() {
                 <label className="form-field"><span className="field-label">加班時數 <b>*</b></span><input className="form-control" type="number" min="0.1" max="24" step="0.1" value={driverOvertimeForm.hours} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, hours: event.target.value }))} required /></label>
                 <label className="form-field form-field-wide"><span className="field-label">加班事由 <b>*</b></span><input className="form-control" value={driverOvertimeForm.reason} onChange={(event) => setDriverOvertimeForm((current) => ({ ...current, reason: event.target.value }))} maxLength="500" required /></label>
               </div><button className="primary-action" type="submit">送出加班紀錄</button></form>}
-              {driverOvertimeSection === 'list' && <><h3>加班紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>加班類別</th><th>加班事由</th><th>加班時數</th><th>加班日期</th><th>開始時間</th><th>結束時間</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverOvertimePage.items.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{row.reason}</td><td>{Number(row.hours)} 小時</td><td>{formatRocDate(String(row.work_date || '').slice(0,10))}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div><Pagination page={driverOvertimePage.page} pageCount={driverOvertimePage.pageCount} total={driverOvertime.length} onChange={(page) => setListPages((current) => ({ ...current, driverOvertime: page }))} /></>}
+              {driverOvertimeSection === 'list' && <><h3>加班紀錄</h3><div className="table-responsive"><table className="data-table full-table"><thead><tr><th>姓名</th><th>加班類別</th><th>加班事由</th><th>加班時數</th><th>加班日期</th><th>開始時間</th><th>結束時間</th><th>關聯執行單／派車單</th><th>狀態</th>{canManageDriverRecords && <th>處理</th>}</tr></thead><tbody>{driverOvertimePage.items.map((row) => <tr key={row.id}><td>{row.driver_name}</td><td>{row.overtime_type || '—'}</td><td>{row.reason}</td><td>{Number(row.hours)} 小時</td><td>{formatRocDate(String(row.work_date || '').slice(0,10))}</td><td>{formatClock(row.start_time)}</td><td>{formatClock(row.end_time)}</td><td>{[row.execution_no, row.dispatch_no].filter(Boolean).join('／') || '—'}</td><td>{driverRecordStatusLabels[row.status] || row.status}</td>{canManageDriverRecords && <td>{row.status === 'pending' && <><button className="trip-action-button" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'approved')}>核准</button> <button className="trip-action-button return-action" type="button" onClick={() => reviewDriverRecord('overtime',row.id,'rejected')}>退回</button></>}</td>}</tr>)}</tbody></table></div><Pagination page={driverOvertimePage.page} pageCount={driverOvertimePage.pageCount} total={driverOvertime.length} onChange={(page) => setListPages((current) => ({ ...current, driverOvertime: page }))} /></>}
             </section>
           )}
           {activePage === 'driver-attendance' && canViewDriverAttendance && (
@@ -3521,6 +3540,7 @@ function App() {
               const dispatch = selectedCalendarDispatch;
               const request = requestsById.get(Number(dispatch.requestId));
               const status = dispatch.tripStatus || dispatch.dispatchStatus;
+              const overtimeRecords = dispatch.overtimeRecords || [];
               const dispatchLocations = getDispatchLocationDetails((dispatch.legs || [])
                 .filter((leg) => leg.legType === 'outbound')
                 .map((leg) => ({ ...leg, destinationChangeReason: dispatch.destinationChangeReason || leg.destinationChangeReason })));
@@ -3536,6 +3556,7 @@ function App() {
                 <div className="schedule-event-detail-grid">
                   <div><span>車輛</span><strong>{dispatch.plate_no || '未指定'}</strong></div>
                   <div><span>駕駛</span><strong>{dispatch.driver_name || '未指定'}</strong></div>
+                  <div><span>駕駛加班紀錄／執行單</span><strong>{overtimeRecords.length ? overtimeRecords.map((record) => `${record.executionNo || '—'} · ${record.driverName || '—'} · ${record.hours} 小時 · ${record.startTime}–${record.endTime} · ${driverRecordStatusLabels[record.status] || record.status}`).join('；') : '—'}</strong></div>
                   <div><span>預計用車時間</span><strong>{calendarDateLabel(dispatch.scheduledStartTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledStartTime)} – {calendarDateLabel(dispatch.scheduledEndTime, { year: 'numeric' })} {calendarTimeLabel(dispatch.scheduledEndTime)}</strong></div>
                   <div><span>目的地</span><strong>{destination}{destinationChangeReason && ` 異動原因：${destinationChangeReason}`}</strong></div>
                   <div><span>類別</span><strong>{getRequestCategoryLabel(request) || '未提供'}</strong></div>

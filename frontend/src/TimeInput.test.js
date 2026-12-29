@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeClockInput, normalizeClockRangeInput } from './timeInput.js';
+import { formatTaipeiClock, normalizeClockInput, normalizeClockRangeInput } from './timeInput.js';
+
+test('formats timezone-aware timestamps as Taipei wall-clock time', () => {
+  assert.equal(formatTaipeiClock('2026-12-22T04:00:00.000Z'), '12:00');
+  assert.equal(formatTaipeiClock('2026-12-22T04:48:00.000Z'), '12:48');
+  assert.equal(formatTaipeiClock('2026-12-22 12:00:00'), '12:00');
+  assert.equal(formatTaipeiClock('12:00:00'), '12:00');
+});
 
 test('normalizes numeric and colon-formatted clocks to HH:mm', () => {
   assert.equal(normalizeClockInput('0930'), '09:30');

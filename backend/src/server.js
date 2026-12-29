@@ -992,7 +992,7 @@ app.post('/api/admin/reset-test-data', requireRoles('admin'), async (req, res) =
 });
 
 const canManageDriverRecords = (req) => hasRole(req.authUser, 'admin', 'administrative_admin');
-const driverRecordScope = (req) => canManageDriverRecords(req) ? { clause: '', params: [] } : { clause: 'driver_person_id = $1', params: [req.authUser.personId] };
+const driverRecordScope = (req, alias) => canManageDriverRecords(req) ? { clause: '', params: [] } : { clause: `${alias}.driver_person_id = $1`, params: [req.authUser.personId] };
 const internalDriverEligibilitySql = `EXISTS (
   SELECT 1 FROM accounts a WHERE a.person_id=p.id AND a.status='active' AND (
     EXISTS (SELECT 1 FROM account_roles ar JOIN roles r ON r.id=ar.role_id WHERE ar.account_id=a.id AND r.code='driver')
@@ -1204,9 +1204,110 @@ const driverLeaveTypes = new Set(['特休', '補休', '事假', '病假', '公�
 const driverOvertimeTypes = new Set(['平日加班', '假日加班']);
 const validAttendanceYear = (value) => Number.isInteger(Number(value)) && Number(value) >= 2000 && Number(value) <= 2100;
 
+async function saveLinkedOvertimeRecord(client, {
+  executionId,
+  executionLegId,
+  driverPersonId,
+  dispatchId,
+  workDate,
+  startTime,
+  endTime,
+  hours,
+  reason,
+  overtimeType,
+  createdByAccountId,
+  allowApprovedUnchanged = false,
+}) {
+  const relatedExecutions = await client.query(
+    `SELECT DISTINCT related_leg.execution_id
+     FROM execution_leg_shares shares
+     JOIN execution_legs related_leg
+       ON related_leg.id=CASE WHEN shares.execution_leg_id=$1 THEN shares.shared_execution_leg_id ELSE shares.execution_leg_id END
+     WHERE shares.execution_leg_id=$1 OR shares.shared_execution_leg_id=$1
+     UNION SELECT $2::integer AS execution_id`,
+    [executionLegId, executionId],
+  );
+  const relatedExecutionIds = relatedExecutions.rows.map((row) => Number(row.execution_id));
+  await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [Math.min(...relatedExecutionIds)]);
+  const records = await client.query(
+    `SELECT id,execution_id,driver_person_id,dispatch_id,work_date::text AS work_date,
+       to_char(start_time,'HH24:MI') AS start_clock,to_char(end_time,'HH24:MI') AS end_clock,
+       hours,reason,overtime_type,status
+     FROM driver_overtime_records
+     WHERE execution_id=ANY($1::integer[]) AND status IN ('pending','approved','rejected')
+     ORDER BY id DESC FOR UPDATE`,
+    [relatedExecutionIds],
+  );
+  const activeRecords = records.rows.filter((row) => row.status !== 'rejected');
+  const conflictingSharedRecord = activeRecords.find((row) => Number(row.execution_id) !== Number(executionId));
+  if (conflictingSharedRecord) {
+    const error = new Error('此共乘趟次已在另一張派車單登錄加班，請勿重複建立。');
+    error.statusCode = 409;
+    throw error;
+  }
+  const executionRecords = records.rows.filter((row) => Number(row.execution_id) === Number(executionId));
+  if (activeRecords.some((row) => Number(row.driver_person_id) !== Number(driverPersonId))) {
+    const error = new Error('此執行單已有其他駕駛的加班紀錄，請先確認駕駛資料。');
+    error.statusCode = 409;
+    throw error;
+  }
+  const existing = executionRecords.find((row) => row.status === 'approved')
+    || executionRecords.find((row) => row.status === 'pending')
+    || executionRecords[0];
+  if (existing?.status === 'approved') {
+    const unchanged = Number(existing.dispatch_id) === Number(dispatchId)
+      && existing.work_date === workDate
+      && Number(existing.hours) === Number(hours)
+      && existing.start_clock === startTime
+      && existing.end_clock === endTime
+      && existing.reason === reason
+      && existing.overtime_type === overtimeType;
+    if (allowApprovedUnchanged && unchanged) return existing;
+    const error = new Error('此加班紀錄已核准，不能從執行單重複修改或申請。');
+    error.statusCode = 409;
+    throw error;
+  }
+  if (existing?.status === 'rejected') {
+    const unchanged = Number(existing.driver_person_id) === Number(driverPersonId)
+      && Number(existing.dispatch_id) === Number(dispatchId)
+      && existing.work_date === workDate
+      && Number(existing.hours) === Number(hours)
+      && existing.start_clock === startTime
+      && existing.end_clock === endTime
+      && existing.reason === reason
+      && existing.overtime_type === overtimeType;
+    if (allowApprovedUnchanged && unchanged) return existing;
+  }
+  if (existing?.status === 'pending') {
+    const updated = await client.query(
+      `UPDATE driver_overtime_records
+       SET dispatch_id=$1,work_date=$2,start_time=$3,end_time=$4,hours=$5,reason=$6,overtime_type=$7,updated_at=NOW()
+       WHERE id=$8
+       RETURNING *,to_char(start_time,'HH24:MI') AS start_clock,to_char(end_time,'HH24:MI') AS end_clock`,
+      [dispatchId, workDate, `${workDate} ${startTime}:00`, `${workDate} ${endTime}:00`, hours, reason, overtimeType, existing.id],
+    );
+    return updated.rows[0];
+  }
+  const created = await client.query(
+    `INSERT INTO driver_overtime_records
+       (driver_person_id,dispatch_id,execution_id,work_date,start_time,end_time,hours,reason,overtime_type,created_by_account_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     RETURNING *,to_char(start_time,'HH24:MI') AS start_clock,to_char(end_time,'HH24:MI') AS end_clock`,
+    [driverPersonId, dispatchId, executionId, workDate, `${workDate} ${startTime}:00`, `${workDate} ${endTime}:00`, hours, reason, overtimeType, createdByAccountId],
+  );
+  return created.rows[0];
+}
+
+async function syncExecutionOvertimeFields(client, executionLegId, overtime) {
+  await client.query(
+    `UPDATE execution_legs SET overtime_hours=$1,overtime_time=$2,updated_at=NOW() WHERE id=$3`,
+    [overtime.hours, `${overtime.start_clock}–${overtime.end_clock}`, executionLegId],
+  );
+}
+
 app.get('/api/driver-leaves', requireRoles('admin', 'administrative_admin', 'driver'), async (req, res) => {
   try {
-    const scope = driverRecordScope(req);
+    const scope = driverRecordScope(req, 'l');
     const rows = await query(`SELECT l.*,p.name AS driver_name,s.name AS substitute_name
       FROM driver_leave_requests l JOIN persons p ON p.id=l.driver_person_id
       LEFT JOIN persons s ON s.id=l.substitute_person_id
@@ -1280,8 +1381,14 @@ app.patch('/api/driver-leaves/:id/review', requireRoles('admin', 'administrative
 
 app.get('/api/driver-overtime', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
-    const scope = driverRecordScope(req);
-    const result = await query(`SELECT o.*,p.name AS driver_name,e.execution_no FROM driver_overtime_records o JOIN persons p ON p.id=o.driver_person_id LEFT JOIN executions e ON e.id=o.execution_id ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY work_date DESC,o.id DESC`, scope.params);
+    const scope = driverRecordScope(req, 'o');
+    const result = await query(`SELECT o.*,p.name AS driver_name,e.execution_no,r.request_no AS dispatch_no
+      FROM driver_overtime_records o
+      JOIN persons p ON p.id=o.driver_person_id
+      LEFT JOIN executions e ON e.id=o.execution_id
+      LEFT JOIN dispatches d ON d.id=o.dispatch_id
+      LEFT JOIN travel_requests r ON r.id=d.request_id
+      ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY work_date DESC,o.id DESC`, scope.params);
     res.json(result.rows);
   } catch (error) { res.status(500).json({ message: '讀取加班紀錄失敗。' }); }
 });
@@ -1349,25 +1456,46 @@ app.post('/api/driver-overtime', requireRoles('admin', 'administrative_admin', '
   const { overtimeType, workDate, startTime, endTime, hours, reason, executionId } = req.body || {};
   const dispatchId = Number(req.body?.dispatchId);
   const numericHours = Number(hours);
-  if (!driverId || !executionId || !Number.isInteger(dispatchId) || dispatchId < 1 || !workDate || !startTime || !endTime || !String(reason || '').trim() || !driverOvertimeTypes.has(overtimeType)) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3001\u95dc\u806f\u6d3e\u8eca\u55ae\uff0c\u4e26\u586b\u5beb\u99d5\u99db\u3001\u52a0\u73ed\u65e5\u671f\u8207\u8d77\u8fc4\u6642\u9593\u53ca\u4e8b\u7531\u3002' });
+  const cleanReason = String(reason || '').trim();
+  const validClock = (value) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(value || ''));
+  if (!driverId || !executionId || !Number.isInteger(dispatchId) || dispatchId < 1 || !workDate || !startTime || !endTime || !cleanReason || cleanReason.length > 500 || !driverOvertimeTypes.has(overtimeType)) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3001\u95dc\u806f\u6d3e\u8eca\u55ae\uff0c\u4e26\u586b\u5beb\u99d5\u99db\u3001\u52a0\u73ed\u65e5\u671f\u8207\u8d77\u8fc4\u6642\u9593\u53ca\u4e8b\u7531\u3002' });
   if (!Number.isFinite(numericHours) || numericHours <= 0 || numericHours > 24) return res.status(400).json({ message: '\u52a0\u73ed\u6642\u6578\u5fc5\u9808\u5927\u65bc 0 \u4e14\u4e0d\u5f97\u8d85\u904e 24 \u5c0f\u6642\u3002' });
-  if (String(endTime) <= String(startTime)) return res.status(400).json({ message: '\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002' });
+  if (!validClock(startTime) || !validClock(endTime) || String(endTime) <= String(startTime)) return res.status(400).json({ message: '\u7d50\u675f\u6642\u9593\u5fc5\u9808\u665a\u65bc\u958b\u59cb\u6642\u9593\u3002' });
+  const client = await pool.connect();
   try {
-    const person = await query(`SELECT p.id FROM persons p WHERE p.id=$1 AND p.status='active' AND ${driverEligibilitySql}`, [driverId]);
-    if (!person.rows[0]) return res.status(400).json({ message: '\u8acb\u9078\u64c7\u6709\u6548\u7684\u5728\u8077\u99d5\u99db\u3002' });
-    const linkedExecution = await query(`SELECT e.id,
-        EXISTS (SELECT 1 FROM execution_legs el
+    await client.query('BEGIN');
+    const person = await client.query(`SELECT p.id FROM persons p WHERE p.id=$1 AND p.status='active' AND ${driverEligibilitySql}`, [driverId]);
+    if (!person.rows[0]) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u8acb\u9078\u64c7\u6709\u6548\u7684\u5728\u8077\u99d5\u99db\u3002' }); }
+    const linkedExecution = await client.query(`SELECT e.id,
+        (SELECT el.id FROM execution_legs el
           JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
           JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
           WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date
-            AND dl.dispatch_id=$4) AS link_matches
-      FROM executions e WHERE e.id=$1 AND e.status='completed'`, [Number(executionId), Number(driverId), workDate, dispatchId]);
-    if (!linkedExecution.rows[0] || linkedExecution.rows[0].link_matches !== true) return res.status(400).json({ message: '\u6240\u9078\u6d3e\u8eca\u55ae\u5fc5\u9808\u96b8\u5c6c\u65bc\u8a72\u99d5\u99db\u7684\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3002' });
-    const starts = `${workDate} ${startTime}:00`, ends = `${workDate} ${endTime}:00`;
-    const created = await query(`INSERT INTO driver_overtime_records (driver_person_id,dispatch_id,execution_id,work_date,start_time,end_time,hours,reason,overtime_type,created_by_account_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [driverId,dispatchId,Number(executionId),workDate,starts,ends,numericHours,String(reason).trim(),overtimeType,req.authUser.id]);
-    res.status(201).json(created.rows[0]);
-  } catch (error) { res.status(500).json({ message: '\u5efa\u7acb\u52a0\u73ed\u7d00\u9304\u5931\u6557\u3002' }); }
+            AND dl.dispatch_id=$4 ORDER BY el.id LIMIT 1) AS execution_leg_id
+      FROM executions e WHERE e.id=$1 AND e.status='completed' FOR UPDATE`, [Number(executionId), Number(driverId), workDate, dispatchId]);
+    if (!linkedExecution.rows[0]?.execution_leg_id) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u6240\u9078\u6d3e\u8eca\u55ae\u5fc5\u9808\u96b8\u5c6c\u65bc\u8a72\u99d5\u99db\u7684\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3002' }); }
+    const saved = await saveLinkedOvertimeRecord(client, {
+      executionId: Number(executionId),
+      executionLegId: Number(linkedExecution.rows[0].execution_leg_id),
+      driverPersonId: Number(driverId),
+      dispatchId,
+      workDate,
+      startTime,
+      endTime,
+      hours: numericHours,
+      reason: cleanReason,
+      overtimeType,
+      createdByAccountId: req.authUser.id,
+    });
+    await syncExecutionOvertimeFields(client, Number(linkedExecution.rows[0].execution_leg_id), saved);
+    await client.query('COMMIT');
+    res.status(201).json(saved);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
+    console.error('Failed to create driver overtime record:', error);
+    res.status(500).json({ message: '\u5efa\u7acb\u52a0\u73ed\u7d00\u9304\u5931\u6557\u3002' });
+  } finally { client.release(); }
 });
 
 app.patch('/api/driver-overtime/:id/link', requireRoles('admin', 'administrative_admin'), async (req, res) => {
@@ -1377,10 +1505,28 @@ app.patch('/api/driver-overtime/:id/link', requireRoles('admin', 'administrative
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const overtime = await client.query('SELECT * FROM driver_overtime_records WHERE id=$1 FOR UPDATE', [req.params.id]);
+    const overtime = await client.query(`SELECT *,work_date::text AS work_date_text,
+      to_char(start_time,'HH24:MI') AS start_clock,to_char(end_time,'HH24:MI') AS end_clock
+      FROM driver_overtime_records WHERE id=$1 FOR UPDATE`, [req.params.id]);
     if (!overtime.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ message: '\u627e\u4e0d\u5230\u52a0\u73ed\u7d00\u9304\u3002' }); }
     const row = overtime.rows[0];
+    if (row.status === 'approved' && (Number(row.execution_id) !== executionId || Number(row.dispatch_id) !== dispatchId)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ message: '\u5df2\u6838\u51c6\u7684\u52a0\u73ed\u7d00\u9304\u4e0d\u53ef\u8b8a\u66f4\u95dc\u806f\u3002' });
+    }
+    let previousExecutionLegId = null;
+    if (row.execution_id && Number(row.execution_id) !== executionId) {
+      const previousLeg = await client.query(`SELECT id FROM execution_legs
+        WHERE execution_id=$1 AND driver_person_id=$2 AND scheduled_start_time::date=$3::date
+        ORDER BY id LIMIT 1 FOR UPDATE`, [row.execution_id,row.driver_person_id,row.work_date_text]);
+      previousExecutionLegId = previousLeg.rows[0]?.id || null;
+    }
     const linked = await client.query(`SELECT e.id,
+        (SELECT el.id FROM execution_legs el
+          JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
+          JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
+          WHERE el.execution_id=e.id AND el.driver_person_id=$2 AND el.scheduled_start_time::date=$3::date
+            AND dl.dispatch_id=$4 ORDER BY el.id LIMIT 1) AS execution_leg_id,
         EXISTS (SELECT 1 FROM execution_legs el
           JOIN execution_leg_dispatches eld ON eld.execution_leg_id=el.id AND eld.active=TRUE
           JOIN dispatch_legs dl ON dl.id=eld.dispatch_leg_id
@@ -1388,11 +1534,37 @@ app.patch('/api/driver-overtime/:id/link', requireRoles('admin', 'administrative
             AND dl.dispatch_id=$4) AS link_matches
       FROM executions e WHERE e.id=$1 AND e.status='completed' FOR UPDATE`, [executionId,row.driver_person_id,row.work_date,dispatchId]);
     if (!linked.rows[0] || linked.rows[0].link_matches !== true) { await client.query('ROLLBACK'); return res.status(400).json({ message: '\u6240\u9078\u6d3e\u8eca\u55ae\u5fc5\u9808\u96b8\u5c6c\u65bc\u8a72\u99d5\u99db\u7684\u5df2\u5b8c\u6210\u57f7\u884c\u55ae\u3002' }); }
-    const updated = await client.query('UPDATE driver_overtime_records SET execution_id=$1,dispatch_id=$2,updated_at=NOW() WHERE id=$3 RETURNING *', [executionId,dispatchId,req.params.id]);
+    const updated = await client.query(`UPDATE driver_overtime_records SET execution_id=$1,dispatch_id=$2,updated_at=NOW() WHERE id=$3
+      RETURNING *,to_char(start_time,'HH24:MI') AS start_clock,to_char(end_time,'HH24:MI') AS end_clock`, [executionId,dispatchId,req.params.id]);
+    const saved = await saveLinkedOvertimeRecord(client, {
+      executionId,
+      executionLegId: Number(linked.rows[0].execution_leg_id),
+      driverPersonId: Number(row.driver_person_id),
+      dispatchId,
+      workDate: row.work_date_text,
+      startTime: row.start_clock,
+      endTime: row.end_clock,
+      hours: Number(row.hours),
+      reason: row.reason,
+      overtimeType: row.overtime_type,
+      createdByAccountId: row.created_by_account_id,
+      allowApprovedUnchanged: true,
+    });
+    await syncExecutionOvertimeFields(client, Number(linked.rows[0].execution_leg_id), saved);
+    if (previousExecutionLegId) {
+      const remaining = await client.query(`SELECT 1 FROM driver_overtime_records
+        WHERE execution_id=$1 AND driver_person_id=$2 AND id<>$3 LIMIT 1`,
+      [row.execution_id,row.driver_person_id,row.id]);
+      if (!remaining.rows.length) {
+        await client.query(`UPDATE execution_legs SET overtime_hours=NULL,overtime_time=NULL,updated_at=NOW()
+          WHERE id=$1`, [previousExecutionLegId]);
+      }
+    }
     await client.query('COMMIT');
-    res.json(updated.rows[0]);
+    res.json(saved);
   } catch (error) {
     await client.query('ROLLBACK');
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     res.status(500).json({ message: '\u52a0\u73ed\u7d00\u9304\u95dc\u806f\u57f7\u884c\u55ae\u5931\u6557\u3002' });
   } finally { client.release(); }
 });
@@ -2092,6 +2264,14 @@ app.get('/api/dispatches', requireRoles('admin', 'administrative_admin', 'dispat
   try {
     const result = await query(
       `SELECT d.*, r.request_no, v.plate_no, v.vehicle_type, COALESCE(d.assigned_driver_name,p.name) AS driver_name,
+        COALESCE((SELECT json_agg(json_build_object(
+          'executionNo',overtime_execution.execution_no,'driverName',overtime_driver.name,
+          'hours',overtime.hours,'startTime',to_char(overtime.start_time,'HH24:MI'),'endTime',to_char(overtime.end_time,'HH24:MI'),
+          'status',overtime.status
+        ) ORDER BY overtime.id) FROM driver_overtime_records overtime
+          LEFT JOIN executions overtime_execution ON overtime_execution.id=overtime.execution_id
+          LEFT JOIN persons overtime_driver ON overtime_driver.id=overtime.driver_person_id
+          WHERE overtime.dispatch_id=d.id), '[]'::json) AS "overtimeRecords",
         (SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1) AS "destinationChangeReason",
         COALESCE((SELECT json_agg(json_build_object('id',dl.id,'legType',dl.leg_type,'scheduledStartTime',dl.scheduled_start_time,'scheduledEndTime',dl.scheduled_end_time,'departureLocation',dl.departure_location,'destination',dl.destination,
           'destinationChangeReason',(SELECT al.notes FROM audit_logs al WHERE al.entity_type='dispatch' AND al.entity_id=d.id AND al.action='destination_change' ORDER BY al.created_at DESC,al.id DESC LIMIT 1),
@@ -2123,7 +2303,17 @@ async function getExecutionRecord(executionId) {
         'scheduledStartTime',el.scheduled_start_time,'scheduledEndTime',el.scheduled_end_time,
         'startMileage',el.start_mileage,'endMileage',el.end_mileage,
         'mileageDispatchLegId',el.mileage_dispatch_leg_id,'fuelDispatchLegId',el.fuel_dispatch_leg_id,
-        'fuelLiters',el.fuel_liters,'transportFee',el.transport_fee,'overtimeHours',el.overtime_hours,'overtimeTime',el.overtime_time,'coPassengers',el.co_passengers,'actualTime',el.actual_time,
+        'fuelLiters',el.fuel_liters,'transportFee',el.transport_fee,
+        'overtimeHours',COALESCE((SELECT o.hours FROM driver_overtime_records o
+          WHERE o.execution_id=el.execution_id AND o.driver_person_id=el.driver_person_id ORDER BY o.id DESC LIMIT 1),el.overtime_hours),
+        'overtimeTime',COALESCE((SELECT to_char(o.start_time,'HH24:MI')||'–'||to_char(o.end_time,'HH24:MI') FROM driver_overtime_records o
+          WHERE o.execution_id=el.execution_id AND o.driver_person_id=el.driver_person_id ORDER BY o.id DESC LIMIT 1),el.overtime_time),
+        'overtimeRecord',(SELECT json_build_object('id',o.id,'driverPersonId',o.driver_person_id,'dispatchId',o.dispatch_id,
+          'workDate',o.work_date,'hours',o.hours,'startTime',to_char(o.start_time,'HH24:MI'),'endTime',to_char(o.end_time,'HH24:MI'),
+          'reason',o.reason,'overtimeType',o.overtime_type,'status',o.status)
+          FROM driver_overtime_records o WHERE o.execution_id=el.execution_id AND o.driver_person_id=el.driver_person_id
+          ORDER BY o.id DESC LIMIT 1),
+        'coPassengers',el.co_passengers,'actualTime',el.actual_time,
         'sharedExecutions',(SELECT COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
           'executionId',shared_e.id,'executionNo',shared_e.execution_no,'status',shared_e.status,'slotNo',shared_el.slot_no,
           'sharedExecutionLegId',shared_el.id,'dispatchNo',shared_r.request_no,
@@ -2157,6 +2347,15 @@ async function getExecutionRecord(executionId) {
             THEN el.end_mileage-el.start_mileage ELSE NULL END),
           'fuelLiters',CASE WHEN el.fuel_dispatch_leg_id=ANY(linked.dispatch_leg_ids)
             THEN el.fuel_liters ELSE NULL END,
+          'overtimeRecords',(SELECT COALESCE(json_agg(json_build_object(
+            'executionNo',overtime_execution.execution_no,'driverName',overtime_driver.name,
+            'hours',overtime.hours,'startTime',to_char(overtime.start_time,'HH24:MI'),'endTime',to_char(overtime.end_time,'HH24:MI'),
+            'status',overtime.status
+          ) ORDER BY overtime.id),'[]'::json)
+            FROM driver_overtime_records overtime
+            JOIN executions overtime_execution ON overtime_execution.id=overtime.execution_id
+            LEFT JOIN persons overtime_driver ON overtime_driver.id=overtime.driver_person_id
+            WHERE overtime.execution_id=el.execution_id AND overtime.driver_person_id=el.driver_person_id AND overtime.dispatch_id=d.id),
           'vehicleId',d.vehicle_id,'plateNo',dispatch_vehicle.plate_no,'driverName',COALESCE(d.assigned_driver_name,dispatch_driver.name),
           'dispatchStatus',d.dispatch_status,'notes',d.notes,'scheduledStartTime',linked.scheduled_start_time,'scheduledEndTime',linked.scheduled_end_time,
           'departureLocation',linked.departure_location,
@@ -2440,7 +2639,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
     if (!execution) { await client.query('ROLLBACK'); return res.status(404).json({message:'找不到執行單。'}); }
     if (execution.status==='cancelled') { await client.query('ROLLBACK'); return res.status(409).json({message:'已取消的執行單無法修改。'}); }
     if (action==='complete' && !['assigned','in_progress'].includes(execution.status)) { await client.query('ROLLBACK'); return res.status(409).json({message:'只有尚未結案的執行單可以完成結案。'}); }
-    const existing=(await client.query('SELECT * FROM execution_legs WHERE execution_id=$1 ORDER BY scheduled_start_time,id FOR UPDATE',[execution.id])).rows;
+    const existing=(await client.query('SELECT *,scheduled_start_time::date::text AS scheduled_date FROM execution_legs WHERE execution_id=$1 ORDER BY scheduled_start_time,id FOR UPDATE',[execution.id])).rows;
     const submittedIds=legs.map((leg)=>Number(leg.id));
     if (existing.length !== 1 || existing[0].leg_type !== 'outbound') {
       await client.query('ROLLBACK'); return res.status(409).json({ message: '僅支援新版單趟執行單，請使用測試資料重置後重新建立。' });
@@ -2589,6 +2788,42 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
           });
         }
       }
+      const overtimeType = String(values.overtimeType || '').trim();
+      const overtimeReason = String(values.overtimeReason || '').trim();
+      const overtimeDispatchId = Number(values.overtimeDispatchId);
+      const hasOvertimeEntry = overtimeHours !== null || Boolean(overtimeTime);
+      const legacyOvertimeUnchanged = !values.overtimeRecord
+        && leg.overtime_hours != null
+        && overtimeHours != null
+        && Number(overtimeHours) === Number(leg.overtime_hours)
+        && overtimeTime === String(leg.overtime_time || '')
+        && !overtimeReason;
+      let overtimeStartTime = '';
+      let overtimeEndTime = '';
+      if (hasOvertimeEntry && !legacyOvertimeUnchanged) {
+        const range = overtimeTime.match(/^((?:[01]\d|2[0-3]):[0-5]\d)[–-]((?:[01]\d|2[0-3]):[0-5]\d)$/);
+        if (!driverPersonId || overtimeHours === null || overtimeHours <= 0 || overtimeHours > 24
+          || !range || range[2] <= range[1] || !driverOvertimeTypes.has(overtimeType)
+          || !overtimeReason || overtimeReason.length > 500
+          || !Number.isInteger(overtimeDispatchId) || !linkedDispatches.has(overtimeDispatchId)) {
+          const error = new Error('若要從執行單登錄加班，請填妥加班時數、起訖時間、類別、事由與所屬派車單。');
+          error.statusCode = 400;
+          throw error;
+        }
+        overtimeStartTime = range[1];
+        overtimeEndTime = range[2];
+      } else if (!hasOvertimeEntry) {
+        const existingOvertime = await client.query(
+          `SELECT id FROM driver_overtime_records
+           WHERE execution_id=$1 AND status IN ('pending','approved','rejected') ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+          [execution.id],
+        );
+        if (existingOvertime.rows[0]) {
+          const error = new Error('已有加班紀錄；請保留該筆資料並從駕駛加班紀錄處理。');
+          error.statusCode = 409;
+          throw error;
+        }
+      }
       const assignmentConfirmed=Boolean(values.vehicleId || values.driverPersonId || leg.actual_assignment_confirmed);
       const sharedRelationProvided=Object.hasOwn(values,'sharedLegRelation') || Object.hasOwn(values,'sharedExecutionLegIds');
       const sharedRelation=leg.sharedLegRelation && typeof leg.sharedLegRelation==='object' ? leg.sharedLegRelation : null;
@@ -2598,7 +2833,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
       if(!Array.isArray(sharedExecutionLegIds)||sharedExecutionLegIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(sharedExecutionLegIds.map(Number)).size!==sharedExecutionLegIds.length){await client.query('ROLLBACK');return res.status(400).json({message:'共乘關聯資料格式錯誤。'});}
       const relationType=sharedRelation?.relationType;
       if(relationType!=null&&!['shared','pickup'].includes(relationType)){await client.query('ROLLBACK');return res.status(400).json({message:'關聯類型格式錯誤。'});}
-      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,coPassengers,sharedRelationProvided,sharedExecutionLegIds:sharedExecutionLegIds.map(Number),sharedRelationType:relationType||'shared',sharedMileageRepresentativeLegId:sharedRelation?.mileageRepresentativeLegId?Number(sharedRelation.mileageRepresentativeLegId):null,dispatchRecords,mileageDispatchLegId,fuelDispatchLegId});
+      normalized.set(Number(leg.id),{vehicleId,vehicleType:vehicleExists.rows[0].vehicle_type,driverPersonId,assignmentConfirmed,startMileage,endMileage,fuelLiters,transportFee,overtimeHours,actualTime,overtimeTime,overtimeType,overtimeReason,overtimeDispatchId,overtimeStartTime,overtimeEndTime,legacyOvertimeUnchanged,coPassengers,sharedRelationProvided,sharedExecutionLegIds:sharedExecutionLegIds.map(Number),sharedRelationType:relationType||'shared',sharedMileageRepresentativeLegId:sharedRelation?.mileageRepresentativeLegId?Number(sharedRelation.mileageRepresentativeLegId):null,dispatchRecords,mileageDispatchLegId,fuelDispatchLegId});
     }
     if (mileageOwnerCount > 1 || fuelRecordCount > 1) {
       await client.query('ROLLBACK'); return res.status(400).json({ message: '同一張執行單的里程與加油資料各只能歸屬一張派車單。' });
@@ -2606,6 +2841,24 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
     for (const leg of existing) {
       const value=normalized.get(Number(leg.id));
       await client.query(`UPDATE execution_legs SET vehicle_id=$1,driver_person_id=$2,assigned_driver_name=CASE WHEN $2::int IS NOT NULL THEN NULL ELSE assigned_driver_name END,actual_assignment_confirmed=$3,start_mileage=$4,end_mileage=$5,fuel_liters=$6,transport_fee=$7,overtime_hours=$8,overtime_time=$9,co_passengers=$10,actual_time=$11,mileage_dispatch_leg_id=$12,fuel_dispatch_leg_id=$13,updated_at=NOW() WHERE id=$14`,[value.vehicleId,value.driverPersonId,value.assignmentConfirmed,value.startMileage,value.endMileage,value.fuelLiters,value.transportFee,value.overtimeHours,value.overtimeTime||null,value.vehicleType==='復康巴士'?value.coPassengers||null:null,value.actualTime||null,value.mileageDispatchLegId,value.fuelDispatchLegId,leg.id]);
+      if (value.overtimeHours !== null && value.overtimeTime && !value.legacyOvertimeUnchanged) {
+        const workDate = leg.scheduled_date;
+        const savedOvertime = await saveLinkedOvertimeRecord(client, {
+          executionId: Number(execution.id),
+          executionLegId: Number(leg.id),
+          driverPersonId: value.driverPersonId,
+          dispatchId: value.overtimeDispatchId,
+          workDate,
+          startTime: value.overtimeStartTime,
+          endTime: value.overtimeEndTime,
+          hours: value.overtimeHours,
+          reason: value.overtimeReason,
+          overtimeType: value.overtimeType,
+          createdByAccountId: req.authUser.id,
+          allowApprovedUnchanged: true,
+        });
+        await syncExecutionOvertimeFields(client, Number(leg.id), savedOvertime);
+      }
       const dispatchRecords = [...(value.dispatchRecords || [])].sort((first, second) => first.dispatchId - second.dispatchId);
       for (const record of dispatchRecords) {
         const primaryDispatchLegId = record.dispatchLegIds[0];
@@ -2665,6 +2918,7 @@ app.put('/api/executions/:id/paper-record', requireRoles('admin','administrative
     res.json(await getExecutionRecord(execution.id));
   } catch(error) {
     await client.query('ROLLBACK');
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     console.error('[execution paper record] 儲存失敗', error);
     res.status(500).json({ message: '儲存執行單失敗，請稍後再試。' });
   }
