@@ -1382,14 +1382,15 @@ app.patch('/api/driver-leaves/:id/review', requireRoles('admin', 'administrative
 app.get('/api/driver-overtime', requireRoles('admin', 'administrative_admin', 'dispatcher', 'driver'), async (req, res) => {
   try {
     const scope = driverRecordScope(req, 'o');
-    const result = await query(`SELECT o.*,p.name AS driver_name,e.execution_no,r.request_no AS dispatch_no
+    const result = await query(`SELECT o.*,to_char(o.work_date,'YYYY-MM-DD') AS work_date_iso,
+        p.name AS driver_name,e.execution_no,r.request_no AS dispatch_no
       FROM driver_overtime_records o
       JOIN persons p ON p.id=o.driver_person_id
       LEFT JOIN executions e ON e.id=o.execution_id
       LEFT JOIN dispatches d ON d.id=o.dispatch_id
       LEFT JOIN travel_requests r ON r.id=d.request_id
       ${scope.clause ? `WHERE ${scope.clause}` : ''} ORDER BY work_date DESC,o.id DESC`, scope.params);
-    res.json(result.rows);
+    res.json(result.rows.map(({ work_date_iso, ...row }) => ({ ...row, work_date: work_date_iso })));
   } catch (error) { res.status(500).json({ message: '讀取加班紀錄失敗。' }); }
 });
 

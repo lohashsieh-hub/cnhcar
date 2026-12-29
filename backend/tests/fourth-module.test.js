@@ -643,6 +643,7 @@ test('create separate execution records and preserve each paper fee per dispatch
   const mirroredOvertime = overtimeListAfterExecutionEntry.body.find((row) => Number(row.id) === executionOvertimeId);
   assert.equal(mirroredOvertime.execution_no, executionEntryTrip.body.executionNo);
   assert.ok(mirroredOvertime.dispatch_no);
+  assert.equal(mirroredOvertime.work_date, '2026-12-24');
   const overtimeFormUpdate = await request(app).post('/api/driver-overtime').send({
     driverPersonId: driverId,
     overtimeType: '平日加班',
